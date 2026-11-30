@@ -67,7 +67,7 @@ npm run build      # static site in dist/
   (`src/audio/compute.worker.ts`) so the UI never stalls. Each table is stored at 10 mip levels
   so high notes don't alias.
 - **Effects** use native Web Audio nodes (`src/audio/fx.ts`), which are cheap on phones.
-- **PWA**: `build/pwa.ts` is a small Vite plugin that writes the manifest (scope and start URL
+- **PWA**: `tools/pwa.ts` is a small Vite plugin that writes the manifest (scope and start URL
   from `BASE_PATH`) and a service worker that precaches the build. New versions activate at once
   and the app offers a reload.
 

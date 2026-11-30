@@ -1,5 +1,5 @@
 import { defineConfig } from 'vitest/config';
-import { pwa } from './build/pwa.ts';
+import { pwa } from './tools/pwa.ts';
 
 // BASE_PATH is set by CI ("/donkey/", "/donkey/pr-preview/pr-N/"); "/" for local dev.
 const base = process.env.BASE_PATH || '/';
