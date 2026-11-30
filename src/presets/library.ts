@@ -2,7 +2,10 @@
 // clear storage for sites that aren't added to the home screen).
 
 import { storage } from '../ui/storage';
+import { FACTORY } from './factory';
 import type { Patch } from './patch';
+
+const FACTORY_NAMES = new Set(FACTORY.map((p) => p.name));
 
 const KEY = 'donkey.v1.user';
 
@@ -30,20 +33,27 @@ export class Library {
     return storage.set(KEY, this.items);
   }
 
-  remove(name: string): void {
+  /** Removes a preset. Returns false if the change couldn't be stored (it then lasts only this session). */
+  remove(name: string): boolean {
     this.items = this.items.filter((p) => p.name !== name);
-    storage.set(KEY, this.items);
+    return storage.set(KEY, this.items);
   }
 
-  /** Adds imported patches, renaming on clashes. Returns how many were added. */
-  import(patches: Patch[]): number {
+  /**
+   * Adds imported patches, renaming any that clash with a factory or user preset.
+   * @returns the patches as added (with their final names) and whether they were stored.
+   */
+  import(patches: Patch[]): { added: Patch[]; stored: boolean } {
+    const added: Patch[] = [];
     for (const p of patches) {
-      let name = p.name || 'Imported';
-      for (let n = 2; this.has(name); n++) name = `${p.name} ${n}`;
-      this.items.push({ ...p, name, category: p.category || 'User' });
+      const base = p.name.trim() || 'Imported';
+      let name = base;
+      for (let n = 2; this.has(name) || FACTORY_NAMES.has(name); n++) name = `${base} ${n}`;
+      const patch = { ...p, name, category: p.category || 'User' };
+      this.items.push(patch);
+      added.push(patch);
     }
     this.items.sort((a, b) => a.name.localeCompare(b.name));
-    storage.set(KEY, this.items);
-    return patches.length;
+    return { added, stored: storage.set(KEY, this.items) };
   }
 }

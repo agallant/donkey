@@ -12,38 +12,60 @@ const ENGINE_PARAMS = new Set(PARAMS.map((d, i) => (d.id.startsWith('fx.') || d.
 
 /** Builds wavetables and impulse responses in a worker and caches the tables. */
 export class Compute {
-  private worker: Worker;
+  private worker: Worker | null = null;
   private nextId = 1;
-  private pending = new Map<number, (m: FromCompute) => void>();
+  private pending = new Map<number, { resolve: (m: FromCompute) => void; reject: (e: Error) => void }>();
   private tables = new Map<number, Promise<Float32Array>>();
   private ready = new Map<number, Float32Array>();
   private listeners = new Set<(index: number, data: Float32Array) => void>();
 
-  constructor() {
-    this.worker = new Worker(new URL('./compute.worker.ts', import.meta.url), { type: 'module' });
-    this.worker.onmessage = (e: MessageEvent<FromCompute>) => {
-      const cb = this.pending.get(e.data.id);
+  /** Starts the worker on first use, and again after it has failed (e.g. it couldn't load offline). */
+  private ensureWorker(): Worker {
+    if (this.worker) return this.worker;
+    const w = new Worker(new URL('./compute.worker.ts', import.meta.url), { type: 'module' });
+    w.onmessage = (e: MessageEvent<FromCompute>) => {
+      const job = this.pending.get(e.data.id);
+      if (!job) return;
       this.pending.delete(e.data.id);
-      cb?.(e.data);
+      if (e.data.t === 'error') job.reject(new Error(e.data.message));
+      else job.resolve(e.data);
     };
+    w.onerror = (e) => {
+      e.preventDefault();
+      // The worker is gone: fail everything in flight; the next request starts a fresh one.
+      w.terminate();
+      if (this.worker === w) this.worker = null;
+      const jobs = [...this.pending.values()];
+      this.pending.clear();
+      for (const j of jobs) j.reject(new Error(e.message || 'Compute worker failed'));
+    };
+    this.worker = w;
+    return w;
   }
 
   private ask(job: ToCompute): Promise<FromCompute> {
-    return new Promise((resolve) => {
-      this.pending.set(job.id, resolve);
-      this.worker.postMessage(job);
+    return new Promise((resolve, reject) => {
+      this.pending.set(job.id, { resolve, reject });
+      this.ensureWorker().postMessage(job);
     });
   }
 
   table(index: number): Promise<Float32Array> {
     let p = this.tables.get(index);
     if (!p) {
-      p = this.ask({ t: 'table', id: this.nextId++, index }).then((m) => {
-        const data = (m as Extract<FromCompute, { t: 'table' }>).data;
-        this.ready.set(index, data);
-        for (const l of this.listeners) l(index, data);
-        return data;
-      });
+      p = this.ask({ t: 'table', id: this.nextId++, index }).then(
+        (m) => {
+          const data = (m as Extract<FromCompute, { t: 'table' }>).data;
+          this.ready.set(index, data);
+          for (const l of this.listeners) l(index, data);
+          return data;
+        },
+        (err: unknown) => {
+          // Forget the failure so a later request tries again.
+          this.tables.delete(index);
+          throw err;
+        },
+      );
       this.tables.set(index, p);
     }
     return p;
@@ -52,7 +74,7 @@ export class Compute {
   /** The table if it's already built (for drawing), else undefined (and starts building it). */
   peekTable(index: number): Float32Array | undefined {
     const t = this.ready.get(index);
-    if (!t) void this.table(index);
+    if (!t) this.table(index).catch(() => undefined);
     return t;
   }
 
@@ -106,11 +128,17 @@ export class Engine {
       }
     }
     const ctx = new AudioContext({ latencyHint: 'interactive' });
-    const resumed = ctx.resume();
-    await ctx.audioWorklet.addModule(workletUrl);
-    await resumed;
-    const node = new AudioWorkletNode(ctx, 'donkey', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
-    return new Engine(ctx, node, compute, values);
+    try {
+      const resumed = ctx.resume();
+      await ctx.audioWorklet.addModule(workletUrl);
+      await resumed;
+      const node = new AudioWorkletNode(ctx, 'donkey', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+      return new Engine(ctx, node, compute, values);
+    } catch (err) {
+      // Release the audio device before the next attempt makes another context.
+      await ctx.close().catch(() => undefined);
+      throw err;
+    }
   }
 
   private read = (id: string): number => this.values[pi(id)];
@@ -124,7 +152,14 @@ export class Engine {
       const index = this.values[i];
       if (this.sentTables.has(index)) continue;
       this.sentTables.add(index);
-      void this.compute.table(index).then((data) => this.post({ t: 'table', i: index, data }));
+      this.compute.table(index).then(
+        (data) => this.post({ t: 'table', i: index, data }),
+        (err: unknown) => {
+          // Retry the next time the table is selected (or a patch is loaded).
+          this.sentTables.delete(index);
+          console.warn(`Wavetable ${index} could not be built`, err);
+        },
+      );
     }
   }
 

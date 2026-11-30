@@ -38,10 +38,13 @@ export class PresetBrowser {
       fileInput.value = '';
       if (!f) return;
       try {
-        const patches = parseBank(await f.text());
-        const n = this.library.import(patches);
-        this.say(`Imported ${n} preset${n === 1 ? '' : 's'}.`);
-        if (patches.length === 1) this.load(this.library.all.find((p) => p.values === patches[0].values) ?? patches[0]);
+        const { added, stored } = this.library.import(parseBank(await f.text()));
+        const n = added.length;
+        this.say(
+          `Imported ${n} preset${n === 1 ? '' : 's'}.` +
+            (stored ? '' : ' The browser would not store them, so they last only this session: export them to keep them.'),
+        );
+        if (n === 1) this.load(added[0]);
         this.render();
       } catch (err) {
         this.say(err instanceof Error ? err.message : 'Could not import that file.');
@@ -163,8 +166,9 @@ export class PresetBrowser {
                 'aria-label': `Delete ${patch.name}`,
                 onclick: () => {
                   if (confirm(`Delete your preset “${patch.name}”?`)) {
-                    this.library.remove(patch.name);
+                    const stored = this.library.remove(patch.name);
                     this.render();
+                    if (!stored) this.say('Deleted for this session only: the browser would not save the change, so it may come back after a reload.');
                   }
                 },
               },

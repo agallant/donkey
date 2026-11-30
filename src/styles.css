@@ -220,10 +220,31 @@ input {
   color: var(--muted);
 }
 
+.keys-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+/* Start/resume hint, floated over the keys so it never squeezes the header. */
 .status {
+  position: absolute;
+  left: 50%;
+  top: 8px;
+  transform: translateX(-50%);
+  z-index: 2;
+  max-width: calc(100% - 16px);
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--accent);
   font-size: 13px;
   color: var(--accent);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
 }
 
 .status:empty {
@@ -618,6 +639,10 @@ input {
 }
 
 .keys-hidden .perform-main {
+  display: none;
+}
+
+.keys-hidden .status {
   display: none;
 }
 

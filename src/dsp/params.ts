@@ -189,7 +189,8 @@ function buildDests(): DestDef[] {
   }
   d.push({ label: 'Amp Level', kind: 'param', index: 0, param: 'amp.level' });
   d.push({ label: 'Amp Pan', kind: 'param', index: 0, param: 'amp.pan' });
-  for (let l = 1; l <= LFO_COUNT; l++) d.push({ label: `LFO ${l} Rate`, kind: 'lfoRate', index: l - 1 });
+  // A Free LFO is shared by all voices, so per-voice rate modulation only applies in Retrigger mode.
+  for (let l = 1; l <= LFO_COUNT; l++) d.push({ label: `LFO ${l} Rate (retrig)`, kind: 'lfoRate', index: l - 1 });
   for (let e = 1; e <= ENV_COUNT; e++) d.push({ label: `Env ${e} Speed`, kind: 'envSpeed', index: e - 1 });
   return d;
 }
@@ -322,7 +323,7 @@ function buildParams(): ParamDef[] {
   out.push(p('fx.delay.mix', 'Mix', 'lin', 0, 1, 0.25));
 
   out.push(bool('fx.reverb.on', 'On', false));
-  out.push(p('fx.reverb.size', 'Decay', 'exp', 0.3, 12, 2.5, { unit: 's' }));
+  out.push(p('fx.reverb.size', 'Decay', 'exp', 0.3, 8, 2.5, { unit: 's' }));
   out.push(p('fx.reverb.damp', 'Damping', 'lin', 0, 1, 0.5));
   out.push(p('fx.reverb.predelay', 'Pre-Delay', 'lin', 0, 200, 20, { unit: 'ms' }));
   out.push(p('fx.reverb.mix', 'Mix', 'lin', 0, 1, 0.25));

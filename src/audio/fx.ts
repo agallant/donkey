@@ -5,6 +5,8 @@ import { DIST_TYPES, syncBeats } from '../dsp/params';
 
 type Values = (id: string) => number;
 
+const MAX_DELAY = 24;
+
 function eqPower(mix: number): [number, number] {
   return [Math.cos((mix * Math.PI) / 2), Math.sin((mix * Math.PI) / 2)];
 }
@@ -17,6 +19,7 @@ abstract class FxBlock {
   protected wet: GainNode;
   protected on = false;
   private connected = false;
+  private disconnectTimer = 0;
   constructor(protected ctx: AudioContext) {
     this.input = ctx.createGain();
     this.output = ctx.createGain();
@@ -31,13 +34,23 @@ abstract class FxBlock {
 
   protected setEnabled(on: boolean, dry: number, wet: number): void {
     this.on = on;
-    // Disconnect the wet path when off so its nodes cost nothing.
-    if (on && !this.connected) {
-      this.input.connect(this.wetIn);
-      this.connected = true;
-    } else if (!on && this.connected) {
-      this.input.disconnect(this.wetIn);
-      this.connected = false;
+    if (on) {
+      clearTimeout(this.disconnectTimer);
+      this.disconnectTimer = 0;
+      if (!this.connected) {
+        this.input.connect(this.wetIn);
+        this.connected = true;
+      }
+    } else if (this.connected && !this.disconnectTimer) {
+      // Disconnect the wet path once the crossfade below has finished, so its nodes cost
+      // nothing while bypassed without cutting the sound mid-fade.
+      this.disconnectTimer = window.setTimeout(() => {
+        this.disconnectTimer = 0;
+        if (!this.on && this.connected) {
+          this.input.disconnect(this.wetIn);
+          this.connected = false;
+        }
+      }, 200);
     }
     const t = this.ctx.currentTime;
     this.dry.gain.setTargetAtTime(on ? dry : 1, t, 0.02);
@@ -184,8 +197,9 @@ class Delay extends FxBlock {
   private split = this.ctx.createChannelSplitter(2);
   private merge = this.ctx.createChannelMerger(2);
   private sum = this.ctx.createGain();
-  private dl = this.ctx.createDelay(4);
-  private dr = this.ctx.createDelay(4);
+  // Long enough for the slowest synced setting: 4/1 at 40 bpm is 24 s.
+  private dl = this.ctx.createDelay(MAX_DELAY);
+  private dr = this.ctx.createDelay(MAX_DELAY);
   private fbl = this.ctx.createGain();
   private fbr = this.ctx.createGain();
   private tl = this.ctx.createBiquadFilter();
@@ -232,7 +246,7 @@ class Delay extends FxBlock {
   update(v: Values, tempo: number): void {
     const t = this.ctx.currentTime;
     const beats = syncBeats(v('fx.delay.sync'));
-    const time = Math.min(3.9, beats > 0 ? (60 / tempo) * beats : v('fx.delay.time') / 1000);
+    const time = Math.min(MAX_DELAY, beats > 0 ? (60 / tempo) * beats : v('fx.delay.time') / 1000);
     const pingpong = v('fx.delay.pingpong') > 0.5;
     this.wire(pingpong);
     // In ping-pong mode the right echo lands half a cycle later, so both lines use the same time.
@@ -269,13 +283,20 @@ class Reverb extends FxBlock {
     const key = `${size.toFixed(2)}:${damp.toFixed(2)}`;
     if (on && key !== this.key) {
       this.key = key;
-      void this.requestIr(size, damp).then(({ left, right }) => {
-        if (key !== this.key) return; // a newer request is on its way
-        const buf = this.ctx.createBuffer(2, left.length, this.ctx.sampleRate);
-        buf.copyToChannel(left as Float32Array<ArrayBuffer>, 0);
-        buf.copyToChannel(right as Float32Array<ArrayBuffer>, 1);
-        this.conv.buffer = buf;
-      });
+      this.requestIr(size, damp).then(
+        ({ left, right }) => {
+          if (key !== this.key) return; // a newer request is on its way
+          const buf = this.ctx.createBuffer(2, left.length, this.ctx.sampleRate);
+          buf.copyToChannel(left as Float32Array<ArrayBuffer>, 0);
+          buf.copyToChannel(right as Float32Array<ArrayBuffer>, 1);
+          this.conv.buffer = buf;
+        },
+        (err: unknown) => {
+          // Let the next update ask again.
+          if (key === this.key) this.key = '';
+          console.warn('Reverb impulse response failed', err);
+        },
+      );
     }
     this.pre.delayTime.setTargetAtTime(v('fx.reverb.predelay') / 1000, this.ctx.currentTime, 0.02);
     this.setEnabled(on, 1, v('fx.reverb.mix') * 1.5);

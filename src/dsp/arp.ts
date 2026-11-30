@@ -24,6 +24,12 @@ interface Held {
   velocity: number;
 }
 
+/**
+ * Shortest gate, in samples. The synth applies events once per control block (32 samples), so a
+ * gate shorter than two blocks could start and end a note before it renders a single sample.
+ */
+export const MIN_GATE = 64;
+
 export class Arp {
   /** Notes the arpeggio plays, in the order they were pressed. */
   private held: Held[] = [];
@@ -34,6 +40,8 @@ export class Arp {
   private toNext = 0;
   private toOff = -1;
   private running = false;
+  private cache: Held[] | null = null;
+  private cacheKey = '';
   constructor(private rnd: () => number = Math.random) {}
 
   get active(): boolean {
@@ -43,23 +51,32 @@ export class Arp {
   keyDown(note: number, velocity: number, latch: boolean): void {
     if (latch && this.down.size === 0) this.held = [];
     this.down.add(note);
-    if (!this.held.some((h) => h.note === note)) this.held.push({ note, velocity });
+    const existing = this.held.find((h) => h.note === note);
+    // Pressing a latched note again refreshes its velocity but keeps its place in the order.
+    if (existing) existing.velocity = velocity;
+    else this.held.push({ note, velocity });
+    this.cache = null;
   }
 
   keyUp(note: number, latch: boolean): void {
     this.down.delete(note);
-    if (!latch) this.held = this.held.filter((h) => h.note !== note);
+    if (!latch) {
+      this.held = this.held.filter((h) => h.note !== note);
+      this.cache = null;
+    }
   }
 
   /** Latch switched off: drop notes whose keys are no longer down. */
   unlatch(): void {
     this.held = this.held.filter((h) => this.down.has(h.note));
+    this.cache = null;
   }
 
   /** Stops everything (arp switched off, panic). */
   clear(out: ArpOutput): void {
     this.held = [];
     this.down.clear();
+    this.cache = null;
     this.silence(out);
     this.running = false;
   }
@@ -70,14 +87,26 @@ export class Arp {
     this.toOff = -1;
   }
 
-  /** The note pattern for one cycle, before octaves. */
+  /** The note pattern for one cycle, across octaves. */
   sequence(mode: number, octaves: number): Held[] {
-    const base = mode === ArpMode.played ? this.held.slice() : this.held.slice().sort((a, b) => a.note - b.note);
-    const up: Held[] = [];
-    for (let o = 0; o < octaves; o++) for (const h of base) up.push({ note: h.note + 12 * o, velocity: h.velocity });
-    if (mode === ArpMode.down) return up.reverse();
-    if (mode === ArpMode.upDown && up.length > 2) return up.concat(up.slice(1, -1).reverse());
-    return up;
+    const key = `${mode}:${octaves}`;
+    if (this.cache && this.cacheKey === key) return this.cache;
+    const all: Held[] = [];
+    for (let o = 0; o < octaves; o++) for (const h of this.held) all.push({ note: h.note + 12 * o, velocity: h.velocity });
+    let seq: Held[];
+    if (mode === ArpMode.played) {
+      // Press order, repeated an octave up for each extra octave.
+      seq = all;
+    } else {
+      // Sort after expanding, so wide chords still climb steadily across octaves.
+      const up = all.sort((a, b) => a.note - b.note).filter((h, i, xs) => i === 0 || xs[i - 1].note !== h.note);
+      if (mode === ArpMode.down) seq = up.reverse();
+      else if (mode === ArpMode.upDown && up.length > 2) seq = up.concat(up.slice(1, -1).reverse());
+      else seq = up;
+    }
+    this.cache = seq;
+    this.cacheKey = key;
+    return seq;
   }
 
   /** Advances the clock by n samples, emitting note events that fall in this span. */
@@ -113,7 +142,7 @@ export class Arp {
       const swing = this.step % 2 === 1 ? 1 + s.swing : 1 - s.swing;
       const len = Math.max(1, stepLen * swing);
       this.toNext = len;
-      this.toOff = Math.max(1, len * s.gate - 1);
+      this.toOff = Math.min(len - 1, Math.max(MIN_GATE, len * s.gate - 1));
     }
   }
 

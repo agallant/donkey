@@ -23,6 +23,8 @@ import {
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE, levelFor } from './wavetables';
 
 export const BLOCK = 32;
+/** Amp envelope points per block. */
+const AMP_STEPS = 4;
 const NSRC = SOURCES.length;
 const NDEST = DESTS.length;
 const LFO_RATE_OCTAVES = Math.log2(50 / 0.01);
@@ -86,6 +88,7 @@ export class Voice {
   private ampPrev = 0;
   private noiseLp = 0;
   private lastOsc4 = new Float32Array(BLOCK);
+  private ampEnv = new Float32Array(AMP_STEPS);
   readonly envs = Array.from({ length: ENV_COUNT }, () => new Envelope());
   readonly lfos: Lfo[];
   readonly filters = Array.from({ length: FILTER_COUNT }, () => new Filter());
@@ -134,9 +137,10 @@ export class Voice {
   }
 
   /** Glides to a new note without retriggering (mono legato). */
-  retarget(note: number): void {
+  retarget(note: number, velocity: number): void {
     this.note = note;
     this.target = note;
+    this.velocity = velocity;
   }
 
   release(): void {
@@ -150,6 +154,8 @@ export class Voice {
     this.note = -1;
     for (const e of this.envs) e.reset();
     this.ampPrev = 0;
+    // A new patch must not inherit the old one's modulation on its first block.
+    this.mod.fill(0);
   }
 
   /** Renders n (≤ BLOCK) samples and adds them to outL/outR at offset. */
@@ -173,9 +179,18 @@ export class Voice {
       envParams.release = p[ep.release];
       envParams.curve = p[ep.curve];
       const speed = mod[D.envSpeed[e]] === 0 ? 1 : Math.pow(2, mod[D.envSpeed[e]] * 4);
-      const v = this.envs[e].advance(dt, envParams, speed);
       const vs = p[ep.vel];
-      src[SRC.env1 + e] = v * (1 - vs + vs * this.velocity);
+      const scale = 1 - vs + vs * this.velocity;
+      let v: number;
+      if (e === 0) {
+        // The amp envelope is sampled several times per block so very short attacks and decays
+        // still shape the sound instead of falling between two block boundaries.
+        for (let k = 0; k < AMP_STEPS; k++) this.ampEnv[k] = this.envs[0].advance(dt / AMP_STEPS, envParams, speed) * scale;
+        v = this.envs[0].value;
+      } else {
+        v = this.envs[e].advance(dt, envParams, speed);
+      }
+      src[SRC.env1 + e] = v * scale;
     }
     for (let l = 0; l < LFO_COUNT; l++) {
       const lp = P.lfo[l];
@@ -192,8 +207,9 @@ export class Voice {
         v = lfo.value(p[lp.shape]);
         lfo.advance(dt, rate);
       }
-      v *= lfo.fadeGain(p[lp.delay], p[lp.fade]);
-      src[SRC.lfo1 + l] = p[lp.polarity] === 1 ? (v + 1) * 0.5 : v;
+      // Polarity first, then fade, so both polarities sit at 0 during the delay.
+      if (p[lp.polarity] === 1) v = (v + 1) * 0.5;
+      src[SRC.lfo1 + l] = v * lfo.fadeGain(p[lp.delay], p[lp.fade]);
     }
     src[SRC.velocity] = this.velocity;
     src[SRC.key] = Math.max(-1, Math.min(1, (this.pitch - 60) / 60));
@@ -246,16 +262,13 @@ export class Voice {
       const dm = D.osc[o];
       const semis = basePitch + p[op.octave] * 12 + p[op.semi] + p[op.fine] / 100 + mod[dm.pitch] * PITCH_MOD_RANGE;
       const freq = 440 * Math.pow(2, (semis - 69) / 12);
-      const inc = Math.min(freq / sr, 0.49);
+      const inc = freq / sr;
       const table = host.tables[p[op.table]];
-      const level = levelFor(inc);
       let pos = norm[op.pos] + mod[dm.pos];
       pos = pos < 0 ? 0 : pos > 1 ? 1 : pos;
       const fpos = pos * (FRAMES - 1);
       const fi = Math.min(FRAMES - 2, Math.floor(fpos));
       const ffrac = fpos - fi;
-      const b0 = (level * FRAMES + fi) * FRAME_STRIDE;
-      const b1 = b0 + FRAME_STRIDE;
       let warp = p[op.warp] + mod[dm.warp];
       warp = warp < 0 ? 0 : warp > 1 ? 1 : warp;
       const warpMode = p[op.warpMode];
@@ -267,15 +280,22 @@ export class Voice {
       detune = detune < 0 ? 0 : detune > 1 ? 1 : detune;
       const spread = p[op.spread];
       const ug = gain / Math.sqrt(uni);
+      let maxInc = 0;
       for (let u = 0; u < uni; u++) {
         const x = uni > 1 ? (u / (uni - 1)) * 2 - 1 : 0;
-        sc.unInc[u] = inc * Math.pow(2, (x * detune * 50) / 1200);
+        const ui = Math.min(inc * Math.pow(2, (x * detune * 50) / 1200), 0.49);
+        sc.unInc[u] = ui;
+        if (ui > maxInc) maxInc = ui;
         let up = pan + x * spread;
         up = up < -1 ? -1 : up > 1 ? 1 : up;
         sc.unL[u] = Math.cos((up + 1) * HALF_PI * 0.5) * ug;
         sc.unR[u] = Math.sin((up + 1) * HALF_PI * 0.5) * ug;
       }
 
+      // One mip level for the whole unison stack, chosen for its highest-pitched member.
+      const level = levelFor(maxInc);
+      const b0 = (level * FRAMES + fi) * FRAME_STRIDE;
+      const b1 = b0 + FRAME_STRIDE;
       const ph = this.phases[o];
       const mono = sc.osc[o];
       // Osc 1 takes FM / ring from osc 4's previous block (a fixed phase offset for periodic signals).
@@ -316,6 +336,7 @@ export class Voice {
               case WARP.sync:
                 q = phase * syncRatio;
                 q -= Math.floor(q);
+                if (q >= 1) q = 0;
                 break;
               case WARP.quantize:
                 q = Math.floor(phase * qSteps) / qSteps;
@@ -323,6 +344,8 @@ export class Voice {
               case WARP.fm:
                 q = phase + fmDepth * prev[i];
                 q -= Math.floor(q);
+                // Rounding can turn a tiny negative phase into exactly 1: same point as 0.
+                if (q >= 1) q = 0;
                 break;
             }
           }
@@ -415,15 +438,26 @@ export class Voice {
     const ve = p[P.ampVel];
     let level = norm[P.ampLevel] + mod[D.ampLevel];
     level = level < 0 ? 0 : level > 1 ? 1 : level;
-    const ampEnd = src[SRC.env1] * level * level * (1 - ve + ve * this.velocity);
+    const ampGain = level * level * (1 - ve + ve * this.velocity);
+    const ampEnd = this.ampEnv[AMP_STEPS - 1] * ampGain;
     let pan = p[P.ampPan] + mod[D.ampPan] * 2;
     pan = pan < -1 ? -1 : pan > 1 ? 1 : pan;
     const pl = Math.min(1, 1 - pan);
     const pr = Math.min(1, 1 + pan);
-    const a0 = this.ampPrev;
-    const da = (ampEnd - a0) / n;
+    // Piecewise-linear between the amp envelope's sub-block points.
+    const seg = n / AMP_STEPS;
+    let a0 = this.ampPrev;
+    let k = 0;
+    let a1 = this.ampEnv[0] * ampGain;
+    let segEnd = seg;
     for (let i = 0; i < n; i++) {
-      const a = a0 + da * (i + 1);
+      if (i + 1 > segEnd && k < AMP_STEPS - 1) {
+        a0 = a1;
+        k++;
+        a1 = this.ampEnv[k] * ampGain;
+        segEnd += seg;
+      }
+      const a = a1 + (a0 - a1) * ((segEnd - (i + 1)) / seg);
       const l = parallel ? sc.f1L[i] + sc.f2L[i] : sc.f2L[i];
       const r = parallel ? sc.f1R[i] + sc.f2R[i] : sc.f2R[i];
       outL[offset + i] += (l + sc.dL[i]) * a * pl;

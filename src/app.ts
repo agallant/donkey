@@ -54,6 +54,12 @@ export function startApp(root: HTMLElement): void {
         e.sustain(perf.sustain);
         for (const fn of queue.splice(0)) fn(e);
         scope.attach(e.fx.analyser);
+        if (document.hidden) {
+          // Hidden while starting up: don't keep playing in the background.
+          e.panic();
+          scope.stop();
+          void e.ctx.suspend();
+        }
         e.onStats = (s) => {
           voicesEl.textContent = String(s.voices);
           meters.update(s.mods);
@@ -67,7 +73,9 @@ export function startApp(root: HTMLElement): void {
       },
       (err: unknown) => {
         starting = null;
-        statusEl.textContent = 'Sound could not start';
+        // Drop what was waiting; the next tap retries from scratch.
+        queue.length = 0;
+        statusEl.textContent = 'Sound could not start. Tap to retry.';
         console.warn('Audio failed to start', err);
       },
     );
@@ -93,7 +101,8 @@ export function startApp(root: HTMLElement): void {
 
   const sink: InputSink = {
     noteOn: (n, v) => withEngine((e) => e.noteOn(n, v)),
-    noteOff: (n) => engine?.noteOff(n),
+    // Before the engine is up, releases queue behind their note-ons so nothing sticks.
+    noteOff: (n) => (engine ? engine.noteOff(n) : starting && queue.push((e) => e.noteOff(n))),
     bend: (v) => {
       perf.bend = v;
       engine?.bend(v);
@@ -165,7 +174,6 @@ export function startApp(root: HTMLElement): void {
       '🎲',
     ),
     h('div', { class: 'scope-wrap' }, scope.el, voicesEl),
-    statusEl,
     knob(store, 'master.volume', { label: 'Vol', small: true }),
     h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Menu and help', onclick: () => aboutDialog.showModal() }, '☰'),
   );
@@ -273,7 +281,7 @@ export function startApp(root: HTMLElement): void {
       { class: 'perform-main' },
       wheel('Pitch bend', { bipolar: true, onChange: sink.bend }),
       wheel('Mod wheel', { bipolar: false, onChange: sink.wheel }),
-      keyboard.el,
+      h('div', { class: 'keys-wrap' }, keyboard.el, statusEl),
     ),
   );
   const setKeysHidden = (hidden: boolean) => {

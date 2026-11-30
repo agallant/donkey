@@ -92,6 +92,15 @@ export async function connectMidi(sink: InputSink, light: (n: number, on: boolea
     onStatus({ state: 'denied', error: err instanceof Error ? err.message : String(err) });
     return;
   }
+  // Notes held via MIDI, so a panic message or an unplugged device can release them.
+  const held = new Set<number>();
+  const releaseAll = () => {
+    for (const n of held) {
+      sink.noteOff(n);
+      light(n, false);
+    }
+    held.clear();
+  };
   const handle = (e: MIDIMessageEvent) => {
     const d = e.data;
     if (!d || d.length < 1) return;
@@ -102,21 +111,29 @@ export async function connectMidi(sink: InputSink, light: (n: number, on: boolea
       case 0x90:
         // A note-on with velocity 0 is a note-off.
         if (b > 0) {
+          if (held.has(a)) light(a, false); // retrigger without a note-off: keep the key count right
+          held.add(a);
           sink.noteOn(a, b / 127);
           light(a, true);
-        } else {
+        } else if (held.delete(a)) {
           sink.noteOff(a);
           light(a, false);
         }
         break;
       case 0x80:
-        sink.noteOff(a);
-        light(a, false);
+        if (held.delete(a)) {
+          sink.noteOff(a);
+          light(a, false);
+        }
         break;
       case 0xb0:
         if (a === 1) sink.wheel(b / 127);
         else if (a === 64) sink.sustain(b >= 64);
-        else if (a === 120 || a === 123) sink.sustain(false);
+        else if (a === 120 || a === 123) {
+          // All Sound Off / All Notes Off.
+          sink.sustain(false);
+          releaseAll();
+        }
         break;
       case 0xe0:
         sink.bend(Math.max(-1, ((b << 7) + a - 8192) / 8191));
@@ -130,6 +147,8 @@ export async function connectMidi(sink: InputSink, light: (n: number, on: boolea
     }
   };
   const attach = () => {
+    // A device came or went: anything it was holding would otherwise never be released.
+    releaseAll();
     const names: string[] = [];
     access.inputs.forEach((input) => {
       input.onmidimessage = handle;

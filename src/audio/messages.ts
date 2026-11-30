@@ -29,4 +29,5 @@ export type ToCompute =
 
 export type FromCompute =
   | { t: 'table'; id: number; index: number; data: Float32Array }
-  | { t: 'ir'; id: number; left: Float32Array; right: Float32Array };
+  | { t: 'ir'; id: number; left: Float32Array; right: Float32Array }
+  | { t: 'error'; id: number; message: string };

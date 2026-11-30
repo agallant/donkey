@@ -43,8 +43,8 @@ export class Synth implements VoiceHost {
   private alternate = 1;
   private sustain = false;
   private sustained = new Set<number>();
-  /** Mono / legato note stack (most recent last). */
-  private stack: number[] = [];
+  /** Mono / legato held notes, most recent last, with their velocities. */
+  private stack: { note: number; velocity: number }[] = [];
   private arp: Arp;
   private arpSettings: ArpSettings = { mode: 0, beats: 0.25, octaves: 1, gate: 0.5, swing: 0, latch: false, tempo: 120 };
   private arpOut: ArpOutput = { on: (n, v) => this.play(n, v), off: (n) => this.stop(n) };
@@ -82,7 +82,16 @@ export class Synth implements VoiceHost {
     this.params[index] = v;
     this.norm[index] = toNorm(def, v);
     if (def.id.startsWith('mod')) this.updateSlots();
-    if (index === P.arp.mode && prev !== v && v === ArpMode.off) this.arp.clear(this.arpOut);
+    if (index === P.arp.mode && prev !== v) {
+      if (v === ArpMode.off) this.arp.clear(this.arpOut);
+      // Turning the arp on: notes played directly would never get their key-up (that now goes
+      // to the arp), so release them.
+      else if (prev === ArpMode.off) this.releaseDirect();
+    }
+    if (index === P.voiceCount && v < prev) {
+      // Fewer voices: let the ones beyond the new count fade out.
+      for (let i = v; i < MAX_VOICES; i++) if (this.voices[i].gate) this.voices[i].release();
+    }
     if (index === P.arp.latch && v < 0.5) this.arp.unlatch();
     if (index === P.voiceMode && prev !== v) this.allNotesOff(true);
   }
@@ -139,6 +148,11 @@ export class Synth implements VoiceHost {
     }
   }
 
+  private releaseDirect(): void {
+    this.stack = [];
+    for (const v of this.voices) if (v.gate) v.release();
+  }
+
   allNotesOff(hard = false): void {
     this.arp.clear(this.arpOut);
     this.stack = [];
@@ -173,8 +187,8 @@ export class Synth implements VoiceHost {
       if (!voice) voice = this.steal(count);
       voice.start(this, note, velocity, this.lastNote, true, ++this.order, this.alternate);
     } else {
-      this.stack = this.stack.filter((n) => n !== note);
-      this.stack.push(note);
+      this.stack = this.stack.filter((h) => h.note !== note);
+      this.stack.push({ note, velocity });
       const v = this.voices[0];
       const legato = mode === 2 && v.active && v.gate;
       v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate);
@@ -201,14 +215,14 @@ export class Synth implements VoiceHost {
       for (const v of this.voices) if (v.gate && v.note === note) v.release();
       return;
     }
-    const wasTop = this.stack[this.stack.length - 1] === note;
-    this.stack = this.stack.filter((n) => n !== note);
+    const wasTop = this.stack[this.stack.length - 1]?.note === note;
+    this.stack = this.stack.filter((h) => h.note !== note);
     const v = this.voices[0];
     if (!wasTop || !v.gate) return;
     if (this.stack.length) {
       const back = this.stack[this.stack.length - 1];
-      v.retarget(back);
-      this.lastNote = back;
+      v.retarget(back.note, back.velocity);
+      this.lastNote = back.note;
     } else {
       v.release();
     }

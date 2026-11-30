@@ -16,12 +16,19 @@ scope.onmessage = (e) => {
   if (e.origin && e.origin !== self.location.origin) return;
   const m = e.data;
   if (!m || typeof m !== 'object' || typeof m.id !== 'number') return;
-  if (m.t === 'table') {
-    if (!Number.isInteger(m.index) || m.index < 0 || m.index >= TABLE_NAMES.length) return;
-    const data = buildTable(m.index);
-    scope.postMessage({ t: 'table', id: m.id, index: m.index, data }, [data.buffer]);
-  } else if (m.t === 'ir') {
-    const { left, right } = impulseResponse(m.seconds, m.damp, m.sampleRate);
-    scope.postMessage({ t: 'ir', id: m.id, left, right }, [left.buffer, right.buffer]);
+  try {
+    if (m.t === 'table') {
+      if (!Number.isInteger(m.index) || m.index < 0 || m.index >= TABLE_NAMES.length) throw new Error(`No wavetable ${m.index}`);
+      const data = buildTable(m.index);
+      scope.postMessage({ t: 'table', id: m.id, index: m.index, data }, [data.buffer]);
+    } else if (m.t === 'ir') {
+      const { left, right } = impulseResponse(m.seconds, m.damp, m.sampleRate);
+      scope.postMessage({ t: 'ir', id: m.id, left, right }, [left.buffer, right.buffer]);
+    } else {
+      throw new Error('Unknown job');
+    }
+  } catch (err) {
+    // Always answer, so the page's promise settles and it can retry.
+    scope.postMessage({ t: 'error', id: m.id, message: err instanceof Error ? err.message : String(err) }, []);
   }
 };

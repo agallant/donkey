@@ -1,12 +1,15 @@
 // Synthetic reverb impulse responses: decorrelated stereo noise with an exponential decay that
 // gets darker over time (high frequencies die first, as in a real room).
 
+/** Longest impulse response (the Decay control's maximum); longer tails cost memory and CPU. */
+export const MAX_SECONDS = 8;
+
 export function impulseResponse(seconds: number, damp: number, sampleRate: number, rnd: () => number = Math.random) {
-  const len = Math.max(1, Math.round(Math.min(seconds, 8) * sampleRate));
+  const len = Math.max(1, Math.round(Math.min(seconds, MAX_SECONDS) * sampleRate));
   const left = new Float32Array(len);
   const right = new Float32Array(len);
   // -60 dB at `seconds`.
-  const decay = Math.log(1000) / (seconds * sampleRate);
+  const decay = Math.log(1000) / (Math.min(seconds, MAX_SECONDS) * sampleRate);
   for (const ch of [left, right]) {
     let lp = 0;
     for (let i = 0; i < len; i++) {

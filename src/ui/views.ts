@@ -182,7 +182,8 @@ export function modView(store: Store): { el: HTMLElement; meters: ModMeters } {
       for (let i = 0; i < bars.length; i++) {
         const v = values[i] ?? 0;
         // Envelopes are 0..1; LFOs are shown centred.
-        bars[i].style.transform = i < ENV_COUNT ? `scaleX(${v})` : `translateX(${(v * 50).toFixed(1)}%) scaleX(0.12)`;
+        // A 12%-wide marker: -1 at the left edge, 0 in the middle, +1 at the right edge.
+        bars[i].style.transform = i < ENV_COUNT ? `scaleX(${v})` : `translateX(${(44 + v * 44).toFixed(1)}%) scaleX(0.12)`;
       }
     },
   };

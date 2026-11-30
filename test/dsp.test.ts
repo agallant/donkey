@@ -104,6 +104,26 @@ describe('arpeggiator', () => {
     expect(a.sequence(ArpMode.played, 1).map((h) => h.note)).toEqual([64, 60]);
     expect(a.sequence(ArpMode.upDown, 2).map((h) => h.note)).toEqual([60, 64, 72, 76, 72, 64]);
   });
+  it('climbs steadily across octaves for wide chords', () => {
+    const a = new Arp();
+    a.keyDown(60, 1, false);
+    a.keyDown(76, 1, false);
+    expect(a.sequence(ArpMode.up, 2).map((h) => h.note)).toEqual([60, 72, 76, 88]);
+    expect(a.sequence(ArpMode.down, 2).map((h) => h.note)).toEqual([88, 76, 72, 60]);
+  });
+
+  it('refreshes the velocity of a latched note pressed again', () => {
+    const a = new Arp();
+    a.keyDown(60, 0.2, true);
+    a.keyDown(64, 0.5, true);
+    a.keyUp(60, true);
+    a.keyDown(60, 0.9, true);
+    expect(a.sequence(ArpMode.played, 1)).toEqual([
+      { note: 60, velocity: 0.9 },
+      { note: 64, velocity: 0.5 },
+    ]);
+  });
+
   it('keeps playing after release when latched', () => {
     const a = new Arp();
     const events: string[] = [];

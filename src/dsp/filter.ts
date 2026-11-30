@@ -4,7 +4,8 @@
 
 import { FT } from './params';
 
-const MAX_COMB = 4096;
+// Room for a 20 Hz comb at up to 160 kHz, plus interpolation headroom.
+const MAX_COMB = 8192;
 
 /** Cheap tanh-like soft clipper, exact enough for saturation. */
 export function softClip(x: number): number {
