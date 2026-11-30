@@ -96,7 +96,19 @@ describe('envelope', () => {
 });
 
 describe('arpeggiator', () => {
-  const settings = { mode: ArpMode.up, beats: 0.25, octaves: 1, gate: 0.5, swing: 0, latch: false, tempo: 120 };
+  const settings = {
+    mode: ArpMode.up,
+    beats: 0.25,
+    octaves: 1,
+    gate: 0.5,
+    swing: 0,
+    latch: false,
+    tempo: 120,
+    steps: 16,
+    stepOn: new Array(16).fill(1),
+    stepTranspose: new Array(16).fill(0),
+    stepVelocity: new Array(16).fill(1),
+  };
   it('builds up, down and up-down sequences across octaves', () => {
     const a = new Arp();
     a.keyDown(64, 1, false);
@@ -123,6 +135,27 @@ describe('arpeggiator', () => {
     expect(a.sequence(ArpMode.played, 1)).toEqual([
       { note: 60, velocity: 0.9 },
       { note: 64, velocity: 0.5 },
+    ]);
+  });
+
+  it('applies the step pattern: rests hold the sequence, steps transpose and accent', () => {
+    const a = new Arp();
+    const played: [number, number][] = [];
+    const out = { on: (n: number, v: number) => played.push([n, v]), off: () => undefined };
+    a.keyDown(60, 1, false);
+    a.keyDown(64, 1, false);
+    const stepOn = [1, 0, 1, 1];
+    const stepTranspose = [0, 0, 12, 0];
+    const stepVelocity = [1, 1, 1, 0.5];
+    // 4 steps of 1/16 at 120 bpm = 0.5 s; render a little under two cycles.
+    a.process(Math.round(48000 * 0.95), 48000, { ...settings, steps: 4, stepOn, stepTranspose, stepVelocity }, out);
+    expect(played).toEqual([
+      [60, 1],
+      [76, 1], // step 3: next note of the sequence, an octave up (step 2 was a rest)
+      [60, 0.5], // step 4: accent at half velocity
+      [64, 1], // pattern restarts; sequence carries on
+      [72, 1],
+      [64, 0.5],
     ]);
   });
 

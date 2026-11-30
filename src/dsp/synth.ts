@@ -6,6 +6,7 @@ import { Arp, ArpMode, type ArpOutput, type ArpSettings } from './arp';
 import { P } from './layout';
 import { Lfo } from './lfo';
 import {
+  ARP_STEPS,
   DIVISIONS,
   LFO_COUNT,
   MAX_VOICES,
@@ -46,7 +47,19 @@ export class Synth implements VoiceHost {
   /** Mono / legato held notes, most recent last, with their velocities. */
   private stack: { note: number; velocity: number }[] = [];
   private arp: Arp;
-  private arpSettings: ArpSettings = { mode: 0, beats: 0.25, octaves: 1, gate: 0.5, swing: 0, latch: false, tempo: 120 };
+  private arpSettings: ArpSettings = {
+    mode: 0,
+    beats: 0.25,
+    octaves: 1,
+    gate: 0.5,
+    swing: 0,
+    latch: false,
+    tempo: 120,
+    steps: ARP_STEPS,
+    stepOn: new Float32Array(ARP_STEPS),
+    stepTranspose: new Float32Array(ARP_STEPS),
+    stepVelocity: new Float32Array(ARP_STEPS),
+  };
   private arpOut: ArpOutput = { on: (n, v) => this.play(n, v), off: (n) => this.stop(n) };
   private loadedTables = new Set<number>();
 
@@ -242,6 +255,13 @@ export class Synth implements VoiceHost {
     a.gate = p[P.arp.gate];
     a.swing = p[P.arp.swing];
     a.latch = p[P.arp.latch] > 0.5;
+    a.steps = p[P.arp.steps];
+    for (let i = 0; i < ARP_STEPS; i++) {
+      const st = P.arp.step[i];
+      (a.stepOn as Float32Array)[i] = p[st.on];
+      (a.stepTranspose as Float32Array)[i] = p[st.tr];
+      (a.stepVelocity as Float32Array)[i] = p[st.vel];
+    }
     a.tempo = p[P.tempo];
     for (let off = 0; off < n; off += BLOCK) {
       const len = Math.min(BLOCK, n - off);

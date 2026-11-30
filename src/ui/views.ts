@@ -14,6 +14,7 @@ import {
 import { knob, panel, row, select, toggle } from './controls';
 import { envView, responseView, waveView } from './displays';
 import { h } from './dom';
+import { stepsEditor } from './steps';
 import type { Store } from './store';
 
 export function oscView(store: Store, compute: Compute): HTMLElement {
@@ -311,6 +312,7 @@ export function playView(store: Store, xyPads: HTMLElement): HTMLElement {
       ),
     ),
   );
+  wrap.append(panel('Arp pattern', {}, stepsEditor(store)));
   wrap.append(
     panel(
       'Macros',
