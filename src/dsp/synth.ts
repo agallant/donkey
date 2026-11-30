@@ -1,0 +1,250 @@
+// The synth engine: voice allocation (poly / mono / legato), sustain pedal, arpeggiator,
+// free-running LFOs and parameter state. Runs inside the AudioWorklet but has no Web Audio
+// dependencies, so tests can drive it directly.
+
+import { Arp, ArpMode, type ArpOutput, type ArpSettings } from './arp';
+import { P } from './layout';
+import { Lfo } from './lfo';
+import {
+  DIVISIONS,
+  LFO_COUNT,
+  MAX_VOICES,
+  MOD_SLOTS,
+  PARAMS,
+  PARAM_COUNT,
+  TABLE_NAMES,
+  defaultValues,
+  sanitize,
+  syncBeats,
+  toNorm,
+} from './params';
+import { BLOCK, Voice, VoiceScratch, type VoiceHost } from './voice';
+import { sineTable } from './wavetables';
+
+const OUTPUT_GAIN = 0.35;
+
+export class Synth implements VoiceHost {
+  readonly params: Float32Array = defaultValues();
+  readonly norm = new Float32Array(PARAM_COUNT);
+  readonly tables: Float32Array[];
+  modWheel = 0;
+  bend = 0;
+  pressure = 0;
+  readonly xy = new Float32Array([0.5, 0.5, 0.5, 0.5]);
+  readonly freeLfo = new Float32Array(LFO_COUNT);
+  readonly slots = new Int32Array(MOD_SLOTS);
+  slotCount = 0;
+  readonly scratch = new VoiceScratch();
+  readonly voices: Voice[];
+
+  private freeLfos: Lfo[];
+  private order = 0;
+  private lastNote = 60;
+  private alternate = 1;
+  private sustain = false;
+  private sustained = new Set<number>();
+  /** Mono / legato note stack (most recent last). */
+  private stack: number[] = [];
+  private arp: Arp;
+  private arpSettings: ArpSettings = { mode: 0, beats: 0.25, octaves: 1, gate: 0.5, swing: 0, latch: false, tempo: 120 };
+  private arpOut: ArpOutput = { on: (n, v) => this.play(n, v), off: (n) => this.stop(n) };
+  private loadedTables = new Set<number>();
+
+  constructor(
+    readonly sr: number,
+    rnd: () => number = Math.random,
+  ) {
+    const sine = sineTable();
+    this.tables = TABLE_NAMES.map(() => sine);
+    this.voices = Array.from({ length: MAX_VOICES }, () => new Voice(rnd));
+    this.freeLfos = Array.from({ length: LFO_COUNT }, () => new Lfo(rnd));
+    this.arp = new Arp(rnd);
+    for (let i = 0; i < PARAM_COUNT; i++) this.norm[i] = toNorm(PARAMS[i], this.params[i]);
+    this.updateSlots();
+  }
+
+  setTable(index: number, data: Float32Array): void {
+    if (index >= 0 && index < this.tables.length) {
+      this.tables[index] = data;
+      this.loadedTables.add(index);
+    }
+  }
+
+  hasTable(index: number): boolean {
+    return this.loadedTables.has(index);
+  }
+
+  setParam(index: number, value: number): void {
+    const def = PARAMS[index];
+    if (!def) return;
+    const v = sanitize(def, value);
+    const prev = this.params[index];
+    this.params[index] = v;
+    this.norm[index] = toNorm(def, v);
+    if (def.id.startsWith('mod')) this.updateSlots();
+    if (index === P.arp.mode && prev !== v && v === ArpMode.off) this.arp.clear(this.arpOut);
+    if (index === P.arp.latch && v < 0.5) this.arp.unlatch();
+    if (index === P.voiceMode && prev !== v) this.allNotesOff(true);
+  }
+
+  setAll(values: ArrayLike<number>): void {
+    this.allNotesOff(true);
+    for (let i = 0; i < PARAM_COUNT && i < values.length; i++) {
+      const def = PARAMS[i];
+      this.params[i] = sanitize(def, values[i]);
+      this.norm[i] = toNorm(def, this.params[i]);
+    }
+    this.updateSlots();
+  }
+
+  private updateSlots(): void {
+    let n = 0;
+    for (let s = 0; s < MOD_SLOTS; s++) {
+      const m = P.mod[s];
+      if (this.params[m.src] > 0 && this.params[m.dst] > 0 && this.params[m.amt] !== 0) this.slots[n++] = s;
+    }
+    this.slotCount = n;
+  }
+
+  // ---- Note input -------------------------------------------------------------------------
+
+  noteOn(note: number, velocity: number): void {
+    if (velocity <= 0) {
+      this.noteOff(note);
+      return;
+    }
+    this.sustained.delete(note);
+    if (this.params[P.arp.mode] !== ArpMode.off) this.arp.keyDown(note, velocity, this.params[P.arp.latch] > 0.5);
+    else this.play(note, velocity);
+  }
+
+  noteOff(note: number): void {
+    if (this.sustain) {
+      this.sustained.add(note);
+      return;
+    }
+    this.release(note);
+  }
+
+  private release(note: number): void {
+    if (this.params[P.arp.mode] !== ArpMode.off) this.arp.keyUp(note, this.params[P.arp.latch] > 0.5);
+    else this.stop(note);
+  }
+
+  setSustain(on: boolean): void {
+    this.sustain = on;
+    if (!on) {
+      for (const n of this.sustained) this.release(n);
+      this.sustained.clear();
+    }
+  }
+
+  allNotesOff(hard = false): void {
+    this.arp.clear(this.arpOut);
+    this.stack = [];
+    this.sustained.clear();
+    for (const v of this.voices) {
+      if (hard) v.kill();
+      else if (v.active) v.release();
+    }
+  }
+
+  get activeVoices(): number {
+    let n = 0;
+    for (const v of this.voices) if (v.active) n++;
+    return n;
+  }
+
+  /** Starts a note on the voice layer (after the arpeggiator). */
+  private play(note: number, velocity: number): void {
+    const mode = this.params[P.voiceMode];
+    this.alternate = -this.alternate;
+    if (mode === 0) {
+      const count = this.params[P.voiceCount];
+      let voice: Voice | undefined;
+      for (let i = 0; i < count; i++) {
+        const v = this.voices[i];
+        if (v.active && v.note === note) {
+          voice = v;
+          break;
+        }
+      }
+      if (!voice) voice = this.voices.slice(0, count).find((v) => !v.active);
+      if (!voice) voice = this.steal(count);
+      voice.start(this, note, velocity, this.lastNote, true, ++this.order, this.alternate);
+    } else {
+      this.stack = this.stack.filter((n) => n !== note);
+      this.stack.push(note);
+      const v = this.voices[0];
+      const legato = mode === 2 && v.active && v.gate;
+      v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate);
+    }
+    this.lastNote = note;
+  }
+
+  private steal(count: number): Voice {
+    let best: Voice | undefined;
+    // Prefer the oldest released voice, then the oldest held one.
+    for (let i = 0; i < count; i++) {
+      const v = this.voices[i];
+      if (!v.gate && (!best || v.started < best.started)) best = v;
+    }
+    if (best) return best;
+    best = this.voices[0];
+    for (let i = 1; i < count; i++) if (this.voices[i].started < best.started) best = this.voices[i];
+    return best;
+  }
+
+  private stop(note: number): void {
+    const mode = this.params[P.voiceMode];
+    if (mode === 0) {
+      for (const v of this.voices) if (v.gate && v.note === note) v.release();
+      return;
+    }
+    const wasTop = this.stack[this.stack.length - 1] === note;
+    this.stack = this.stack.filter((n) => n !== note);
+    const v = this.voices[0];
+    if (!wasTop || !v.gate) return;
+    if (this.stack.length) {
+      const back = this.stack[this.stack.length - 1];
+      v.retarget(back);
+      this.lastNote = back;
+    } else {
+      v.release();
+    }
+  }
+
+  // ---- Audio ------------------------------------------------------------------------------
+
+  /** Renders n samples into outL/outR (overwriting them). */
+  process(outL: Float32Array, outR: Float32Array, n: number): void {
+    outL.fill(0, 0, n);
+    outR.fill(0, 0, n);
+    const p = this.params;
+    const a = this.arpSettings;
+    a.mode = p[P.arp.mode];
+    a.beats = DIVISIONS[p[P.arp.rate]][1];
+    a.octaves = p[P.arp.octaves];
+    a.gate = p[P.arp.gate];
+    a.swing = p[P.arp.swing];
+    a.latch = p[P.arp.latch] > 0.5;
+    a.tempo = p[P.tempo];
+    for (let off = 0; off < n; off += BLOCK) {
+      const len = Math.min(BLOCK, n - off);
+      const dt = len / this.sr;
+      this.arp.process(len, this.sr, a, this.arpOut);
+      for (let l = 0; l < LFO_COUNT; l++) {
+        const lp = P.lfo[l];
+        const lfo = this.freeLfos[l];
+        this.freeLfo[l] = lfo.value(p[lp.shape]);
+        const beats = syncBeats(p[lp.sync]);
+        lfo.advance(dt, beats > 0 ? p[P.tempo] / 60 / beats : p[lp.rate]);
+      }
+      for (const v of this.voices) if (v.active) v.render(this, outL, outR, off, len);
+    }
+    for (let i = 0; i < n; i++) {
+      outL[i] *= OUTPUT_GAIN;
+      outR[i] *= OUTPUT_GAIN;
+    }
+  }
+}

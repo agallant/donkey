@@ -1,0 +1,444 @@
+// One synth voice: four wavetable oscillators with unison and warp, noise, two filters, four
+// envelopes, four LFOs and the per-voice half of the modulation matrix.
+
+import { Envelope, type EnvParams } from './envelope';
+import { Filter } from './filter';
+import { D, P } from './layout';
+import { Lfo } from './lfo';
+import {
+  DESTS,
+  ENV_COUNT,
+  FILTER_COUNT,
+  LFO_COUNT,
+  MAX_UNISON,
+  OSC_COUNT,
+  PARAMS,
+  PITCH_MOD_RANGE,
+  SOURCES,
+  SRC,
+  WARP,
+  fromNorm,
+  syncBeats,
+} from './params';
+import { FRAMES, FRAME_STRIDE, TABLE_SIZE, levelFor } from './wavetables';
+
+export const BLOCK = 32;
+const NSRC = SOURCES.length;
+const NDEST = DESTS.length;
+const LFO_RATE_OCTAVES = Math.log2(50 / 0.01);
+const CUTOFF_OCTAVES = Math.log2(20000 / 20);
+const HALF_PI = Math.PI / 2;
+
+/** What a voice needs from the synth that owns it. */
+export interface VoiceHost {
+  readonly sr: number;
+  readonly params: Float32Array;
+  /** Knob positions (0..1) of every parameter, kept in step with params. */
+  readonly norm: Float32Array;
+  readonly tables: Float32Array[];
+  readonly modWheel: number;
+  readonly bend: number;
+  readonly pressure: number;
+  readonly xy: Float32Array;
+  /** Output of each LFO's shared instance, used in Free mode (bipolar, before fade). */
+  readonly freeLfo: Float32Array;
+  /** Indices of mod slots with a source and a destination. */
+  readonly slots: Int32Array;
+  readonly slotCount: number;
+  readonly scratch: VoiceScratch;
+}
+
+export class VoiceScratch {
+  f1L = new Float32Array(BLOCK);
+  f1R = new Float32Array(BLOCK);
+  f2L = new Float32Array(BLOCK);
+  f2R = new Float32Array(BLOCK);
+  dL = new Float32Array(BLOCK);
+  dR = new Float32Array(BLOCK);
+  osc = Array.from({ length: OSC_COUNT }, () => new Float32Array(BLOCK));
+  oscL = new Float32Array(BLOCK);
+  oscR = new Float32Array(BLOCK);
+  unL = new Float32Array(MAX_UNISON);
+  unR = new Float32Array(MAX_UNISON);
+  unInc = new Float64Array(MAX_UNISON);
+}
+
+/** Clears the first n samples (a plain loop beats TypedArray.fill at these sizes). */
+function zero(buf: Float32Array, n: number): void {
+  for (let i = 0; i < n; i++) buf[i] = 0;
+}
+
+const envParams: EnvParams = { delay: 0, attack: 0, hold: 0, decay: 0, sustain: 0, release: 0, curve: 0 };
+
+export class Voice {
+  note = -1;
+  /** Current (gliding) pitch in semitones and where it is heading. */
+  pitch = 60;
+  target = 60;
+  velocity = 0;
+  gate = false;
+  active = false;
+  /** Monotonic start order, for voice stealing. */
+  started = 0;
+  private random = 0;
+  private alternate = 1;
+  private drift = 0;
+  private ampPrev = 0;
+  private noiseLp = 0;
+  private lastOsc4 = new Float32Array(BLOCK);
+  readonly envs = Array.from({ length: ENV_COUNT }, () => new Envelope());
+  readonly lfos: Lfo[];
+  readonly filters = Array.from({ length: FILTER_COUNT }, () => new Filter());
+  readonly phases = Array.from({ length: OSC_COUNT }, () => new Float64Array(MAX_UNISON));
+  readonly src = new Float32Array(NSRC);
+  readonly mod = new Float32Array(NDEST);
+  private rnd: () => number;
+
+  constructor(rnd: () => number = Math.random) {
+    this.rnd = rnd;
+    this.lfos = Array.from({ length: LFO_COUNT }, () => new Lfo(rnd));
+  }
+
+  /**
+   * Starts a note. With retrigger false (legato) the envelopes carry on and only the pitch moves.
+   * @param from pitch to glide from, or the note itself for no glide.
+   */
+  start(host: VoiceHost, note: number, velocity: number, from: number, retrigger: boolean, order: number, alternate: number): void {
+    const p = host.params;
+    const wasActive = this.active;
+    this.note = note;
+    this.target = note;
+    this.pitch = p[P.glide] > 0 ? from : note;
+    this.velocity = velocity;
+    this.gate = true;
+    this.active = true;
+    this.started = order;
+    if (!retrigger && wasActive) return;
+    this.random = this.rnd() * 2 - 1;
+    this.alternate = alternate;
+    this.drift = (this.rnd() * 2 - 1) * p[P.drift] * 0.12;
+    for (const e of this.envs) e.trigger();
+    for (let l = 0; l < LFO_COUNT; l++) this.lfos[l].reset(p[P.lfo[l].phase]);
+    if (!wasActive) {
+      this.ampPrev = 0;
+      for (const f of this.filters) f.reset();
+    }
+    for (let o = 0; o < OSC_COUNT; o++) {
+      const mode = p[P.osc[o].retrig];
+      const ph = this.phases[o];
+      for (let u = 0; u < MAX_UNISON; u++) {
+        if (mode === 1) ph[u] = u === 0 ? 0 : (u * 0.618034) % 1;
+        else if (mode === 2) ph[u] = this.rnd();
+      }
+    }
+  }
+
+  /** Glides to a new note without retriggering (mono legato). */
+  retarget(note: number): void {
+    this.note = note;
+    this.target = note;
+  }
+
+  release(): void {
+    this.gate = false;
+    for (const e of this.envs) e.release();
+  }
+
+  kill(): void {
+    this.gate = false;
+    this.active = false;
+    this.note = -1;
+    for (const e of this.envs) e.reset();
+    this.ampPrev = 0;
+  }
+
+  /** Renders n (≤ BLOCK) samples and adds them to outL/outR at offset. */
+  render(host: VoiceHost, outL: Float32Array, outR: Float32Array, offset: number, n: number): void {
+    const p = host.params;
+    const norm = host.norm;
+    const sr = host.sr;
+    const dt = n / sr;
+    const mod = this.mod;
+    const src = this.src;
+    const tempo = p[P.tempo];
+
+    // Envelopes and LFOs use last block's modulation for their own speed and rate.
+    for (let e = 0; e < ENV_COUNT; e++) {
+      const ep = P.env[e];
+      envParams.delay = p[ep.delay];
+      envParams.attack = p[ep.attack];
+      envParams.hold = p[ep.hold];
+      envParams.decay = p[ep.decay];
+      envParams.sustain = p[ep.sustain];
+      envParams.release = p[ep.release];
+      envParams.curve = p[ep.curve];
+      const speed = mod[D.envSpeed[e]] === 0 ? 1 : Math.pow(2, mod[D.envSpeed[e]] * 4);
+      const v = this.envs[e].advance(dt, envParams, speed);
+      const vs = p[ep.vel];
+      src[SRC.env1 + e] = v * (1 - vs + vs * this.velocity);
+    }
+    for (let l = 0; l < LFO_COUNT; l++) {
+      const lp = P.lfo[l];
+      const lfo = this.lfos[l];
+      let v: number;
+      if (p[lp.mode] === 1) {
+        v = host.freeLfo[l];
+        lfo.advance(dt, 0);
+      } else {
+        const beats = syncBeats(p[lp.sync]);
+        let rate = beats > 0 ? tempo / 60 / beats : p[lp.rate];
+        const m = mod[D.lfoRate[l]];
+        if (m !== 0) rate *= Math.pow(2, m * LFO_RATE_OCTAVES);
+        v = lfo.value(p[lp.shape]);
+        lfo.advance(dt, rate);
+      }
+      v *= lfo.fadeGain(p[lp.delay], p[lp.fade]);
+      src[SRC.lfo1 + l] = p[lp.polarity] === 1 ? (v + 1) * 0.5 : v;
+    }
+    src[SRC.velocity] = this.velocity;
+    src[SRC.key] = Math.max(-1, Math.min(1, (this.pitch - 60) / 60));
+    src[SRC.modWheel] = host.modWheel;
+    src[SRC.bend] = host.bend;
+    src[SRC.pressure] = host.pressure;
+    src[SRC.x1] = host.xy[0];
+    src[SRC.y1] = host.xy[1];
+    src[SRC.x2] = host.xy[2];
+    src[SRC.y2] = host.xy[3];
+    src[SRC.random] = this.random;
+    src[SRC.alternate] = this.alternate;
+    src[SRC.gate] = this.gate ? 1 : 0;
+    src[SRC.constant] = 1;
+
+    mod.fill(0);
+    for (let s = 0; s < host.slotCount; s++) {
+      const slot = P.mod[host.slots[s]];
+      const via = p[slot.via];
+      mod[p[slot.dst]] += src[p[slot.src]] * p[slot.amt] * (via > 0 ? src[via] : 1);
+    }
+
+    // Glide
+    const glide = p[P.glide];
+    if (glide > 0 && this.pitch !== this.target) {
+      const k = 1 - Math.exp(-dt / (glide * 0.35));
+      this.pitch += (this.target - this.pitch) * k;
+      if (Math.abs(this.target - this.pitch) < 0.001) this.pitch = this.target;
+    } else {
+      this.pitch = this.target;
+    }
+
+    const sc = host.scratch;
+    zero(sc.f1L, n);
+    zero(sc.f1R, n);
+    zero(sc.f2L, n);
+    zero(sc.f2R, n);
+    zero(sc.dL, n);
+    zero(sc.dR, n);
+
+    const basePitch =
+      this.pitch + p[P.transpose] + p[P.tune] / 100 + this.drift + host.bend * p[P.bend] + mod[D.pitch] * PITCH_MOD_RANGE;
+
+    for (let o = 0; o < OSC_COUNT; o++) {
+      const op = P.osc[o];
+      if (p[op.on] < 0.5) {
+        zero(sc.osc[o], BLOCK);
+        continue;
+      }
+      const dm = D.osc[o];
+      const semis = basePitch + p[op.octave] * 12 + p[op.semi] + p[op.fine] / 100 + mod[dm.pitch] * PITCH_MOD_RANGE;
+      const freq = 440 * Math.pow(2, (semis - 69) / 12);
+      const inc = Math.min(freq / sr, 0.49);
+      const table = host.tables[p[op.table]];
+      const level = levelFor(inc);
+      let pos = norm[op.pos] + mod[dm.pos];
+      pos = pos < 0 ? 0 : pos > 1 ? 1 : pos;
+      const fpos = pos * (FRAMES - 1);
+      const fi = Math.min(FRAMES - 2, Math.floor(fpos));
+      const ffrac = fpos - fi;
+      const b0 = (level * FRAMES + fi) * FRAME_STRIDE;
+      const b1 = b0 + FRAME_STRIDE;
+      let warp = p[op.warp] + mod[dm.warp];
+      warp = warp < 0 ? 0 : warp > 1 ? 1 : warp;
+      const warpMode = p[op.warpMode];
+      let gain = norm[op.level] + mod[dm.level];
+      gain = gain < 0 ? 0 : gain > 1 ? 1 : gain;
+      const pan = p[op.pan] + mod[dm.pan] * 2;
+      const uni = p[op.unison];
+      let detune = norm[op.detune] + mod[dm.detune];
+      detune = detune < 0 ? 0 : detune > 1 ? 1 : detune;
+      const spread = p[op.spread];
+      const ug = gain / Math.sqrt(uni);
+      for (let u = 0; u < uni; u++) {
+        const x = uni > 1 ? (u / (uni - 1)) * 2 - 1 : 0;
+        sc.unInc[u] = inc * Math.pow(2, (x * detune * 50) / 1200);
+        let up = pan + x * spread;
+        up = up < -1 ? -1 : up > 1 ? 1 : up;
+        sc.unL[u] = Math.cos((up + 1) * HALF_PI * 0.5) * ug;
+        sc.unR[u] = Math.sin((up + 1) * HALF_PI * 0.5) * ug;
+      }
+
+      const ph = this.phases[o];
+      const mono = sc.osc[o];
+      // Osc 1 takes FM / ring from osc 4's previous block (a fixed phase offset for periodic signals).
+      const prev = o > 0 ? sc.osc[o - 1] : this.lastOsc4;
+      const route = p[op.route];
+      const outAL = route === 1 ? sc.f2L : route === 3 ? sc.dL : sc.f1L;
+      const outAR = route === 1 ? sc.f2R : route === 3 ? sc.dR : sc.f1R;
+      const both = route === 2;
+      const syncRatio = 1 + warp * 7;
+      const bendK = 1 + warp * 15;
+      const squeeze = 1 / (1 - warp * 0.95);
+      const qSteps = Math.pow(2, Math.round(10 - warp * 9));
+      const fmDepth = warp * 2;
+      const ring = warpMode === WARP.ring ? warp : 0;
+      const plain = warpMode === WARP.off || warpMode === WARP.ring;
+      const oL = sc.oscL;
+      const oR = sc.oscR;
+      zero(oL, n);
+      zero(oR, n);
+      zero(mono, n);
+      const inv = 1 / uni;
+      for (let u = 0; u < uni; u++) {
+        let phase = ph[u];
+        const uinc = sc.unInc[u];
+        const gl = sc.unL[u];
+        const gr = sc.unR[u];
+        for (let i = 0; i < n; i++) {
+          let q = phase;
+          if (!plain) {
+            switch (warpMode) {
+              case WARP.bend:
+                q = phase / (phase + bendK * (1 - phase));
+                break;
+              case WARP.squeeze:
+                q = phase * squeeze;
+                if (q > 0.99999) q = 0.99999;
+                break;
+              case WARP.sync:
+                q = phase * syncRatio;
+                q -= Math.floor(q);
+                break;
+              case WARP.quantize:
+                q = Math.floor(phase * qSteps) / qSteps;
+                break;
+              case WARP.fm:
+                q = phase + fmDepth * prev[i];
+                q -= Math.floor(q);
+                break;
+            }
+          }
+          const xi = q * TABLE_SIZE;
+          const j = xi | 0;
+          const t = xi - j;
+          const a0 = table[b0 + j];
+          const a1 = table[b1 + j];
+          const s0 = a0 + (table[b0 + j + 1] - a0) * t;
+          let v = s0 + (a1 + (table[b1 + j + 1] - a1) * t - s0) * ffrac;
+          if (ring !== 0) v += (v * prev[i] - v) * ring;
+          mono[i] += v * inv;
+          oL[i] += v * gl;
+          oR[i] += v * gr;
+          phase += uinc;
+          if (phase >= 1) phase -= 1;
+        }
+        ph[u] = phase;
+      }
+      for (let i = 0; i < n; i++) {
+        outAL[i] += oL[i];
+        outAR[i] += oR[i];
+      }
+      if (both) {
+        for (let i = 0; i < n; i++) {
+          sc.f2L[i] += oL[i];
+          sc.f2R[i] += oR[i];
+        }
+      }
+    }
+
+    const o4 = sc.osc[OSC_COUNT - 1];
+    for (let i = 0; i < BLOCK; i++) this.lastOsc4[i] = i < n ? o4[i] : 0;
+
+    // Noise (mono, centred)
+    let noise = norm[P.noiseLevel] + mod[D.noise];
+    noise = noise < 0 ? 0 : noise > 1 ? 1 : noise;
+    if (noise > 0) {
+      const route = p[P.noiseRoute];
+      const nl = route === 1 ? sc.f2L : route === 3 ? sc.dL : sc.f1L;
+      const nr = route === 1 ? sc.f2R : route === 3 ? sc.dR : sc.f1R;
+      const color = p[P.noiseColor];
+      const a = 1 - color * 0.97;
+      const g = noise * 0.5 * (1 + color * 2);
+      let lp = this.noiseLp;
+      for (let i = 0; i < n; i++) {
+        lp += (this.rnd() * 2 - 1 - lp) * a;
+        const v = lp * g;
+        nl[i] += v;
+        nr[i] += v;
+        if (route === 2) {
+          sc.f2L[i] += v;
+          sc.f2R[i] += v;
+        }
+      }
+      this.noiseLp = lp;
+    }
+
+    // Filters
+    const env2 = src[SRC.env1 + 1];
+    const keyOct = (this.pitch - 60) / 12;
+    for (let f = 0; f < FILTER_COUNT; f++) {
+      const fp = P.filter[f];
+      const type = p[fp.type];
+      const flt = this.filters[f];
+      if (type === 0) {
+        flt.type = 0;
+        continue;
+      }
+      const dm = D.filter[f];
+      const cn = norm[fp.cutoff] + mod[dm.cutoff] + env2 * p[fp.env] + (keyOct * p[fp.key]) / CUTOFF_OCTAVES;
+      const cutoff = fromNorm(PARAMS[fp.cutoff], cn);
+      let res = p[fp.res] + mod[dm.res];
+      res = res < 0 ? 0 : res > 1 ? 1 : res;
+      let drive = p[fp.drive] + mod[dm.drive];
+      drive = drive < 0 ? 0 : drive > 1 ? 1 : drive;
+      flt.set(type, cutoff, cn, res, drive, sr);
+    }
+    this.filters[0].process(sc.f1L, sc.f1R, n);
+    const parallel = p[P.routing] === 1;
+    if (!parallel) {
+      for (let i = 0; i < n; i++) {
+        sc.f2L[i] += sc.f1L[i];
+        sc.f2R[i] += sc.f1R[i];
+      }
+    }
+    this.filters[1].process(sc.f2L, sc.f2R, n);
+
+    // Amp
+    const ve = p[P.ampVel];
+    let level = norm[P.ampLevel] + mod[D.ampLevel];
+    level = level < 0 ? 0 : level > 1 ? 1 : level;
+    const ampEnd = src[SRC.env1] * level * level * (1 - ve + ve * this.velocity);
+    let pan = p[P.ampPan] + mod[D.ampPan] * 2;
+    pan = pan < -1 ? -1 : pan > 1 ? 1 : pan;
+    const pl = Math.min(1, 1 - pan);
+    const pr = Math.min(1, 1 + pan);
+    const a0 = this.ampPrev;
+    const da = (ampEnd - a0) / n;
+    for (let i = 0; i < n; i++) {
+      const a = a0 + da * (i + 1);
+      const l = parallel ? sc.f1L[i] + sc.f2L[i] : sc.f2L[i];
+      const r = parallel ? sc.f1R[i] + sc.f2R[i] : sc.f2R[i];
+      outL[offset + i] += (l + sc.dL[i]) * a * pl;
+      outR[offset + i] += (r + sc.dR[i]) * a * pr;
+    }
+    this.ampPrev = ampEnd;
+
+    if (!this.envs[0].active) {
+      this.active = false;
+      this.note = -1;
+      this.gate = false;
+    } else if (!Number.isFinite(this.ampPrev) || !this.filters[0].healthy() || !this.filters[1].healthy()) {
+      // A filter blew up (extreme settings): clear it rather than output NaNs forever.
+      for (const flt of this.filters) flt.reset();
+      this.ampPrev = 0;
+    }
+  }
+}
