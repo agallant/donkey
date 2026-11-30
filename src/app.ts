@@ -1,0 +1,373 @@
+// Wires the store, audio engine and UI together.
+
+import { Compute, Engine } from './audio/engine';
+import { Library } from './presets/library';
+import type { Patch } from './presets/patch';
+import { randomize } from './presets/random';
+import { PresetBrowser } from './ui/browser';
+import { knob } from './ui/controls';
+import { Scope } from './ui/displays';
+import { h } from './ui/dom';
+import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
+import { Keyboard, wheel, xyPad } from './ui/keyboard';
+import { storage } from './ui/storage';
+import { Store } from './ui/store';
+import { filterView, fxView, matrixView, modView, oscView, playView } from './ui/views';
+
+interface UiPrefs {
+  tab?: string;
+  octave?: number;
+  keysHidden?: boolean;
+}
+const PREFS_KEY = 'donkey.v1.ui';
+
+export function startApp(root: HTMLElement): void {
+  const prefs: UiPrefs = storage.get<UiPrefs>(PREFS_KEY) ?? {};
+  const savePrefs = () => storage.set(PREFS_KEY, prefs);
+  const store = new Store();
+  const compute = new Compute();
+  const library = new Library();
+  const scope = new Scope();
+
+  // ---- Audio engine, started on the first gesture --------------------------------------------
+  let engine: Engine | null = null;
+  let starting: Promise<Engine> | null = null;
+  const queue: ((e: Engine) => void)[] = [];
+  /** Pedal state the engine last received (it starts released). */
+  let sentSustain = false;
+  const perf = { bend: 0, wheel: 0, pressure: 0, xy: [0.5, 0.5, 0.5, 0.5], sustain: false };
+  const statusEl = h('span', { class: 'status', role: 'status' }, 'Tap to start sound');
+  const voicesEl = h('span', { class: 'voices', 'aria-label': 'Active voices' }, '0');
+
+  const ensureEngine = () => {
+    if (engine) {
+      if (engine.ctx.state !== 'running') void engine.ctx.resume();
+      return;
+    }
+    if (starting) return;
+    starting = Engine.start(compute, store.values);
+    starting.then(
+      (e) => {
+        engine = e;
+        e.bend(perf.bend);
+        e.wheel(perf.wheel);
+        e.pressure(perf.pressure);
+        perf.xy.forEach((v, i) => e.xy(i, v));
+        // Replay notes and pedal changes in the order they happened, then make sure the pedal
+        // ends up where the player left it (e.g. if a failed start dropped earlier events).
+        for (const fn of queue.splice(0)) fn(e);
+        if (sentSustain !== perf.sustain) e.sustain(perf.sustain);
+        scope.attach(e.fx.analyser);
+        if (document.hidden) {
+          // Hidden while starting up: don't keep playing in the background.
+          e.panic();
+          scope.stop();
+          void e.ctx.suspend();
+        }
+        e.onStats = (s) => {
+          voicesEl.textContent = String(s.voices);
+          meters.update(s.mods);
+        };
+        const showState = () => {
+          statusEl.textContent = e.ctx.state === 'running' ? '' : 'Tap to resume sound';
+          root.classList.toggle('audio-on', e.ctx.state === 'running');
+        };
+        e.ctx.addEventListener('statechange', showState);
+        showState();
+      },
+      (err: unknown) => {
+        starting = null;
+        // Drop what was waiting; the next tap retries from scratch.
+        queue.length = 0;
+        statusEl.textContent = 'Sound could not start. Tap to retry.';
+        console.warn('Audio failed to start', err);
+      },
+    );
+  };
+  const withEngine = (fn: (e: Engine) => void) => {
+    if (engine) fn(engine);
+    else {
+      queue.push(fn);
+      ensureEngine();
+    }
+  };
+  // Browsers only allow audio to start from a user gesture.
+  const unlock = () => ensureEngine();
+  document.addEventListener('pointerdown', unlock, { capture: true });
+  document.addEventListener('keydown', unlock, { capture: true });
+
+  store.onParam((i) => engine?.paramChanged(i));
+  store.onPatch(() => {
+    engine?.patchChanged();
+    renderName();
+  });
+  store.onParam(() => renderName());
+
+  const sink: InputSink = {
+    noteOn: (n, v) => withEngine((e) => e.noteOn(n, v)),
+    // Before the engine is up, releases queue behind their note-ons so nothing sticks.
+    noteOff: (n) => (engine ? engine.noteOff(n) : starting && queue.push((e) => e.noteOff(n))),
+    bend: (v) => {
+      perf.bend = v;
+      engine?.bend(v);
+    },
+    wheel: (v) => {
+      perf.wheel = v;
+      engine?.wheel(v);
+    },
+    pressure: (v) => {
+      perf.pressure = v;
+      engine?.pressure(v);
+    },
+    sustain: (on) => {
+      perf.sustain = on;
+      if (engine) {
+        engine.sustain(on);
+        sentSustain = on;
+      } else if (starting) {
+        queue.push((e) => {
+          e.sustain(on);
+          sentSustain = on;
+        });
+      }
+      holdBtn.setAttribute('aria-pressed', String(on));
+    },
+  };
+
+  // ---- Presets ------------------------------------------------------------------------------
+  const loadPatch = (p: Patch) => store.load(p);
+  const browser = new PresetBrowser(store, library, loadPatch);
+  const nameEl = h('span', { class: 'preset-name-text' });
+  const catEl = h('span', { class: 'preset-cat' });
+  const renderName = () => {
+    nameEl.textContent = store.name + (store.dirty ? ' *' : '');
+    catEl.textContent = store.category;
+  };
+  renderName();
+  const step = (d: number) => {
+    const all = browser.all();
+    const i = all.findIndex((p) => p.name === store.name);
+    loadPatch(all[(i + d + all.length) % all.length]);
+  };
+
+  // ---- Header -------------------------------------------------------------------------------
+  const aboutDialog = buildAbout(sink, (n, on) => keyboard.light(n, on), () => withEngine((e) => e.panic()));
+  const header = h(
+    'header',
+    { class: 'top' },
+    h(
+      'div',
+      { class: 'brand' },
+      h('img', { class: 'logo', src: `${import.meta.env.BASE_URL}icons/icon.svg`, alt: '', width: 32, height: 32 }),
+      h('span', { class: 'brand-name' }, 'Donkey'),
+    ),
+    h(
+      'div',
+      { class: 'preset-nav' },
+      h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Previous preset', onclick: () => step(-1) }, '‹'),
+      h(
+        'button',
+        { type: 'button', class: 'preset-name', onclick: () => browser.open() },
+        h('span', { class: 'sr-only' }, 'Browse presets, current: '),
+        nameEl,
+        catEl,
+      ),
+      h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Next preset', onclick: () => step(1) }, '›'),
+    ),
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-icon',
+        'aria-label': 'Randomize sound',
+        title: 'Randomize sound',
+        onclick: () => store.loadValues(randomize(store.values), 'Random', 'User'),
+      },
+      '🎲',
+    ),
+    h('div', { class: 'scope-wrap' }, scope.el, voicesEl),
+    knob(store, 'master.volume', { label: 'Vol', small: true }),
+    h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Menu and help', onclick: () => aboutDialog.showModal() }, '☰'),
+  );
+
+  // ---- Tabs ---------------------------------------------------------------------------------
+  const mod = modView(store);
+  const meters = mod.meters;
+  const xy = h(
+    'section',
+    { class: 'panel', 'aria-label': 'XY pads' },
+    h('header', { class: 'panel-head' }, h('h2', {}, 'XY pads')),
+    h(
+      'div',
+      { class: 'xy-row' },
+      xyPad(1, (x, y) => {
+        perf.xy[0] = x;
+        perf.xy[1] = y;
+        engine?.xy(0, x);
+        engine?.xy(1, y);
+      }),
+      xyPad(2, (x, y) => {
+        perf.xy[2] = x;
+        perf.xy[3] = y;
+        engine?.xy(2, x);
+        engine?.xy(3, y);
+      }),
+    ),
+    h('p', { class: 'hint' }, 'Route X 1, Y 1, X 2 and Y 2 to anything in the Matrix tab.'),
+  );
+  const tabs: [string, string, () => HTMLElement][] = [
+    ['osc', 'Osc', () => oscView(store, compute)],
+    ['filter', 'Filter', () => filterView(store)],
+    ['mod', 'Mod', () => mod.el],
+    ['matrix', 'Matrix', () => matrixView(store)],
+    ['fx', 'FX', () => fxView(store)],
+    ['play', 'Play', () => playView(store, xy)],
+  ];
+  const tablist = h('nav', { class: 'tabs', role: 'tablist', 'aria-label': 'Sections' });
+  const pages = h('main', { class: 'pages' });
+  const tabButtons: HTMLButtonElement[] = [];
+  const tabPanels: HTMLElement[] = [];
+  const built = new Set<number>();
+  const select = (i: number, focus = false) => {
+    tabButtons.forEach((b, j) => {
+      b.setAttribute('aria-selected', String(i === j));
+      b.tabIndex = i === j ? 0 : -1;
+      tabPanels[j].hidden = i !== j;
+    });
+    if (!built.has(i)) {
+      built.add(i);
+      tabPanels[i].append(tabs[i][2]());
+    }
+    if (focus) tabButtons[i].focus();
+    pages.scrollTop = 0;
+    prefs.tab = tabs[i][0];
+    savePrefs();
+  };
+  tabs.forEach(([key, label], i) => {
+    const b = h('button', { type: 'button', role: 'tab', id: `tab-${key}`, 'aria-controls': `page-${key}` }, label);
+    b.addEventListener('click', () => select(i));
+    b.addEventListener('keydown', (e) => {
+      const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+      if (d) {
+        e.preventDefault();
+        e.stopPropagation();
+        select((i + d + tabs.length) % tabs.length, true);
+      }
+    });
+    tabButtons.push(b);
+    tablist.append(b);
+    const page = h('div', { role: 'tabpanel', id: `page-${key}`, 'aria-labelledby': `tab-${key}`, class: 'page' });
+    tabPanels.push(page);
+    pages.append(page);
+  });
+
+  // ---- Keyboard -----------------------------------------------------------------------------
+  const keyboard = new Keyboard(sink, prefs.octave ?? 3);
+  const octLabel = h('span', { class: 'oct-label', 'aria-live': 'polite' });
+  const setOctave = (o: number) => {
+    keyboard.setOctave(o);
+    prefs.octave = keyboard.octave;
+    octLabel.textContent = `C${keyboard.octave}`;
+    savePrefs();
+  };
+  octLabel.textContent = `C${keyboard.octave}`;
+  const holdBtn = h('button', { type: 'button', class: 'toggle', 'aria-pressed': 'false' }, 'Hold');
+  holdBtn.addEventListener('click', () => sink.sustain(!perf.sustain));
+  const hideBtn = h('button', { type: 'button', class: 'btn', 'aria-expanded': 'true' }, 'Hide');
+  const perform = h(
+    'section',
+    { class: 'perform', 'aria-label': 'Keyboard' },
+    h(
+      'div',
+      { class: 'perform-bar' },
+      h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Octave down', onclick: () => setOctave(keyboard.octave - 1) }, '−'),
+      octLabel,
+      h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Octave up', onclick: () => setOctave(keyboard.octave + 1) }, '+'),
+      holdBtn,
+      h('button', { type: 'button', class: 'btn', onclick: () => withEngine((e) => e.panic()) }, 'Panic'),
+      h('span', { class: 'spacer' }),
+      hideBtn,
+    ),
+    h(
+      'div',
+      { class: 'perform-main' },
+      wheel('Pitch bend', { bipolar: true, onChange: sink.bend }),
+      wheel('Mod wheel', { bipolar: false, onChange: sink.wheel }),
+      h('div', { class: 'keys-wrap' }, keyboard.el, statusEl),
+    ),
+  );
+  const setKeysHidden = (hidden: boolean) => {
+    root.classList.toggle('keys-hidden', hidden);
+    hideBtn.textContent = hidden ? 'Keys' : 'Hide';
+    hideBtn.setAttribute('aria-label', hidden ? 'Show keyboard' : 'Hide keyboard');
+    hideBtn.setAttribute('aria-expanded', String(!hidden));
+    prefs.keysHidden = hidden;
+    savePrefs();
+  };
+  hideBtn.addEventListener('click', () => setKeysHidden(!root.classList.contains('keys-hidden')));
+  setKeysHidden(Boolean(prefs.keysHidden));
+
+  const releaseKeys = computerKeyboard(sink, () => keyboard.octave, setOctave, (n, on) => keyboard.light(n, on));
+
+  root.replaceChildren(header, tablist, pages, perform, browser.dialog, aboutDialog);
+  const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
+  select(start);
+
+  // Stop sound and save battery when the app is hidden; resume on return.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      keyboard.releaseAll();
+      releaseKeys();
+      scope.stop();
+      if (engine) {
+        engine.panic();
+        void engine.ctx.suspend();
+      }
+    } else if (engine) {
+      scope.start();
+      void engine.ctx.resume().catch(() => undefined);
+    }
+  });
+
+  // Make sure the first preset's tables are on their way before the first note.
+  for (let o = 1; o <= 4; o++) compute.peekTable(store.get(`osc${o}.table`));
+}
+
+function buildAbout(sink: InputSink, light: (n: number, on: boolean) => void, panic: () => void): HTMLDialogElement {
+  const midiStatus = h('p', { class: 'hint', role: 'status' }, 'Connect a USB or Bluetooth MIDI keyboard, then press Connect.');
+  const showMidi = (s: MidiStatus) => {
+    if (s.state === 'unsupported') midiStatus.textContent = 'This browser has no Web MIDI (iPhone and iPad Safari don’t). Use the on-screen keys.';
+    else if (s.state === 'denied') midiStatus.textContent = `MIDI access was refused: ${s.error}`;
+    else midiStatus.textContent = s.inputs.length ? `Listening to: ${s.inputs.join(', ')}` : 'MIDI is on, but no devices are connected yet.';
+  };
+  const dialog: HTMLDialogElement = h(
+    'dialog',
+    { class: 'sheet', 'aria-labelledby': 'about-title' },
+    h('div', { class: 'sheet-head' }, h('h2', { id: 'about-title' }, 'Donkey'), h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Done')),
+    h(
+      'div',
+      { class: 'sheet-body prose' },
+      h('p', {}, 'A polyphonic wavetable synthesizer: four morphing oscillators with unison and warp, two multimode filters, four envelopes, four LFOs, a 16-slot modulation matrix, XY pads, an arpeggiator and an effects rack.'),
+      h('h3', { class: 'sheet-sub' }, 'MIDI'),
+      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: () => void connectMidi(sink, light, showMidi) }, 'Connect MIDI'), h('button', { type: 'button', class: 'btn', onclick: panic }, 'All notes off')),
+      midiStatus,
+      h('h3', { class: 'sheet-sub' }, 'Playing'),
+      h(
+        'ul',
+        {},
+        h('li', {}, 'Keys: strike lower on a key to play louder; slide up after striking to add pressure; slide sideways to glide between keys.'),
+        h('li', {}, 'Computer keyboard: A S D F G H J K L are white keys, W E T Y U O P black keys; Z and X change octave.'),
+        h('li', {}, 'Knobs: drag up or down. Move your finger sideways while dragging (or hold Shift) for fine control. Double-tap to reset.'),
+        h('li', {}, 'Hold sustains notes like a pedal. Panic stops everything.'),
+      ),
+      h('h3', { class: 'sheet-sub' }, 'Install & offline'),
+      h('p', {}, 'Add Donkey to your home screen (Share → Add to Home Screen on iPhone and iPad; Install app in Chrome). It then works offline. Your presets live on this device: use Export in the preset browser to back them up.'),
+      h('p', {}, 'On iPhone, sound plays even with the silent switch on in recent iOS versions; if you hear nothing, check the volume and the switch.'),
+      h('p', { class: 'build' }, `Build ${__BUILD_LABEL__} · ${__BUILD_SHA__}`),
+    ),
+  );
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog) dialog.close();
+  });
+  return dialog;
+}

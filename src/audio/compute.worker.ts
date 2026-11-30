@@ -1,0 +1,34 @@
+// Background worker: builds wavetables and reverb impulse responses without blocking the UI.
+
+import { TABLE_NAMES } from '../dsp/params';
+import { buildTable } from '../dsp/wavetables';
+import { impulseResponse } from '../dsp/reverb';
+import type { FromCompute, ToCompute } from './messages';
+
+const scope = self as unknown as {
+  onmessage: ((e: MessageEvent<ToCompute>) => void) | null;
+  postMessage(m: FromCompute, transfer: Transferable[]): void;
+};
+
+scope.onmessage = (e) => {
+  // A dedicated worker only hears from the page that created it (whose messages carry an empty
+  // origin); refuse anything claiming to come from elsewhere, and anything malformed.
+  if (e.origin && e.origin !== self.location.origin) return;
+  const m = e.data;
+  if (!m || typeof m !== 'object' || typeof m.id !== 'number') return;
+  try {
+    if (m.t === 'table') {
+      if (!Number.isInteger(m.index) || m.index < 0 || m.index >= TABLE_NAMES.length) throw new Error(`No wavetable ${m.index}`);
+      const data = buildTable(m.index);
+      scope.postMessage({ t: 'table', id: m.id, index: m.index, data }, [data.buffer]);
+    } else if (m.t === 'ir') {
+      const { left, right } = impulseResponse(m.seconds, m.damp, m.sampleRate);
+      scope.postMessage({ t: 'ir', id: m.id, left, right }, [left.buffer, right.buffer]);
+    } else {
+      throw new Error('Unknown job');
+    }
+  } catch (err) {
+    // Always answer, so the page's promise settles and it can retry.
+    scope.postMessage({ t: 'error', id: m.id, message: err instanceof Error ? err.message : String(err) }, []);
+  }
+};

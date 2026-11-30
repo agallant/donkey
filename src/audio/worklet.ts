@@ -1,0 +1,92 @@
+// The AudioWorklet processor: hosts the Synth on the audio thread and feeds it messages.
+
+import { SRC } from '../dsp/params';
+import { Synth } from '../dsp/synth';
+import type { ToWorklet, WorkletStats } from './messages';
+
+// AudioWorkletGlobalScope isn't in TypeScript's DOM lib.
+declare const sampleRate: number;
+declare function registerProcessor(name: string, ctor: new () => AudioWorkletProcessorBase): void;
+declare class AudioWorkletProcessorBase {
+  readonly port: MessagePort;
+}
+const Base = (globalThis as unknown as { AudioWorkletProcessor: typeof AudioWorkletProcessorBase }).AudioWorkletProcessor;
+
+const STATS_EVERY = 12; // render quanta (~32 ms at 48 kHz)
+
+class DonkeyProcessor extends Base {
+  private synth = new Synth(sampleRate);
+  private quanta = 0;
+  private stats: WorkletStats = { t: 'stats', voices: 0, mods: [0, 0, 0, 0, 0, 0, 0, 0] };
+
+  constructor() {
+    super();
+    this.port.onmessage = (e: MessageEvent<ToWorklet>) => this.handle(e.data);
+  }
+
+  private handle(m: ToWorklet): void {
+    const s = this.synth;
+    switch (m.t) {
+      case 'param':
+        s.setParam(m.i, m.v);
+        break;
+      case 'patch':
+        s.setAll(m.values);
+        break;
+      case 'table':
+        s.setTable(m.i, m.data);
+        break;
+      case 'on':
+        s.noteOn(m.note, m.vel);
+        break;
+      case 'off':
+        s.noteOff(m.note);
+        break;
+      case 'bend':
+        s.bend = m.v;
+        break;
+      case 'wheel':
+        s.modWheel = m.v;
+        break;
+      case 'pressure':
+        s.pressure = m.v;
+        break;
+      case 'xy':
+        s.xy[m.i] = m.v;
+        break;
+      case 'sustain':
+        s.setSustain(m.on);
+        break;
+      case 'panic':
+        s.allNotesOff(true);
+        break;
+    }
+  }
+
+  process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+    const out = outputs[0];
+    if (!out || out.length === 0) return true;
+    const L = out[0];
+    const R = out[1] ?? out[0];
+    this.synth.process(L, R, L.length);
+    if (++this.quanta >= STATS_EVERY) {
+      this.quanta = 0;
+      this.postStats();
+    }
+    return true;
+  }
+
+  private postStats(): void {
+    const s = this.synth;
+    let newest = null;
+    for (const v of s.voices) if (v.active && (!newest || v.started > newest.started)) newest = v;
+    this.stats.voices = s.activeVoices;
+    for (let i = 0; i < 4; i++) {
+      this.stats.mods[i] = newest ? newest.src[SRC.env1 + i] : 0;
+      this.stats.mods[4 + i] = newest ? newest.src[SRC.lfo1 + i] : 0;
+    }
+    this.port.postMessage(this.stats);
+  }
+}
+
+registerProcessor('donkey', DonkeyProcessor);

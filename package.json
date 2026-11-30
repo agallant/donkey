@@ -1,0 +1,21 @@
+{
+  "name": "donkey",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Donkey: a polyphonic wavetable synthesizer for the browser, inspired by modular soft synths.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

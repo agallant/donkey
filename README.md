@@ -1,49 +1,84 @@
-<!--
-TEMPLATE-README: this file still describes the template, not an app.
-Claude: in the first PR that adds the app, replace this whole file with a README for the app
-(see "Bootstrapping a new repo" in CLAUDE.md), and delete this comment.
--->
+# Donkey
 
-# Claude + CodeRabbit PWA template
+A polyphonic wavetable synthesizer that runs in the browser, built for phones and tablets
+(and fine on a desktop). Its architecture takes after big modular soft synths: morphing
+wavetable oscillators, multimode filters, plenty of envelopes and LFOs, and a modulation matrix
+that ties them together. No server, no account: everything runs and stays on your device.
 
-A GitHub template for TypeScript progressive web apps aimed at phones and tablets, built by
-Claude, reviewed by CodeRabbit, and deployed to GitHub Pages. No backend.
+**Play it:** https://agallant.github.io/donkey/
 
-Claude opens every change as a pull request. CI, CodeQL, zizmor, Dependency review, a Lighthouse
-mobile audit of a live preview, and CodeRabbit's review all have to pass, and then the PR merges
-by itself and `main` deploys.
+## What's in it
 
-The template commits to **TypeScript** and **GitHub Pages**, nothing else: no framework, bundler,
-test runner or package manager is chosen for you. CI calls `package.json` scripts by name
-(`build`, `typecheck`, `lint`, `test`) and detects npm, pnpm, Yarn or Bun from the lockfile.
+- **4 wavetable oscillators** per voice, each with 14 band-limited, morphable tables (Analog,
+  Pulse Width, Harmonic Sweep, Formant, Organ, Sync Sweep, Fold, Phase Dist, Odd / Even,
+  Partials, Digital, Comb Saw, Grit, Brass), up to 8-voice unison with detune and stereo spread,
+  and warp modes: Bend, Squeeze, Sync, Quantize, FM and ring modulation from the previous
+  oscillator. Plus a noise source with colour.
+- **2 filters**, serial or parallel: LP 12/24 (ladder), BP, HP 12/24, Notch, Peak, Comb ±
+  and a vowel Formant filter, with drive, key tracking and a dedicated envelope amount.
+- **4 DAHDSR envelopes** with curve and velocity, **4 LFOs** (7 shapes, tempo sync, delay,
+  fade-in, retrigger or free-running).
+- **16-slot modulation matrix**: 21 sources (envelopes, LFOs, velocity, key, mod wheel, pitch
+  bend, pressure, two XY pads, per-note random, alternate, gate…) to 42 targets, each slot with
+  a second "scaled by" source.
+- **Up to 16 voices**, poly / mono / legato with glide, analog-style drift, an **arpeggiator**
+  (up, down, up-down, random, as played, chord; swing, gate, octaves, latch).
+- **Effects**: distortion (5 types), chorus, phaser, tempo-synced ping-pong delay, reverb, 3-band
+  EQ, compressor and an output limiter.
+- **25 factory presets**, user presets saved on the device, import/export as JSON, and a
+  "surprise me" randomizer that stays musical.
+- **Playing**: a multi-touch keyboard (strike lower for louder, slide up for pressure, slide
+  sideways to glide), pitch bend and mod wheels, hold (sustain), octave shift, XY pads, your
+  computer keyboard (A–L, W–P; Z/X for octave) and Web MIDI where the browser supports it.
 
-## Start a new app from this template
+## Install it
 
-**Once:** mark this repo as a template, create a setup token and store it, and install the
-CodeRabbit and Claude GitHub Apps. About five minutes, following
-[Setting up repos](.github/setup/README.md#setting-up-repos).
+Open the link on your phone or tablet, then:
 
-**Then, for each app:** start a session at [claude.ai/code](https://claude.ai/code) on this
-template repo and ask for it, e.g. *"Create a new app repo <your-account>/space-dodge: a one-thumb
-arcade game for phones. Then develop it: …"*. Claude has the **Repo setup** workflow create and
-configure the repo (settings, merge gates, GitHub Pages, Claude app access), then builds the app
-in the same session.
+- **iPhone / iPad (Safari):** Share → *Add to Home Screen*.
+- **Android (Chrome):** menu → *Install app* (or *Add to Home screen*).
+- **Desktop (Chrome / Edge):** the install icon in the address bar.
 
-The guide also covers why settings and app access can't be baked into the template, what the
-setup token can do, and how to set up a repo without it: **[.github/setup/README.md](.github/setup/README.md)**.
+After the first visit it works offline. Presets you save live in the browser's storage on that
+device; use **Export my presets** in the preset browser to keep a backup (Safari can clear
+storage for sites that aren't on the home screen).
 
-## What's in here
+## Develop
 
-| Path | Purpose |
+Needs Node 24 (see `.nvmrc`).
+
+```sh
+npm install
+npm run dev        # http://localhost:5173
+npm test           # DSP, preset and engine tests (headless, no audio device needed)
+npm run typecheck
+npm run build      # static site in dist/
+```
+
+### How it's built
+
+- **TypeScript + Vite**, no UI framework: the interface is generated from one parameter table
+  (`src/dsp/params.ts`), so the engine, the UI and the preset format can't drift apart.
+- **Audio engine in an AudioWorklet** (`src/audio/worklet.ts` hosting `src/dsp/synth.ts`):
+  all voice DSP runs on the audio thread in plain TypeScript, with control-rate modulation every
+  32 samples and sample-accurate audio. The DSP modules have no Web Audio dependencies and are
+  unit-tested in Node.
+- **Wavetables and reverb impulse responses** are computed in a Web Worker
+  (`src/audio/compute.worker.ts`) so the UI never stalls. Each table is stored at 10 mip levels
+  so high notes don't alias.
+- **Effects** use native Web Audio nodes (`src/audio/fx.ts`), which are cheap on phones.
+- **PWA**: `tools/pwa.ts` is a small Vite plugin that writes the manifest (scope and start URL
+  from `BASE_PATH`) and a service worker that precaches the build. New versions activate at once
+  and the app offers a reload.
+
+| Path | What |
 | --- | --- |
-| [`CLAUDE.md`](CLAUDE.md) | How Claude works in the repo: PR workflow, CI contract, PWA and mobile guidance, first-run bootstrap |
-| [`.coderabbit.yaml`](.coderabbit.yaml) | CodeRabbit review settings: request changes, then approve |
-| [`.github/workflows/`](.github/workflows) | CI, CodeQL, zizmor, Dependency review, PR preview + Lighthouse, deploy; plus Repo setup, which runs only in the template |
-| [`.github/setup/`](.github/setup) | Setup script, `main` ruleset JSON, and the setup guide |
-| [`.github/actions/setup/`](.github/actions/setup) | Shared step: detect package manager, install Node and dependencies |
-| [`.github/lighthouserc.json`](.github/lighthouserc.json) | Lighthouse thresholds for the preview audit |
-| `.editorconfig`, `.gitattributes`, `.gitignore`, `.nvmrc` | Editor and Git defaults; Node version for CI |
+| `src/dsp/` | Synth engine: params, wavetables, oscillators/voices, filters, envelopes, LFOs, arpeggiator |
+| `src/audio/` | AudioContext, worklet, compute worker, effects rack |
+| `src/ui/` | Controls, keyboard, displays, preset browser, MIDI and computer-keyboard input |
+| `src/presets/` | Patch format, factory presets, user library, randomizer |
+| `test/` | Vitest tests |
 
-Changes to this template go through the same PR flow once it's set up (step 5 of the one-time
-setup). There's no app here to build, so CI, CodeQL's JS/TS analysis, previews and Lighthouse
-pass without doing anything until a `package.json` exists.
+Changes land through pull requests, reviewed by CodeRabbit and gated by CI, CodeQL and a
+Lighthouse audit of a live preview; see [.github/setup/README.md](.github/setup/README.md) for
+the pipeline.

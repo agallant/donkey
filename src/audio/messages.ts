@@ -1,0 +1,33 @@
+// Messages between the main thread and the synth's AudioWorklet.
+
+export type ToWorklet =
+  | { t: 'param'; i: number; v: number }
+  | { t: 'patch'; values: Float32Array }
+  | { t: 'table'; i: number; data: Float32Array }
+  | { t: 'on'; note: number; vel: number }
+  | { t: 'off'; note: number }
+  | { t: 'bend'; v: number }
+  | { t: 'wheel'; v: number }
+  | { t: 'pressure'; v: number }
+  | { t: 'xy'; i: number; v: number }
+  | { t: 'sustain'; on: boolean }
+  | { t: 'panic' };
+
+export interface WorkletStats {
+  t: 'stats';
+  voices: number;
+  /** Env 1-4 then LFO 1-4 of the most recently started voice. */
+  mods: number[];
+}
+
+export type FromWorklet = WorkletStats;
+
+/** Jobs for the compute worker that keeps heavy table and impulse-response maths off the UI thread. */
+export type ToCompute =
+  | { t: 'table'; id: number; index: number }
+  | { t: 'ir'; id: number; seconds: number; damp: number; sampleRate: number };
+
+export type FromCompute =
+  | { t: 'table'; id: number; index: number; data: Float32Array }
+  | { t: 'ir'; id: number; left: Float32Array; right: Float32Array }
+  | { t: 'error'; id: number; message: string };

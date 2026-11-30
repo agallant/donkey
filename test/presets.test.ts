@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { PARAMS, pi } from '../src/dsp/params';
+import { FACTORY } from '../src/presets/factory';
+import { checkPatch, parseBank, patchToValues, toBankFile, valuesToPatchValues } from '../src/presets/patch';
+import { allFinite, makeSynth, peak, render, rms, table } from './helpers';
+
+describe('factory presets', () => {
+  it('have unique names and only valid values', () => {
+    expect(new Set(FACTORY.map((p) => p.name)).size).toBe(FACTORY.length);
+    for (const p of FACTORY) expect(checkPatch(p), p.name).toEqual([]);
+  });
+
+  for (const p of FACTORY) {
+    it(`"${p.name}" makes a sane sound`, () => {
+      const s = makeSynth();
+      const values = patchToValues(p);
+      s.setAll(values);
+      for (let o = 1; o <= 4; o++) {
+        const index = values[pi(`osc${o}.table`)];
+        s.setTable(index, table(index));
+      }
+      for (const n of [48, 55, 60, 64]) s.noteOn(n, 0.9);
+      const { L, R } = render(s, 1.2);
+      expect(allFinite(L) && allFinite(R)).toBe(true);
+      expect(rms(L) + rms(R), 'audible').toBeGreaterThan(0.002);
+      expect(Math.max(peak(L), peak(R)), 'not clipping wildly').toBeLessThan(3);
+    });
+  }
+});
+
+describe('patch files', () => {
+  it('round-trips through a bank file', () => {
+    const values = patchToValues(FACTORY[3]);
+    const text = JSON.stringify(toBankFile([{ name: 'X', category: 'User', values: valuesToPatchValues(values) }]));
+    const [back] = parseBank(text);
+    const again = patchToValues(back);
+    for (let i = 0; i < PARAMS.length; i++) expect(again[i], PARAMS[i].id).toBeCloseTo(values[i], 4);
+  });
+
+  it('rejects junk with a readable error', () => {
+    expect(() => parseBank('nope')).toThrow(/JSON/);
+    expect(() => parseBank('{"hello":1}')).toThrow(/not a Donkey/);
+  });
+
+  it('ignores unknown parameters and clamps values', () => {
+    const v = patchToValues({ values: { 'no.such': 3, 'f1.res': 7, 'f1.type': 'Comb +' } });
+    expect(v[pi('f1.res')]).toBe(1);
+    expect(v[pi('f1.type')]).toBe(8);
+  });
+});
