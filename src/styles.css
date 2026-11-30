@@ -70,6 +70,8 @@ input {
 .app {
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr) auto;
+  /* One column, never wider than the screen (long preset names must ellipsize, not widen). */
+  grid-template-columns: minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
   padding-top: var(--safe-t);
