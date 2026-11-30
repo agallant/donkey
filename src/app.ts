@@ -45,6 +45,8 @@ export function startApp(root: HTMLElement): void {
       return;
     }
     if (starting) return;
+    // Pedal state when this attempt began; later changes are queued and replay in order.
+    const initialSustain = perf.sustain;
     starting = Engine.start(compute, store.values);
     starting.then(
       (e) => {
@@ -53,8 +55,10 @@ export function startApp(root: HTMLElement): void {
         e.wheel(perf.wheel);
         e.pressure(perf.pressure);
         perf.xy.forEach((v, i) => e.xy(i, v));
-        // Replay notes and pedal changes in the order they happened, then make sure the pedal
-        // ends up where the player left it (e.g. if a failed start dropped earlier events).
+        // Start from the pedal as it was when this attempt began, replay notes and pedal changes
+        // in the order they happened, then make sure the pedal ends up where the player left it.
+        sentSustain = initialSustain;
+        e.sustain(initialSustain);
         for (const fn of queue.splice(0)) fn(e);
         if (sentSustain !== perf.sustain) e.sustain(perf.sustain);
         scope.attach(e.fx.analyser);
