@@ -1,5 +1,6 @@
 // Background worker: builds wavetables and reverb impulse responses without blocking the UI.
 
+import { TABLE_NAMES } from '../dsp/params';
 import { buildTable } from '../dsp/wavetables';
 import { impulseResponse } from '../dsp/reverb';
 import type { FromCompute, ToCompute } from './messages';
@@ -10,11 +11,16 @@ const scope = self as unknown as {
 };
 
 scope.onmessage = (e) => {
+  // A dedicated worker only hears from the page that created it (whose messages carry an empty
+  // origin); refuse anything claiming to come from elsewhere, and anything malformed.
+  if (e.origin && e.origin !== self.location.origin) return;
   const m = e.data;
+  if (!m || typeof m !== 'object' || typeof m.id !== 'number') return;
   if (m.t === 'table') {
+    if (!Number.isInteger(m.index) || m.index < 0 || m.index >= TABLE_NAMES.length) return;
     const data = buildTable(m.index);
     scope.postMessage({ t: 'table', id: m.id, index: m.index, data }, [data.buffer]);
-  } else {
+  } else if (m.t === 'ir') {
     const { left, right } = impulseResponse(m.seconds, m.damp, m.sampleRate);
     scope.postMessage({ t: 'ir', id: m.id, left, right }, [left.buffer, right.buffer]);
   }
