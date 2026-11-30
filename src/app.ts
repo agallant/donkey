@@ -151,6 +151,23 @@ export function startApp(root: HTMLElement): void {
   };
 
   // ---- Header -------------------------------------------------------------------------------
+  const undoBtn = h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Undo', title: 'Undo (Ctrl+Z)', onclick: () => store.undo() }, '↶');
+  const redoBtn = h('button', { type: 'button', class: 'btn btn-icon redo', 'aria-label': 'Redo', title: 'Redo (Ctrl+Shift+Z)', onclick: () => store.redo() }, '↷');
+  const syncHistory = () => {
+    undoBtn.disabled = !store.canUndo;
+    redoBtn.disabled = !store.canRedo;
+  };
+  store.onHistory(syncHistory);
+  syncHistory();
+  window.addEventListener('keydown', (e) => {
+    const t = e.target as HTMLElement | null;
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA'))) return;
+    const key = e.key.toLowerCase();
+    if (key === 'z' && !e.shiftKey) store.undo();
+    else if ((key === 'z' && e.shiftKey) || key === 'y') store.redo();
+    else return;
+    e.preventDefault();
+  });
   const aboutDialog = buildAbout(sink, (n, on) => keyboard.light(n, on), () => withEngine((e) => e.panic()));
   const header = h(
     'header',
@@ -174,6 +191,8 @@ export function startApp(root: HTMLElement): void {
       ),
       h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Next preset', onclick: () => step(1) }, '›'),
     ),
+    undoBtn,
+    redoBtn,
     h(
       'button',
       {
@@ -359,6 +378,7 @@ function buildAbout(sink: InputSink, light: (n: number, on: boolean) => void, pa
         h('li', {}, 'Computer keyboard: A S D F G H J K L are white keys, W E T Y U O P black keys; Z and X change octave.'),
         h('li', {}, 'Knobs: drag up or down. Move your finger sideways while dragging (or hold Shift) for fine control. Double-tap to reset.'),
         h('li', {}, 'Hold sustains notes like a pedal. Panic stops everything.'),
+        h('li', {}, 'Undo and redo any edit or preset change with ↶ ↷ (Ctrl/⌘+Z and Ctrl/⌘+Shift+Z).'),
       ),
       h('h3', { class: 'sheet-sub' }, 'Install & offline'),
       h('p', {}, 'Add Donkey to your home screen (Share → Add to Home Screen on iPhone and iPad; Install app in Chrome). It then works offline. Your presets live on this device: use Export in the preset browser to back them up.'),

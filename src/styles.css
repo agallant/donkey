@@ -110,6 +110,11 @@ input {
   line-height: 1;
 }
 
+.btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
@@ -488,6 +493,38 @@ input {
 
 .env-view {
   height: 64px;
+}
+
+.response-view {
+  display: block;
+  width: 100%;
+  height: 120px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.legend::before {
+  content: '';
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  margin-right: 4px;
+  vertical-align: middle;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.legend-f1 {
+  color: var(--accent-2);
+}
+
+.legend-f2 {
+  color: var(--muted);
+}
+
+.legend-sum {
+  color: var(--accent);
 }
 
 .meter {
@@ -880,6 +917,12 @@ input {
 @media (max-width: 620px) {
   .brand-name,
   .scope-wrap {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .top .redo {
     display: none;
   }
 }

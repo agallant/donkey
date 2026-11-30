@@ -8,6 +8,16 @@ import { storage } from './storage';
 type Listener = (value: number) => void;
 
 const CURRENT_KEY = 'donkey.v1.current';
+const HISTORY_LIMIT = 100;
+/** Edits closer together than this (e.g. one knob drag) undo as one step. */
+const GESTURE_MS = 600;
+
+interface Snapshot {
+  values: Float32Array;
+  name: string;
+  category: string;
+  dirty: boolean;
+}
 
 export class Store {
   readonly values: Float32Array = defaultValues();
@@ -19,6 +29,11 @@ export class Store {
   private paramHooks = new Set<(index: number) => void>();
   private patchHooks = new Set<() => void>();
   private saveTimer = 0;
+  private past: Snapshot[] = [];
+  private future: Snapshot[] = [];
+  private gestureTimer = 0;
+  private inGesture = false;
+  private historyHooks = new Set<() => void>();
 
   constructor() {
     const saved = storage.get<Patch>(CURRENT_KEY);
@@ -39,6 +54,7 @@ export class Store {
   set(index: number, value: number): void {
     const v = sanitize(PARAMS[index], value);
     if (this.values[index] === v) return;
+    this.checkpoint(true);
     this.values[index] = v;
     this.dirty = true;
     this.subs.get(index)?.forEach((l) => l(v));
@@ -71,12 +87,77 @@ export class Store {
     this.loadValues(patchToValues(patch), patch.name, patch.category);
   }
 
-  /** Replaces every value at once (one engine update instead of hundreds). */
+  /** Replaces every value at once (one engine update instead of hundreds). Undoable. */
   loadValues(values: ArrayLike<number>, name: string, category: string): void {
-    for (let i = 0; i < PARAM_COUNT; i++) this.values[i] = sanitize(PARAMS[i], values[i]);
-    this.name = name;
-    this.category = category;
-    this.dirty = false;
+    this.checkpoint(false);
+    this.apply({ values: Float32Array.from(values), name, category, dirty: false });
+  }
+
+  // ---- Undo / redo ----------------------------------------------------------------------------
+
+  get canUndo(): boolean {
+    return this.past.length > 0;
+  }
+
+  get canRedo(): boolean {
+    return this.future.length > 0;
+  }
+
+  onHistory(h: () => void): void {
+    this.historyHooks.add(h);
+  }
+
+  undo(): void {
+    const prev = this.past.pop();
+    if (!prev) return;
+    this.endGesture();
+    this.future.push(this.capture());
+    this.apply(prev);
+  }
+
+  redo(): void {
+    const next = this.future.pop();
+    if (!next) return;
+    this.endGesture();
+    this.past.push(this.capture());
+    this.apply(next);
+  }
+
+  private capture(): Snapshot {
+    return { values: this.values.slice(), name: this.name, category: this.category, dirty: this.dirty };
+  }
+
+  /**
+   * Records the state before a change. Successive knob moves within GESTURE_MS share one
+   * checkpoint; a patch load always gets its own.
+   */
+  private checkpoint(gesture: boolean): void {
+    if (!gesture || !this.inGesture) {
+      this.past.push(this.capture());
+      if (this.past.length > HISTORY_LIMIT) this.past.shift();
+      this.future = [];
+      this.historyHooks.forEach((h) => h());
+    }
+    if (gesture) {
+      this.inGesture = true;
+      clearTimeout(this.gestureTimer);
+      this.gestureTimer = setTimeout(() => this.endGesture(), GESTURE_MS);
+    } else {
+      this.endGesture();
+    }
+  }
+
+  private endGesture(): void {
+    clearTimeout(this.gestureTimer);
+    this.inGesture = false;
+  }
+
+  private apply(snap: Snapshot): void {
+    for (let i = 0; i < PARAM_COUNT; i++) this.values[i] = sanitize(PARAMS[i], snap.values[i]);
+    this.name = snap.name;
+    this.category = snap.category;
+    this.dirty = snap.dirty;
+    this.historyHooks.forEach((h) => h());
     for (let i = 0; i < PARAM_COUNT; i++) this.subs.get(i)?.forEach((l) => l(this.values[i]));
     this.patchHooks.forEach((h) => h());
     this.scheduleSave();
@@ -97,7 +178,7 @@ export class Store {
 
   private scheduleSave(): void {
     clearTimeout(this.saveTimer);
-    this.saveTimer = window.setTimeout(() => {
+    this.saveTimer = setTimeout(() => {
       storage.set(CURRENT_KEY, { ...this.snapshot(), dirty: this.dirty });
     }, 400);
   }

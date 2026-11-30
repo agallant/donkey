@@ -1,7 +1,8 @@
 // Canvas displays: the wavetable view on each oscillator and the envelope shape view.
 
 import { Envelope, type EnvParams } from '../dsp/envelope';
-import { WARP, pi } from '../dsp/params';
+import { WARP, paramDef, pi, toNorm } from '../dsp/params';
+import { combine, filterResponse, magnitude } from '../dsp/response';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE } from '../dsp/wavetables';
 import type { Compute } from '../audio/engine';
 import { cssVar, fitCanvas, h } from './dom';
@@ -212,4 +213,63 @@ export class Scope {
     }
     ctx.stroke();
   }
+}
+
+/** Both filters' magnitude response and their combination as routed (before modulation). */
+export function responseView(store: Store, sampleRate = 48000): HTMLElement {
+  const ids = ['f1.type', 'f1.cutoff', 'f1.res', 'f2.type', 'f2.cutoff', 'f2.res', 'filter.routing'].map(pi);
+  const canvas = h('canvas', { class: 'response-view', 'aria-hidden': 'true' });
+  const LO = 20;
+  const HI = 20000;
+  const TOP = 24;
+  const BOTTOM = -36;
+  const redraw = drawer(canvas, (ctx, w, hh) => {
+    ctx.clearRect(0, 0, w, hh);
+    const v = store.values;
+    const toY = (db: number) => ((TOP - Math.max(BOTTOM, Math.min(TOP, db))) / (TOP - BOTTOM)) * hh;
+    // Grid: decades and the 0 dB line.
+    ctx.strokeStyle = cssVar('--line');
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (const f of [100, 1000, 10000]) {
+      const x = (Math.log(f / LO) / Math.log(HI / LO)) * w;
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, hh);
+    }
+    ctx.moveTo(0, toY(0));
+    ctx.lineTo(w, toY(0));
+    ctx.stroke();
+    ctx.fillStyle = cssVar('--muted');
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.fillText('100', (Math.log(100 / LO) / Math.log(HI / LO)) * w + 3, hh - 4);
+    ctx.fillText('1k', (Math.log(1000 / LO) / Math.log(HI / LO)) * w + 3, hh - 4);
+    ctx.fillText('10k', (Math.log(10000 / LO) / Math.log(HI / LO)) * w + 3, hh - 4);
+
+    const cut1 = paramDef('f1.cutoff');
+    const cut2 = paramDef('f2.cutoff');
+    const curves: [string, number][] = [
+      [cssVar('--accent-2'), 1],
+      [cssVar('--muted'), 2],
+      [cssVar('--accent'), 0],
+    ];
+    const points = Math.max(64, Math.min(400, Math.round(w)));
+    for (const [color, which] of curves) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = which === 0 ? 2 : 1;
+      ctx.beginPath();
+      for (let i = 0; i <= points; i++) {
+        const f = LO * Math.pow(HI / LO, i / points);
+        const r1 = filterResponse(v[ids[0]], v[ids[1]], toNorm(cut1, v[ids[1]]), v[ids[2]], f, sampleRate);
+        const r2 = filterResponse(v[ids[3]], v[ids[4]], toNorm(cut2, v[ids[4]]), v[ids[5]], f, sampleRate);
+        const r = which === 1 ? r1 : which === 2 ? r2 : combine(r1, r2, v[ids[6]] === 1);
+        const y = toY(20 * Math.log10(Math.max(1e-6, magnitude(r))));
+        const x = (i / points) * w;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  });
+  for (const i of ids) store.watch(i, redraw);
+  return canvas;
 }

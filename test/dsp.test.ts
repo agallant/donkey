@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { Arp, ArpMode } from '../src/dsp/arp';
 import { Envelope, Stage } from '../src/dsp/envelope';
 import { fft } from '../src/dsp/fft';
-import { PARAMS, TABLE_NAMES, formatValue, fromNorm, paramDef, toNorm } from '../src/dsp/params';
+import { Filter } from '../src/dsp/filter';
+import { type Complex, filterResponse, magnitude } from '../src/dsp/response';
+import { FT, PARAMS, TABLE_NAMES, formatValue, fromNorm, paramDef, toNorm } from '../src/dsp/params';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE, levelFor, levelHarmonics } from '../src/dsp/wavetables';
 import { table } from './helpers';
 
@@ -134,5 +136,41 @@ describe('arpeggiator', () => {
     expect(events.filter((e) => e === 'on60').length).toBe(8); // 1 s of 1/16 at 120 bpm
     a.keyDown(62, 1, true); // new chord replaces the latched one
     expect(a.sequence(ArpMode.up, 1).map((h) => h.note)).toEqual([62]);
+  });
+});
+
+describe('filter response', () => {
+  const sr = 48000;
+  const db = (c: Complex) => 20 * Math.log10(magnitude(c));
+  it('matches the textbook shapes', () => {
+    // LP 12 at zero resonance (k = 2): unity at DC, -6 dB at cutoff, ~-12 dB/oct above.
+    expect(db(filterResponse(FT.lp12, 1000, 0.5, 0, 20, sr))).toBeCloseTo(0, 1);
+    expect(db(filterResponse(FT.lp12, 1000, 0.5, 0, 1000, sr))).toBeCloseTo(-6.02, 1);
+    expect(db(filterResponse(FT.lp12, 1000, 0.5, 0, 8000, sr))).toBeLessThan(-30);
+    // HP mirrors it.
+    expect(db(filterResponse(FT.hp12, 1000, 0.5, 0, 15000, sr))).toBeCloseTo(0, 0);
+    // Resonance raises the peak at cutoff.
+    expect(db(filterResponse(FT.lp24, 1000, 0.5, 0.9, 1000, sr))).toBeGreaterThan(db(filterResponse(FT.lp24, 1000, 0.5, 0, 1000, sr)) + 6);
+    // Notch removes the cutoff frequency.
+    expect(db(filterResponse(FT.notch, 1000, 0.5, 0.2, 1000, sr))).toBeLessThan(-60);
+  });
+
+  it('agrees with the running filter', () => {
+    // Drive a sine through the real filter and compare its steady-state gain.
+    for (const type of [FT.lp12, FT.lp24, FT.bp, FT.hp24]) {
+      const f = new Filter();
+      f.set(type, 1200, 0.5, 0.3, 0, sr);
+      const n = 4800;
+      const L = Float32Array.from({ length: n }, (_, i) => 0.05 * Math.sin((2 * Math.PI * 800 * i) / sr));
+      const R = L.slice();
+      for (let o = 0; o < n; o += 32) {
+        const l = L.subarray(o, o + 32);
+        const r = R.subarray(o, o + 32);
+        f.process(l, r, 32);
+      }
+      let pk = 0;
+      for (let i = n / 2; i < n; i++) pk = Math.max(pk, Math.abs(L[i]));
+      expect(pk / 0.05, `type ${type}`).toBeCloseTo(magnitude(filterResponse(type, 1200, 0.5, 0.3, 800, sr)), 1);
+    }
   });
 });
