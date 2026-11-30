@@ -1,0 +1,39 @@
+# Dependabot version updates. Security updates (PRs for vulnerable dependencies) are a repo
+# setting, turned on by .github/setup/setup-repo.sh, and need nothing here.
+#
+# Dependabot's own PRs don't merge: CodeRabbit doesn't review PRs opened by a bot. A daily
+# scheduled Claude session copies their bumps into one PR of its own, which goes through the same
+# gates as any other PR (see "Dependabot PRs" in CLAUDE.md).
+version: 2
+updates:
+  # Keeps the SHA-pinned actions in .github/ current (the "# vX.Y.Z" comments are updated too).
+  - package-ecosystem: github-actions
+    directories: ['/', '/.github/actions/*']
+    schedule:
+      interval: weekly
+    # Let new releases age a week before adopting them (supply-chain hygiene).
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: ci
+
+  # TEMPLATE: uncomment once the app has a package.json. "npm" also covers pnpm and Yarn
+  # lockfiles; use "bun" for Bun.
+  # - package-ecosystem: npm
+  #   directory: /
+  #   schedule:
+  #     interval: weekly
+  #   cooldown:
+  #     default-days: 7
+  #   groups:
+  #     dev-dependencies:
+  #       dependency-type: development
+  #       update-types: [minor, patch]
+  #     dependencies:
+  #       dependency-type: production
+  #       update-types: [minor, patch]
+  #   commit-message:
+  #     prefix: deps
