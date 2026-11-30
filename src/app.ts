@@ -33,6 +33,8 @@ export function startApp(root: HTMLElement): void {
   let engine: Engine | null = null;
   let starting: Promise<Engine> | null = null;
   const queue: ((e: Engine) => void)[] = [];
+  /** Pedal state the engine last received (it starts released). */
+  let sentSustain = false;
   const perf = { bend: 0, wheel: 0, pressure: 0, xy: [0.5, 0.5, 0.5, 0.5], sustain: false };
   const statusEl = h('span', { class: 'status', role: 'status' }, 'Tap to start sound');
   const voicesEl = h('span', { class: 'voices', 'aria-label': 'Active voices' }, '0');
@@ -51,8 +53,10 @@ export function startApp(root: HTMLElement): void {
         e.wheel(perf.wheel);
         e.pressure(perf.pressure);
         perf.xy.forEach((v, i) => e.xy(i, v));
-        e.sustain(perf.sustain);
+        // Replay notes and pedal changes in the order they happened, then make sure the pedal
+        // ends up where the player left it (e.g. if a failed start dropped earlier events).
         for (const fn of queue.splice(0)) fn(e);
+        if (sentSustain !== perf.sustain) e.sustain(perf.sustain);
         scope.attach(e.fx.analyser);
         if (document.hidden) {
           // Hidden while starting up: don't keep playing in the background.
@@ -117,7 +121,15 @@ export function startApp(root: HTMLElement): void {
     },
     sustain: (on) => {
       perf.sustain = on;
-      engine?.sustain(on);
+      if (engine) {
+        engine.sustain(on);
+        sentSustain = on;
+      } else if (starting) {
+        queue.push((e) => {
+          e.sustain(on);
+          sentSustain = on;
+        });
+      }
       holdBtn.setAttribute('aria-pressed', String(on));
     },
   };

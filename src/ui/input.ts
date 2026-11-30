@@ -94,6 +94,8 @@ export async function connectMidi(sink: InputSink, light: (n: number, on: boolea
   }
   // Notes held via MIDI, so a panic message or an unplugged device can release them.
   const held = new Set<number>();
+  /** Whether a MIDI sustain pedal is down (the on-screen Hold button is left alone otherwise). */
+  let midiSustain = false;
   const releaseAll = () => {
     for (const n of held) {
       sink.noteOff(n);
@@ -128,9 +130,13 @@ export async function connectMidi(sink: InputSink, light: (n: number, on: boolea
         break;
       case 0xb0:
         if (a === 1) sink.wheel(b / 127);
-        else if (a === 64) sink.sustain(b >= 64);
+        else if (a === 64) {
+          midiSustain = b >= 64;
+          sink.sustain(midiSustain);
+        }
         else if (a === 120 || a === 123) {
           // All Sound Off / All Notes Off.
+          midiSustain = false;
           sink.sustain(false);
           releaseAll();
         }
@@ -147,7 +153,12 @@ export async function connectMidi(sink: InputSink, light: (n: number, on: boolea
     }
   };
   const attach = () => {
-    // A device came or went: anything it was holding would otherwise never be released.
+    // A device came or went: anything it was holding would otherwise never be released,
+    // including a pedal it was holding down (and the notes that pedal sustains).
+    if (midiSustain) {
+      midiSustain = false;
+      sink.sustain(false);
+    }
     releaseAll();
     const names: string[] = [];
     access.inputs.forEach((input) => {
