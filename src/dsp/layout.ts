@@ -1,7 +1,7 @@
 // Parameter and modulation-destination indices, resolved once so the audio loop reads values
 // from a flat array instead of looking names up.
 
-import { DESTS, ENV_COUNT, FILTER_COUNT, LFO_COUNT, MOD_SLOTS, OSC_COUNT, pi } from './params';
+import { DESTS, ENV_COUNT, FILTER_COUNT, LFO_COUNT, MACRO_COUNT, MOD_SLOTS, OSC_COUNT, pi } from './params';
 
 const range = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
 
@@ -46,6 +46,7 @@ export const P = {
   ampLevel: pi('amp.level'),
   ampPan: pi('amp.pan'),
   ampVel: pi('amp.vel'),
+  macro: range(MACRO_COUNT).map((m) => pi(`macro${m}`)),
   env: range(ENV_COUNT).map((e) => ({
     delay: pi(`env${e}.delay`),
     attack: pi(`env${e}.attack`),

@@ -137,6 +137,10 @@ export const SOURCES = [
   'Alternate',
   'Gate',
   'Constant',
+  'Macro 1',
+  'Macro 2',
+  'Macro 3',
+  'Macro 4',
 ] as const;
 export const SRC = {
   none: 0,
@@ -155,7 +159,9 @@ export const SRC = {
   alternate: 19,
   gate: 20,
   constant: 21,
+  macro1: 22,
 } as const;
+export const MACRO_COUNT = 4;
 
 export type DestKind = 'none' | 'pitch' | 'oscPitch' | 'param' | 'lfoRate' | 'envSpeed';
 export interface DestDef {
@@ -336,6 +342,9 @@ function buildParams(): ParamDef[] {
 
   out.push(bool('fx.comp.on', 'On', true));
   out.push(p('fx.comp.amount', 'Amount', 'lin', 0, 1, 0.3));
+
+  // Macros: performance knobs saved with the patch, used as mod sources.
+  for (let m = 1; m <= MACRO_COUNT; m++) out.push(p(`macro${m}`, `Macro ${m}`, 'lin', 0, 1, 0));
 
   out.push(p('master.volume', 'Volume', 'lin', 0, 1, 0.7));
   return out;

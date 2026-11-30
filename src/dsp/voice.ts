@@ -10,6 +10,7 @@ import {
   ENV_COUNT,
   FILTER_COUNT,
   LFO_COUNT,
+  MACRO_COUNT,
   MAX_UNISON,
   OSC_COUNT,
   PARAMS,
@@ -224,6 +225,7 @@ export class Voice {
     src[SRC.alternate] = this.alternate;
     src[SRC.gate] = this.gate ? 1 : 0;
     src[SRC.constant] = 1;
+    for (let m = 0; m < MACRO_COUNT; m++) src[SRC.macro1 + m] = p[P.macro[m]];
 
     mod.fill(0);
     for (let s = 0; s < host.slotCount; s++) {
