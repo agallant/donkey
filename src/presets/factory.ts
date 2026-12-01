@@ -133,6 +133,7 @@ export const FACTORY: Patch[] = [
     name: 'Sync Stallion',
     category: 'Lead',
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.05,
       'osc1.pos': 0.5,
@@ -159,6 +160,7 @@ export const FACTORY: Patch[] = [
     name: 'Vowel Lead',
     category: 'Lead',
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.08,
       'osc1.table': 'Formant',
@@ -187,6 +189,7 @@ export const FACTORY: Patch[] = [
     name: 'CZ Resonance',
     category: 'Lead',
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Mono',
       'voice.glide': 0.02,
       'osc1.table': 'Phase Dist',

@@ -10,6 +10,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Bright', 'Wide', 'Clean'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.04,
       ...basic(1, 'Saw', { unison: 3, detune: 0.2, spread: 0.6 }),
@@ -39,6 +40,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Bright', 'Clean', 'Modern'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.03,
       ...fm(1, '×2', 0.4, 0.05),
@@ -64,6 +66,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Warm', 'Mono', 'Vintage'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.08,
       ...basic(1, 'Square', { pw: 0.35 }),
@@ -89,6 +92,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Bright', 'Aggressive', 'Vintage'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.05,
       ...table(1, 'Sync Sweep', 0.4),
@@ -113,6 +117,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Warm', 'Wide', 'Clean'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Poly',
       'voice.count': 6,
       ...basic(1, 'Saw', { unison: 2, detune: 0.1, spread: 0.4 }),
@@ -139,6 +144,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Rhythmic', 'Bright', 'Plucky'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Poly',
       ...basic(1, 'Saw'),
       ...basic(2, 'Square', { level: 0.4, pw: 0.3 }),
@@ -164,6 +170,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Rhythmic', 'Bright', 'Mono'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Mono',
       ...basic(1, 'Saw', { unison: 2, detune: 0.15 }),
       'f1.type': 'LP 24',
@@ -187,6 +194,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Vocal', 'Warm', 'Mono'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.06,
       ...table(1, 'Formant', 0.25),
@@ -212,6 +220,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Soft', 'Clean', 'Mono'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.1,
       ...basic(1, 'Sine'),
@@ -238,6 +247,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Aggressive', 'Gritty', 'Modern'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       ...basic(1, 'Saw'),
       ...basic(2, 'Square', { octave: 1, level: 0.6, warpMode: 'Ring ← prev', warp: 0.7 }),
@@ -262,6 +272,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Bright', 'Wide', 'Modern'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Poly',
       'voice.count': 4,
       ...basic(1, 'Saw', { unison: 7, detune: 0.4, spread: 0.9 }),
@@ -287,6 +298,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Aggressive', 'Bright', 'Vintage'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.04,
       ...basic(1, 'Saw', { warpMode: 'Sync', warp: 0.3 }),
@@ -308,6 +320,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Plucky', 'Bright', 'Clean'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Poly',
       ...fm(1, '×3.5', 0.35),
       'f1.cutoff': 9000,
@@ -331,6 +344,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Warm', 'Wide', 'Sustained'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.05,
       ...basic(1, 'Saw', { unison: 2, detune: 0.15 }),
@@ -351,6 +365,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Soft', 'Ambient', 'Mono'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.12,
       ...basic(1, 'Triangle'),
@@ -376,6 +391,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Gritty', 'Aggressive', 'Lo-fi'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       ...table(1, 'Grit', 0.4),
       ...basic(2, 'Square', { level: 0.35, pw: 0.25 }),
@@ -399,6 +415,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Aggressive', 'Rhythmic', 'Modern'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Mono',
       ...fm(1, '×1.41', 0.4, 0.3),
       'f1.type': 'LP 12',
@@ -421,6 +438,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Bell', 'Soft', 'Bright'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Poly',
       ...additive(1, SPEC.sine, SPEC.bright, 0.2),
       'f1.type': 'Off',
@@ -443,6 +461,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Aggressive', 'Bright', 'Mono'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.05,
       ...basic(1, 'Saw', { octave: 1, unison: 3, detune: 0.2 }),
@@ -467,6 +486,7 @@ export const LEAD_PACK: Patch[] = [
     category: 'Lead',
     tags: ['Soft', 'Warm', 'Sustained'],
     values: {
+      'voice.bend': 12,
       'voice.mode': 'Legato',
       'voice.glide': 0.08,
       ...additive(1, SPEC.soft, SPEC.saw, 0.3),
