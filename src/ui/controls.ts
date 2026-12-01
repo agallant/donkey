@@ -146,6 +146,8 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
   };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', end);
+  // Fires if the knob is hidden or removed mid-drag, so the drag (and its undo step) always ends.
+  el.addEventListener('lostpointercapture', end);
   el.addEventListener('keydown', (e) => {
     const step = isDiscrete(def) ? 1 : (def.max - def.min) / 100;
     const big = isDiscrete(def) ? Math.max(1, Math.round((def.max - def.min) / 10)) : (def.max - def.min) / 10;

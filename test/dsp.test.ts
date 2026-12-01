@@ -159,6 +159,18 @@ describe('arpeggiator', () => {
     ]);
   });
 
+  it('keeps a zero-velocity step silent without turning it into a rest', () => {
+    const a = new Arp();
+    const played: number[] = [];
+    const out = { on: (n: number) => played.push(n), off: () => undefined };
+    a.keyDown(60, 1, false);
+    a.keyDown(64, 1, false);
+    a.keyDown(67, 1, false);
+    // Step 2 at velocity 0: silent, but it still consumes note 64.
+    a.process(Math.round(48000 * 0.4), 48000, { ...settings, steps: 3, stepVelocity: [1, 0, 1] }, out); // four 125 ms steps
+    expect(played).toEqual([60, 67, 60]);
+  });
+
   it('keeps playing after release when latched', () => {
     const a = new Arp();
     const events: string[] = [];

@@ -28,11 +28,14 @@ export function stepsEditor(store: Store): HTMLElement {
     );
   };
 
-  const select = (s: number) => {
-    selected = s;
-    cells.forEach((c, i) => c.setAttribute('aria-pressed', String(i === s)));
+  // Each step's controls are built once and shown or hidden, so selecting steps never piles up
+  // listeners or detached elements.
+  const panels: HTMLElement[] = [];
+  for (let s = 0; s < ARP_STEPS; s++) {
     const g = `Step ${s + 1}`;
-    editor.replaceChildren(
+    const p = h(
+      'div',
+      { class: 'step-panel', hidden: s !== selected },
       h('span', { class: 'step-title' }, g),
       row(
         toggle(store, `arp.s${s + 1}.on`, { group: g }),
@@ -40,6 +43,14 @@ export function stepsEditor(store: Store): HTMLElement {
         knob(store, `arp.s${s + 1}.vel`, { group: g }),
       ),
     );
+    panels.push(p);
+    editor.append(p);
+  }
+
+  const select = (s: number) => {
+    selected = s;
+    cells.forEach((c, i) => c.setAttribute('aria-pressed', String(i === s)));
+    panels.forEach((p, i) => (p.hidden = i !== s));
   };
 
   const grid = h('div', { class: 'steps', role: 'group', 'aria-label': 'Arp steps' });

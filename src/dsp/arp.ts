@@ -162,6 +162,8 @@ export class Arp {
     const tr = s.stepTranspose[ps];
     const accent = s.stepVelocity[ps];
     const play = (note: number, velocity: number) => {
+      // A step at zero velocity plays silently: it still uses its note (unlike a rest).
+      if (accent <= 0) return;
       const n = Math.max(0, Math.min(127, note + tr));
       out.on(n, Math.max(0.01, velocity * accent));
       this.sounding.push(n);
