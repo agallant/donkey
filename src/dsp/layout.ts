@@ -16,6 +16,9 @@ export const P = {
   tempo: pi('global.tempo'),
   osc: range(OSC_COUNT).map((o) => ({
     on: pi(`osc${o}.on`),
+    type: pi(`osc${o}.type`),
+    shape: pi(`osc${o}.shape`),
+    pw: pi(`osc${o}.pw`),
     table: pi(`osc${o}.table`),
     pos: pi(`osc${o}.pos`),
     warpMode: pi(`osc${o}.warpMode`),
@@ -105,6 +108,7 @@ export const D = {
     level: destOf(`osc${o}.level`),
     pan: destOf(`osc${o}.pan`),
     detune: destOf(`osc${o}.detune`),
+    pw: destOf(`osc${o}.pw`),
   })),
   noise: destOf('noise.level'),
   filter: range(FILTER_COUNT).map((f) => ({

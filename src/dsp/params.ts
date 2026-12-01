@@ -29,6 +29,12 @@ export const MAX_VOICES = 16;
 export const MAX_UNISON = 8;
 export const ARP_STEPS = 16;
 
+/** How an oscillator makes its sound. Table is the default so older patches are unchanged. */
+export const OSC_TYPES = ['Basic', 'Table'] as const;
+export const OSC_TYPE = { basic: 0, table: 1 } as const;
+export const BASIC_SHAPES = ['Sine', 'Triangle', 'Saw', 'Square'] as const;
+export const SHAPE = { sine: 0, triangle: 1, saw: 2, square: 3 } as const;
+
 export const TABLE_NAMES = [
   'Analog',
   'Pulse Width',
@@ -235,6 +241,7 @@ function buildDests(): DestDef[] {
     d.push({ label: `Osc ${o} Level`, kind: 'param', index: o - 1, param: `osc${o}.level` });
     d.push({ label: `Osc ${o} Pan`, kind: 'param', index: o - 1, param: `osc${o}.pan` });
     d.push({ label: `Osc ${o} Detune`, kind: 'param', index: o - 1, param: `osc${o}.detune` });
+    d.push({ label: `Osc ${o} Pulse Width`, kind: 'param', index: o - 1, param: `osc${o}.pw` });
   }
   d.push({ label: 'Noise Level', kind: 'param', index: 0, param: 'noise.level' });
   for (let f = 1; f <= FILTER_COUNT; f++) {
@@ -249,6 +256,8 @@ function buildDests(): DestDef[] {
   for (let e = 1; e <= ENV_COUNT; e++) d.push({ label: `Env ${e} Speed`, kind: 'envSpeed', index: e - 1 });
   return d;
 }
+/** Table slot holding the plain sine / triangle / saw frames used by Basic oscillators. */
+export const CLASSIC_INDEX = TABLE_NAMES.length;
 export const DESTS: readonly DestDef[] = buildDests();
 export const DEST_NAMES = DESTS.map((d) => d.label);
 
@@ -278,6 +287,9 @@ function buildParams(): ParamDef[] {
   for (let o = 1; o <= OSC_COUNT; o++) {
     const k = `osc${o}`;
     out.push(bool(`${k}.on`, 'On', o === 1));
+    out.push(choice(`${k}.type`, 'Type', OSC_TYPES, OSC_TYPE.table));
+    out.push(choice(`${k}.shape`, 'Shape', BASIC_SHAPES, 2));
+    out.push(p(`${k}.pw`, 'Pulse Width', 'lin', 0, 1, 0.5));
     out.push(choice(`${k}.table`, 'Wavetable', TABLE_NAMES, 0));
     out.push(p(`${k}.pos`, 'Position', 'lin', 0, 1, 0.5));
     out.push(choice(`${k}.warpMode`, 'Warp Mode', WARP_MODES, 0));

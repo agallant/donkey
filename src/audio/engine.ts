@@ -2,12 +2,14 @@
 // rack and the background worker that builds wavetables. The AudioContext is only created from
 // a user gesture (browsers, iOS Safari above all, keep audio locked until then).
 
-import { OSC_COUNT, PARAMS, PARAM_COUNT, pi } from '../dsp/params';
+import { CLASSIC_INDEX, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, pi } from '../dsp/params';
 import { FxChain } from './fx';
 import type { FromCompute, FromWorklet, ToCompute, ToWorklet, WorkletStats } from './messages';
 import workletUrl from './worklet.ts?worker&url';
 
 const TABLE_PARAMS = Array.from({ length: OSC_COUNT }, (_, i) => pi(`osc${i + 1}.table`));
+const TYPE_PARAMS = Array.from({ length: OSC_COUNT }, (_, i) => pi(`osc${i + 1}.type`));
+const SYNC_PARAMS = new Set([...TABLE_PARAMS, ...TYPE_PARAMS]);
 const ENGINE_PARAMS = new Set(PARAMS.map((d, i) => (d.id.startsWith('fx.') || d.id === 'master.volume' ? -1 : i)).filter((i) => i >= 0));
 
 /** Builds wavetables and impulse responses in a worker and caches the tables. */
@@ -148,8 +150,9 @@ export class Engine {
   }
 
   private syncTables(): void {
-    for (const i of TABLE_PARAMS) {
-      const index = this.values[i];
+    for (let o = 0; o < OSC_COUNT; o++) {
+      // Basic oscillators share one small table; only Table oscillators need their wavetable.
+      const index = this.values[TYPE_PARAMS[o]] === OSC_TYPE.basic ? CLASSIC_INDEX : this.values[TABLE_PARAMS[o]];
       if (this.sentTables.has(index)) continue;
       this.sentTables.add(index);
       this.compute.table(index).then(
@@ -167,7 +170,7 @@ export class Engine {
   paramChanged(index: number): void {
     if (ENGINE_PARAMS.has(index)) {
       this.post({ t: 'param', i: index, v: this.values[index] });
-      if (TABLE_PARAMS.includes(index)) this.syncTables();
+      if (SYNC_PARAMS.has(index)) this.syncTables();
       if (PARAMS[index].id === 'global.tempo') this.fx.update(this.read);
     } else {
       this.fx.update(this.read);

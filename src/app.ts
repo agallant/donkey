@@ -148,7 +148,7 @@ export function startApp(root: HTMLElement): void {
   const catEl = h('span', { class: 'preset-cat' });
   const renderName = () => {
     nameEl.textContent = store.name + (store.dirty ? ' *' : '');
-    catEl.textContent = store.category;
+    catEl.textContent = store.category === 'Init' ? 'Init · blank slate, plain saw' : store.category;
   };
   renderName();
   const step = (d: number) => {

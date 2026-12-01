@@ -222,6 +222,37 @@ export function select(store: Store, id: string, opts: { label?: string; group?:
   );
 }
 
+/** A row of mutually exclusive buttons for a choice parameter (best for 2–5 short options). */
+export function segmented(store: Store, id: string, opts: { label?: string; group?: string; choices?: readonly string[] } = {}): HTMLElement {
+  const index = pi(id);
+  const def = paramDef(id);
+  const choices = opts.choices ?? def.choices ?? [];
+  const label = opts.label ?? def.label;
+  const buttons = choices.map((c, i) => {
+    const b = h('button', { type: 'button', class: 'seg-btn', role: 'radio', 'aria-checked': 'false', tabindex: -1 }, c);
+    b.addEventListener('click', () => store.set(index, i));
+    return b;
+  });
+  const group = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': `${opts.group ? `${opts.group} ` : ''}${label}` }, ...buttons);
+  group.addEventListener('keydown', (e) => {
+    const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (!dir) return;
+    e.preventDefault();
+    const next = Math.max(0, Math.min(choices.length - 1, Math.round(store.values[index]) + dir));
+    store.set(index, next);
+    buttons[next].focus();
+  });
+  store.watch(index, (v) => {
+    const sel = Math.round(v);
+    buttons.forEach((b, i) => {
+      b.setAttribute('aria-checked', i === sel ? 'true' : 'false');
+      // Roving tabindex: one stop for the whole group, arrow keys move within it.
+      b.tabIndex = i === sel ? 0 : -1;
+    });
+  });
+  return h('div', { class: 'field' }, h('span', { class: 'field-label' }, opts.group ? h('span', { class: 'sr-only' }, `${opts.group} `) : null, label), group);
+}
+
 /** Push button for a bool parameter. */
 export function toggle(store: Store, id: string, opts: { label?: string; group?: string; className?: string } = {}): HTMLButtonElement {
   const index = pi(id);

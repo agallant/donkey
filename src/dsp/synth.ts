@@ -13,7 +13,7 @@ import {
   MOD_SLOTS,
   PARAMS,
   PARAM_COUNT,
-  TABLE_NAMES,
+  CLASSIC_INDEX,
   defaultValues,
   sanitize,
   syncBeats,
@@ -68,7 +68,7 @@ export class Synth implements VoiceHost {
     rnd: () => number = Math.random,
   ) {
     const sine = sineTable();
-    this.tables = TABLE_NAMES.map(() => sine);
+    this.tables = Array.from({ length: CLASSIC_INDEX + 1 }, () => sine);
     this.voices = Array.from({ length: MAX_VOICES }, () => new Voice(rnd));
     this.freeLfos = Array.from({ length: LFO_COUNT }, () => new Lfo(rnd));
     this.arp = new Arp(rnd);

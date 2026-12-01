@@ -8,14 +8,17 @@ import { Lfo } from './lfo';
 import {
   DESTS,
   ENV_COUNT,
+  CLASSIC_INDEX,
   FILTER_COUNT,
   LFO_COUNT,
   MACRO_COUNT,
   MAX_UNISON,
   OSC_COUNT,
+  OSC_TYPE,
   PARAMS,
   PITCH_MOD_RANGE,
   SOURCES,
+  SHAPE,
   SRC,
   WARP,
   fromNorm,
@@ -265,12 +268,20 @@ export class Voice {
       const semis = basePitch + p[op.octave] * 12 + p[op.semi] + p[op.fine] / 100 + mod[dm.pitch] * PITCH_MOD_RANGE;
       const freq = 440 * Math.pow(2, (semis - 69) / 12);
       const inc = freq / sr;
-      const table = host.tables[p[op.table]];
+      const basic = p[op.type] === OSC_TYPE.basic;
+      const shape = p[op.shape];
+      // Basic: sine / triangle / saw are frames of one shared table; a square is two saws apart.
+      const pulse = basic && shape === SHAPE.square;
+      const table = host.tables[basic ? CLASSIC_INDEX : p[op.table]];
       let pos = norm[op.pos] + mod[dm.pos];
       pos = pos < 0 ? 0 : pos > 1 ? 1 : pos;
-      const fpos = pos * (FRAMES - 1);
-      const fi = Math.min(FRAMES - 2, Math.floor(fpos));
-      const ffrac = fpos - fi;
+      const fpos = basic ? 0 : pos * (FRAMES - 1);
+      const fi = basic ? Math.min(shape, SHAPE.saw) : Math.min(FRAMES - 2, Math.floor(fpos));
+      const ffrac = fpos - Math.floor(fpos);
+      let pwn = norm[op.pw] + mod[dm.pw];
+      pwn = pwn < 0 ? 0 : pwn > 1 ? 1 : pwn;
+      const duty = 0.05 + 0.9 * pwn;
+      const pulseGain = 1 / (2 * Math.max(duty, 1 - duty));
       let warp = p[op.warp] + mod[dm.warp];
       warp = warp < 0 ? 0 : warp > 1 ? 1 : warp;
       const warpMode = p[op.warpMode];
@@ -297,7 +308,7 @@ export class Voice {
       // One mip level for the whole unison stack, chosen for its highest-pitched member.
       const level = levelFor(maxInc);
       const b0 = (level * FRAMES + fi) * FRAME_STRIDE;
-      const b1 = b0 + FRAME_STRIDE;
+      const b1 = basic ? b0 : b0 + FRAME_STRIDE;
       const ph = this.phases[o];
       const mono = sc.osc[o];
       // Osc 1 takes FM / ring from osc 4's previous block (a fixed phase offset for periodic signals).
@@ -358,6 +369,14 @@ export class Voice {
           const a1 = table[b1 + j];
           const s0 = a0 + (table[b0 + j + 1] - a0) * t;
           let v = s0 + (a1 + (table[b1 + j + 1] - a1) * t - s0) * ffrac;
+          if (pulse) {
+            let q2 = q + duty;
+            if (q2 >= 1) q2 -= 1;
+            const x2 = q2 * TABLE_SIZE;
+            const j2 = x2 | 0;
+            const c0 = table[b0 + j2];
+            v = (s0 - (c0 + (table[b0 + j2 + 1] - c0) * (x2 - j2))) * pulseGain;
+          }
           if (ring !== 0) v += (v * prev[i] - v) * ring;
           mono[i] += v * inv;
           oL[i] += v * gl;

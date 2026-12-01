@@ -134,6 +134,41 @@ input {
   color: var(--accent-ink);
 }
 
+[hidden] {
+  display: none !important;
+}
+
+/* Segmented choice (oscillator type, basic shape) */
+.seg {
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.seg-btn {
+  flex: 1;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: var(--panel-2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.seg-btn:last-child {
+  border-right: 0;
+}
+
+.seg-btn[aria-checked='true'] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
 /* ---- Header ------------------------------------------------------------------------------ */
 
 .top {

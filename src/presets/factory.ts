@@ -17,7 +17,12 @@ const expressive = (first: number): PatchValues => ({
   ...mod(first + 1, 'Pressure', 'F1 Cutoff', 0.2),
 });
 
-export const INIT: Patch = { name: 'Init', category: 'Init', values: { ...expressive(1) } };
+export const INIT: Patch = {
+  name: 'Init',
+  category: 'Init',
+  // A plain saw: the neutral starting point for building a sound from scratch.
+  values: { 'osc1.type': 'Basic', 'osc1.shape': 'Saw', ...expressive(1) },
+};
 
 export const FACTORY: Patch[] = [
   INIT,

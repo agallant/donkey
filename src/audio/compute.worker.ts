@@ -1,6 +1,6 @@
 // Background worker: builds wavetables and reverb impulse responses without blocking the UI.
 
-import { TABLE_NAMES } from '../dsp/params';
+import { CLASSIC_INDEX } from '../dsp/params';
 import { buildTable } from '../dsp/wavetables';
 import { impulseResponse } from '../dsp/reverb';
 import type { FromCompute, ToCompute } from './messages';
@@ -18,7 +18,7 @@ scope.onmessage = (e) => {
   if (!m || typeof m !== 'object' || typeof m.id !== 'number') return;
   try {
     if (m.t === 'table') {
-      if (!Number.isInteger(m.index) || m.index < 0 || m.index >= TABLE_NAMES.length) throw new Error(`No wavetable ${m.index}`);
+      if (!Number.isInteger(m.index) || m.index < 0 || m.index > CLASSIC_INDEX) throw new Error(`No wavetable ${m.index}`);
       const data = buildTable(m.index);
       scope.postMessage({ t: 'table', id: m.id, index: m.index, data }, [data.buffer]);
     } else if (m.t === 'ir') {
