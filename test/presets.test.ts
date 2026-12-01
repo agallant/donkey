@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PARAMS, pi } from '../src/dsp/params';
 import { FACTORY } from '../src/presets/factory';
 import { checkPatch, parseBank, patchToValues, toBankFile, valuesToPatchValues } from '../src/presets/patch';
-import { allFinite, loadTables, makeSynth, peak, render, rms } from './helpers';
+import { TARGET_DB, TOLERANCE_DB, allFinite, loadTables, loudness, makeSynth, peak, render, rms } from './helpers';
 
 describe('factory presets', () => {
   it('have unique names and only valid values', () => {
@@ -21,6 +21,11 @@ describe('factory presets', () => {
       expect(allFinite(L) && allFinite(R)).toBe(true);
       expect(rms(L) + rms(R), 'audible').toBeGreaterThan(0.002);
       expect(Math.max(peak(L), peak(R)), 'not clipping wildly').toBeLessThan(3);
+    });
+
+    it(`"${p.name}" is about as loud as the others`, () => {
+      // If this fails after editing a preset, run `npm run levels` to re-trim.
+      expect(Math.abs(loudness(patchToValues(p)) - TARGET_DB)).toBeLessThan(TOLERANCE_DB);
     });
   }
 });

@@ -2,7 +2,7 @@
 
 import { PARAMS, PARAM_COUNT, defaultValues, pi, sanitize } from '../dsp/params';
 import { INIT } from '../presets/factory';
-import { type Patch, patchToValues, valuesToPatchValues } from '../presets/patch';
+import { type Patch, cleanMacros, cleanTags, patchToValues, valuesToPatchValues } from '../presets/patch';
 import { storage } from './storage';
 
 type Listener = (value: number) => void;
@@ -16,6 +16,8 @@ interface Snapshot {
   values: Float32Array;
   name: string;
   category: string;
+  tags: string[];
+  macros: string[];
   dirty: boolean;
 }
 
@@ -23,6 +25,9 @@ export class Store {
   readonly values: Float32Array = defaultValues();
   name = INIT.name;
   category = INIT.category;
+  tags: string[] = [];
+  /** Names for Macro 1–4 (blank = the default "Macro n"). */
+  macroNames: string[] = [];
   /** Edited since load/save. */
   dirty = false;
   private subs = new Map<number, Set<Listener>>();
@@ -44,6 +49,8 @@ export class Store {
       this.values.set(patchToValues(saved));
       this.name = String(saved.name ?? 'Init');
       this.category = String(saved.category ?? 'User');
+      this.tags = cleanTags(saved.tags);
+      this.macroNames = cleanMacros(saved.macros);
       this.dirty = Boolean((saved as Patch & { dirty?: boolean }).dirty);
     } else {
       this.values.set(patchToValues(INIT));
@@ -87,13 +94,13 @@ export class Store {
   }
 
   load(patch: Patch): void {
-    this.loadValues(patchToValues(patch), patch.name, patch.category);
+    this.loadValues(patchToValues(patch), patch.name, patch.category, patch.tags, patch.macros);
   }
 
   /** Replaces every value at once (one engine update instead of hundreds). Undoable. */
-  loadValues(values: ArrayLike<number>, name: string, category: string): void {
+  loadValues(values: ArrayLike<number>, name: string, category: string, tags: string[] = [], macros: string[] = []): void {
     this.checkpoint(false);
-    this.apply({ values: Float32Array.from(values), name, category, dirty: false });
+    this.apply({ values: Float32Array.from(values), name, category, tags: cleanTags(tags), macros: cleanMacros(macros), dirty: false });
   }
 
   // ---- Undo / redo ----------------------------------------------------------------------------
@@ -127,7 +134,7 @@ export class Store {
   }
 
   private capture(): Snapshot {
-    return { values: this.values.slice(), name: this.name, category: this.category, dirty: this.dirty };
+    return { values: this.values.slice(), name: this.name, category: this.category, tags: this.tags, macros: this.macroNames, dirty: this.dirty };
   }
 
   /**
@@ -190,6 +197,8 @@ export class Store {
     for (let i = 0; i < PARAM_COUNT; i++) this.values[i] = sanitize(PARAMS[i], snap.values[i]);
     this.name = snap.name;
     this.category = snap.category;
+    this.tags = snap.tags;
+    this.macroNames = snap.macros;
     this.dirty = snap.dirty;
     this.historyHooks.forEach((h) => h());
     for (let i = 0; i < PARAM_COUNT; i++) this.subs.get(i)?.forEach((l) => l(this.values[i]));
@@ -198,13 +207,17 @@ export class Store {
   }
 
   /** The current state as a patch. */
-  snapshot(name = this.name, category = this.category): Patch {
-    return { name, category, values: valuesToPatchValues(this.values) };
+  snapshot(name = this.name, category = this.category, tags = this.tags): Patch {
+    const patch: Patch = { name, category, values: valuesToPatchValues(this.values) };
+    if (tags.length) patch.tags = tags.slice();
+    if (this.macroNames.some(Boolean)) patch.macros = this.macroNames.slice();
+    return patch;
   }
 
-  markSaved(name: string, category: string): void {
+  markSaved(name: string, category: string, tags = this.tags): void {
     this.name = name;
     this.category = category;
+    this.tags = cleanTags(tags);
     this.dirty = false;
     this.patchHooks.forEach((h) => h());
     this.scheduleSave();

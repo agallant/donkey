@@ -38,6 +38,24 @@ export function loadTables(s: Synth): void {
   }
 }
 
+/** Loudest 100 ms window (dB re full scale, mean of both channels) of a two-note chord played with a patch. */
+export function loudness(values: Float32Array): number {
+  const s = makeSynth();
+  s.setAll(values);
+  loadTables(s);
+  s.noteOn(55, 0.8);
+  s.noteOn(62, 0.8);
+  const { L, R } = render(s, 1.6);
+  let best = 1e-6;
+  const w = 4800;
+  for (let a = 0; a + w <= L.length; a += 2400) best = Math.max(best, (rms(L.subarray(a, a + w)) + rms(R.subarray(a, a + w))) / 2);
+  return 20 * Math.log10(best);
+}
+
+/** Loudness every factory preset is trimmed to (dB), and how far a preset may stray from it. */
+export const TARGET_DB = -28;
+export const TOLERANCE_DB = 2.5;
+
 /** Renders `seconds` of audio in 128-sample quanta, like the worklet does. */
 export function render(s: Synth, seconds: number, each?: (block: number) => void): { L: Float32Array; R: Float32Array } {
   const total = Math.round(seconds * s.sr);

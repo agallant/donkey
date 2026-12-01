@@ -143,8 +143,11 @@ export function startApp(root: HTMLElement): void {
   };
 
   // ---- Presets ------------------------------------------------------------------------------
-  const loadPatch = (p: Patch) => store.load(p);
-  const browser = new PresetBrowser(store, library, loadPatch);
+  const loadPatch = (p: Patch) => {
+    store.load(p);
+    browser.favourites.touch(p.name);
+  };
+  const browser: PresetBrowser = new PresetBrowser(store, library, loadPatch);
   const nameEl = h('span', { class: 'preset-name-text' });
   const catEl = h('span', { class: 'preset-cat' });
   const renderName = () => {

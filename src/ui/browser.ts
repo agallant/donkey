@@ -2,7 +2,8 @@
 
 import { FACTORY } from '../presets/factory';
 import type { Library } from '../presets/library';
-import { CATEGORIES, type Patch, parseBank, toBankFile } from '../presets/patch';
+import { Favourites, matchesSearch } from '../presets/favourites';
+import { CATEGORIES, MAX_TAGS, type Patch, TAGS, parseBank, toBankFile } from '../presets/patch';
 import { h } from './dom';
 import type { Store } from './store';
 
@@ -24,6 +25,15 @@ export class PresetBrowser {
   private nameInput = h('input', { type: 'text', class: 'input', maxlength: 60, 'aria-label': 'Preset name', required: true });
   private catSelect = h('select', { class: 'select', 'aria-label': 'Category' });
   private message = h('p', { class: 'hint', role: 'status' });
+  readonly favourites = new Favourites();
+  /** Filters: favourites only, recent only, and tags that must all match. */
+  private favOnly = false;
+  private recentOnly = false;
+  private filterTags = new Set<string>();
+  /** Tags chosen for the preset being saved. */
+  private saveTags = new Set<string>();
+  private filterRow = h('div', { class: 'chips chips-scroll', role: 'group', 'aria-label': 'Filter presets' });
+  private tagRow = h('details', { class: 'tagpick' });
 
   constructor(
     private store: Store,
@@ -56,6 +66,7 @@ export class PresetBrowser {
       this.nameInput,
       this.catSelect,
       h('button', { type: 'submit', class: 'btn btn-primary' }, 'Save'),
+      this.tagRow,
     );
     saveForm.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -66,8 +77,8 @@ export class PresetBrowser {
         return;
       }
       if (this.library.has(name) && !confirm(`Replace your preset “${name}”?`)) return;
-      const ok = this.library.save(this.store.snapshot(name, this.catSelect.value));
-      this.store.markSaved(name, this.catSelect.value);
+      const ok = this.library.save(this.store.snapshot(name, this.catSelect.value, [...this.saveTags]));
+      this.store.markSaved(name, this.catSelect.value, [...this.saveTags]);
       this.say(ok ? `Saved “${name}”.` : 'Saved for this session, but the browser would not store it. Export a bank to keep it.');
       this.render();
     });
@@ -110,6 +121,7 @@ export class PresetBrowser {
         ),
         this.message,
         this.search,
+        this.filterRow,
         this.list,
       ),
     );
@@ -125,6 +137,8 @@ export class PresetBrowser {
   open(): void {
     this.nameInput.value = this.store.category === 'User' || this.library.has(this.store.name) ? this.store.name : `${this.store.name} copy`;
     this.say('');
+    this.saveTags = new Set(this.store.tags);
+    this.renderTagRow();
     this.render();
     this.dialog.showModal();
     this.list.querySelector<HTMLElement>('[aria-current="true"]')?.scrollIntoView({ block: 'center' });
@@ -135,27 +149,119 @@ export class PresetBrowser {
     return [...FACTORY, ...this.library.all];
   }
 
+  /** A toggle chip (aria-pressed) that calls `onChange` with its new state. */
+  private chip(label: string, pressed: boolean, onChange: (on: boolean) => void, extra = ''): HTMLButtonElement {
+    const b = h('button', { type: 'button', class: `btn chip${extra}`, 'aria-pressed': pressed ? 'true' : 'false' }, label);
+    b.addEventListener('click', () => {
+      const on = b.getAttribute('aria-pressed') !== 'true';
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      onChange(on);
+    });
+    return b;
+  }
+
+  private tagSummary(): string {
+    return this.saveTags.size ? `Tags: ${[...this.saveTags].join(', ')}` : 'Tags (optional)';
+  }
+
+  /** Tag chips for the save form: pick up to MAX_TAGS. */
+  private renderTagRow(): void {
+    const summary = h('summary', {}, this.tagSummary());
+    const pick = (t: string, on: boolean) => {
+      if (on && this.saveTags.size >= MAX_TAGS) {
+        this.say(`Up to ${MAX_TAGS} tags per preset.`);
+        this.renderTagRow();
+        return;
+      }
+      if (on) this.saveTags.add(t);
+      else this.saveTags.delete(t);
+      summary.textContent = this.tagSummary();
+    };
+    this.tagRow.replaceChildren(
+      summary,
+      h(
+        'div',
+        { class: 'chips', role: 'group', 'aria-label': 'Tags for the saved preset' },
+        ...[...new Set([...TAGS, ...this.saveTags])].map((t) => this.chip(t, this.saveTags.has(t), (on) => pick(t, on))),
+      ),
+    );
+  }
+
+  private renderFilters(): void {
+    const redraw = () => this.render();
+    this.filterRow.replaceChildren(
+      this.chip('★ Favourites', this.favOnly, (on) => {
+        this.favOnly = on;
+        redraw();
+      }),
+      this.chip('Recent', this.recentOnly, (on) => {
+        this.recentOnly = on;
+        redraw();
+      }),
+      ...TAGS.map((t) =>
+        this.chip(t, this.filterTags.has(t), (on) => {
+          if (on) this.filterTags.add(t);
+          else this.filterTags.delete(t);
+          redraw();
+        }),
+      ),
+    );
+  }
+
   render(): void {
-    const q = this.search.value.trim().toLowerCase();
+    if (!this.filterRow.childElementCount) this.renderFilters();
+    const q = this.search.value;
     this.list.replaceChildren();
-    const groups = new Map<string, { patch: Patch; user: boolean }[]>();
-    for (const p of FACTORY) groups.set(p.category, [...(groups.get(p.category) ?? []), { patch: p, user: false }]);
-    for (const p of this.library.all) {
-      const cat = `My presets · ${p.category}`;
-      groups.set(cat, [...(groups.get(cat) ?? []), { patch: p, user: true }]);
+    const entries: { patch: Patch; user: boolean; cat: string }[] = [
+      ...FACTORY.map((patch) => ({ patch, user: false, cat: patch.category })),
+      ...this.library.all.map((patch) => ({ patch, user: true, cat: `My presets · ${patch.category}` })),
+    ];
+    let shown = entries.filter(
+      ({ patch }) =>
+        matchesSearch(q, patch.name, patch.category, patch.tags) &&
+        (!this.favOnly || this.favourites.has(patch.name)) &&
+        [...this.filterTags].every((t) => patch.tags?.includes(t)),
+    );
+    const groups = new Map<string, typeof shown>();
+    if (this.recentOnly) {
+      // Most recently loaded first, in one list.
+      const order = this.favourites.recent;
+      shown = shown.filter((e) => order.includes(e.patch.name)).sort((a, b) => order.indexOf(a.patch.name) - order.indexOf(b.patch.name));
+      if (shown.length) groups.set('Recent', shown);
+    } else {
+      for (const e of shown) groups.set(e.cat, [...(groups.get(e.cat) ?? []), e]);
     }
     for (const [cat, items] of groups) {
-      const shown = items.filter(({ patch }) => !q || patch.name.toLowerCase().includes(q) || cat.toLowerCase().includes(q));
-      if (!shown.length) continue;
       const ul = h('ul', { class: 'preset-group' });
-      for (const { patch, user } of shown) {
+      for (const { patch, user } of items) {
         const current = patch.name === this.store.name;
-        const btn = h('button', { type: 'button', class: 'preset-item', 'aria-current': current ? 'true' : 'false' }, patch.category === 'Init' && !user ? 'Init — blank slate (plain saw)' : patch.name);
+        const label = patch.category === 'Init' && !user ? 'Init — blank slate (plain saw)' : patch.name;
+        const btn = h(
+          'button',
+          { type: 'button', class: 'preset-item', 'aria-current': current ? 'true' : 'false' },
+          h('span', { class: 'preset-title' }, label),
+          patch.tags?.length ? h('span', { class: 'preset-tags' }, patch.tags.join(' · ')) : null,
+        );
         btn.addEventListener('click', () => {
           this.load(patch);
           this.render();
         });
-        const li = h('li', {}, btn);
+        const fav = this.favourites.has(patch.name);
+        const star = h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-icon star',
+            'aria-pressed': fav ? 'true' : 'false',
+            'aria-label': `Favourite ${patch.name}`,
+          },
+          fav ? '★' : '☆',
+        );
+        star.addEventListener('click', () => {
+          this.favourites.toggle(patch.name);
+          this.render();
+        });
+        const li = h('li', {}, btn, star);
         if (user) {
           li.append(
             h(
@@ -167,6 +273,7 @@ export class PresetBrowser {
                 onclick: () => {
                   if (confirm(`Delete your preset “${patch.name}”?`)) {
                     const stored = this.library.remove(patch.name);
+                    this.favourites.forget(patch.name);
                     this.render();
                     if (!stored) this.say('Deleted for this session only: the browser would not save the change, so it may come back after a reload.');
                   }

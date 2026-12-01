@@ -1,6 +1,7 @@
 // Factory presets. Each lists only what differs from the default patch; choices use labels.
 // Pitch modulation is scaled to ±48 semitones at full amount, so 1 semitone = 1/48.
 
+import { FACTORY_LEVELS, FACTORY_META } from './meta';
 import type { Patch, PatchValues } from './patch';
 
 const ST = 1 / 48;
@@ -482,6 +483,7 @@ export const FACTORY: Patch[] = [
       'f1.type': 'Comb +',
       'f1.cutoff': 261.63,
       'f1.res': 0.93,
+      'f1.drive': 0.7,
       'f1.key': 1,
       'f2.type': 'LP 12',
       'f2.cutoff': 5000,
@@ -763,3 +765,11 @@ export const FACTORY: Patch[] = [
     },
   },
 ];
+
+/** The presets as written, before loudness trims (what tools/levels measures to compute them). */
+export const FACTORY_BASE: Patch[] = FACTORY.map((p) => ({ ...p, values: { ...p.values } }));
+
+for (const p of FACTORY) {
+  Object.assign(p, FACTORY_META[p.name]);
+  Object.assign(p.values, FACTORY_LEVELS[p.name]);
+}

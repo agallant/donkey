@@ -7,12 +7,41 @@ export type PatchValues = Record<string, number | string>;
 
 export interface Patch {
   name: string;
+  /** What kind of sound it is (one of CATEGORIES). */
   category: string;
+  /** Up to MAX_TAGS words for how it sounds or behaves; see TAGS. Optional for older patches. */
+  tags?: string[];
+  /** Names for Macro 1–4 that say what each does in this patch. */
+  macros?: string[];
   /** Only parameters that differ from the defaults need to be listed. */
   values: PatchValues;
 }
 
 export const CATEGORIES = ['Init', 'Bass', 'Lead', 'Keys', 'Pad', 'Pluck', 'Brass & Strings', 'Sequence', 'FX & Drums', 'User'] as const;
+
+export const TAGS = [
+  'Warm', 'Bright', 'Dark', 'Soft', 'Punchy', 'Aggressive', 'Gritty', 'Clean', 'Wide', 'Mono', 'Evolving',
+  'Plucky', 'Sustained', 'Vintage', 'Modern', 'Vocal', 'Bell', 'Rhythmic', 'Ambient', 'Funky', 'Lo-fi', 'Percussive',
+] as const;
+export const MAX_TAGS = 6;
+
+/** Tags from untrusted input: short trimmed strings, no repeats, at most MAX_TAGS. */
+export function cleanTags(x: unknown): string[] {
+  if (!Array.isArray(x)) return [];
+  const out: string[] = [];
+  for (const t of x) {
+    const s = typeof t === 'string' ? t.trim().slice(0, 20) : '';
+    if (s && !out.some((o) => o.toLowerCase() === s.toLowerCase())) out.push(s);
+    if (out.length >= MAX_TAGS) break;
+  }
+  return out;
+}
+
+/** Macro names from untrusted input: up to four short strings (blank = default name). */
+export function cleanMacros(x: unknown): string[] {
+  if (!Array.isArray(x)) return [];
+  return x.slice(0, 4).map((m) => (typeof m === 'string' ? m.trim().slice(0, 14) : ''));
+}
 
 function resolve(id: string, v: number | string): number | undefined {
   if (!hasParam(id)) return undefined;
@@ -76,7 +105,12 @@ export function parseBank(text: string): Patch[] {
     for (const [k, v] of Object.entries(o.values as Record<string, unknown>)) {
       if ((typeof v === 'number' || typeof v === 'string') && hasParam(k)) values[k] = v;
     }
-    return { name: o.name.slice(0, 60), category: typeof o.category === 'string' ? o.category.slice(0, 40) : 'User', values };
+    const patch: Patch = { name: o.name.slice(0, 60), category: typeof o.category === 'string' ? o.category.slice(0, 40) : 'User', values };
+    const tags = cleanTags(o.tags);
+    const macros = cleanMacros(o.macros);
+    if (tags.length) patch.tags = tags;
+    if (macros.some(Boolean)) patch.macros = macros;
+    return patch;
   };
   const d = data as Record<string, unknown>;
   if (d && d.format === 'donkey-bank' && Array.isArray(d.patches)) {
