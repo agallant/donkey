@@ -130,6 +130,8 @@ export class Engine {
     this.post({ t: 'patch', values: values.slice() });
     this.fx.update(this.read);
     this.syncTables();
+    // A patch restored at startup may already use Additive oscillators: build their tables now.
+    for (let o = 0; o < OSC_COUNT; o++) this.syncAdditive(o, true);
   }
 
   /** Must be called from a user gesture handler (it resumes the context synchronously first). */

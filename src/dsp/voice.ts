@@ -292,7 +292,9 @@ export class Voice {
       pos = pos < 0 ? 0 : pos > 1 ? 1 : pos;
       const fpos = basic || fm ? 0 : pos * (FRAMES - 1);
       const fi = fm ? 0 : basic ? Math.min(shape, SHAPE.saw) : Math.min(FRAMES - 2, Math.floor(fpos));
-      const ffrac = fpos - Math.floor(fpos);
+      // Measured from the frame actually used: at Position 1 the frame is clamped to the second-last one,
+      // so the fraction must be 1 (the last frame), not 0.
+      const ffrac = basic || fm ? 0 : fpos - fi;
       let pwn = norm[op.pw] + mod[dm.pw];
       pwn = pwn < 0 ? 0 : pwn > 1 ? 1 : pwn;
       const duty = 0.05 + 0.9 * pwn;

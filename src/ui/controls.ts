@@ -235,8 +235,9 @@ export function segmented(
   const buttons = choices.map((c, i) => {
     const b = h('button', { type: 'button', class: 'seg-btn', role: 'radio', 'aria-checked': 'false', tabindex: -1 }, c);
     b.addEventListener('click', () => {
+      const changed = Math.round(store.values[index]) !== i;
       store.set(index, i);
-      opts.onPick?.(i);
+      if (changed) opts.onPick?.(i);
     });
     return b;
   });
@@ -246,8 +247,9 @@ export function segmented(
     if (!dir) return;
     e.preventDefault();
     const next = Math.max(0, Math.min(choices.length - 1, Math.round(store.values[index]) + dir));
+    const changed = Math.round(store.values[index]) !== next;
     store.set(index, next);
-    opts.onPick?.(next);
+    if (changed) opts.onPick?.(next);
     buttons[next].focus();
   });
   store.watch(index, (v) => {

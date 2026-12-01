@@ -19,7 +19,8 @@ export function harmonicBars(store: Store, k: string, group: string): HTMLElemen
       const v = store.values[id(edit, n)];
       const o = store.values[id(other, n)];
       fills[n - 1].style.height = `${v * 100}%`;
-      ghosts[n - 1].style.bottom = `${o * 100}%`;
+      // Keep the 2 px marker inside the bar even at full amplitude.
+      ghosts[n - 1].style.bottom = `calc(${o * 100}% - ${o * 2}px)`;
       bars[n - 1].setAttribute('aria-valuenow', String(Math.round(v * 100)));
       bars[n - 1].setAttribute('aria-label', `${group} harmonic ${n}, spectrum ${edit}`);
     }
@@ -84,14 +85,28 @@ export function harmonicBars(store: Store, k: string, group: string): HTMLElemen
 
   // Which spectrum the bars edit; the other one shows as a thin marker.
   const snapBtns = (['A', 'B'] as const).map((s) => {
-    const b = h('button', { type: 'button', class: 'seg-btn', role: 'radio', 'aria-checked': s === edit ? 'true' : 'false' }, `Edit ${s}`);
-    b.addEventListener('click', () => {
-      edit = s;
-      snapBtns.forEach((x, i) => x.setAttribute('aria-checked', i === (s === 'A' ? 0 : 1) ? 'true' : 'false'));
-      refresh();
+    const b = h('button', { type: 'button', class: 'seg-btn', role: 'radio', 'aria-checked': s === edit ? 'true' : 'false', tabindex: s === edit ? 0 : -1 }, `Edit ${s}`);
+    b.addEventListener('click', () => pickSnap(s));
+    b.addEventListener('keydown', (e) => {
+      // Radio-group keys: arrows move the selection (and focus); only the selected button is a Tab stop.
+      const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+      if (!dir) return;
+      e.preventDefault();
+      const next = (['A', 'B'] as const)[Math.max(0, Math.min(1, (s === 'A' ? 0 : 1) + dir))];
+      pickSnap(next);
+      snapBtns[next === 'A' ? 0 : 1].focus();
     });
     return b;
   });
+  function pickSnap(s: 'A' | 'B'): void {
+    edit = s;
+    snapBtns.forEach((x, i) => {
+      const on = i === (s === 'A' ? 0 : 1);
+      x.setAttribute('aria-checked', on ? 'true' : 'false');
+      x.tabIndex = on ? 0 : -1;
+    });
+    refresh();
+  }
   const snapSeg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': `${group} spectrum to edit` }, ...snapBtns);
 
   const shapes = h(

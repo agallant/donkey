@@ -68,9 +68,12 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
       const mid = hh / 2;
       const ys: number[] = [];
       let peak = 1e-9;
+      // Warp shapes the phase as in playback (FM / Ring read another oscillator, so they draw unwarped).
+      const addWarp = store.values[ids[2]];
+      const addMode = store.values[ids[3]];
       for (let i = 0; i <= POINTS; i++) {
         let y = 0;
-        const ph = (i / POINTS) * 2 * Math.PI;
+        const ph = warpPhase(addMode, addWarp, (i / POINTS) % 1) * 2 * Math.PI;
         for (let n = 1; n <= HARMONICS; n++) y += amps[n - 1] * Math.sin(n * ph);
         ys.push(y);
         peak = Math.max(peak, Math.abs(y));

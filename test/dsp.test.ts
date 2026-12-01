@@ -541,6 +541,33 @@ describe('additive oscillator type', () => {
     expect(even[1]).toBe(1);
   });
 
+  it('Position 1 plays spectrum B exactly, with nothing left over from A', () => {
+    const spec = (a: number[], b: number[]) => {
+      const vals: Record<string, number> = { 'osc1.type': OSC_TYPE.additive, 'osc1.pos': 1, 'f1.type': FT.off, 'amp.vel': 0 };
+      for (let h = 1; h <= HARMONICS; h++) {
+        vals[`osc1.addA${h}`] = a[h - 1] ?? 0;
+        vals[`osc1.addB${h}`] = b[h - 1] ?? 0;
+      }
+      return vals;
+    };
+    const s = makeSynth(spec([1], [0, 1]));
+    loadTables(s);
+    s.noteOn(57, 1);
+    const { L } = render(s, 0.4);
+    const x = L.subarray(9600);
+    const bin = (f: number) => {
+      let re = 0;
+      let im = 0;
+      for (let i = 0; i < x.length; i++) {
+        re += x[i] * Math.cos((2 * Math.PI * f * i) / 48000);
+        im -= x[i] * Math.sin((2 * Math.PI * f * i) / 48000);
+      }
+      return Math.hypot(re, im) / x.length;
+    };
+    expect(bin(440)).toBeGreaterThan(0.01); // B's second harmonic (note 57 is 220 Hz)
+    expect(bin(220)).toBeLessThan(bin(440) * 0.02); // none of A's fundamental
+  });
+
   it('plays through the synth as a clean tone', () => {
     const s = makeSynth({ 'osc1.type': OSC_TYPE.additive, 'osc1.pos': 1, 'f1.type': FT.off });
     loadTables(s);
