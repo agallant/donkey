@@ -142,8 +142,11 @@ export class Voice {
       for (let u = 0; u < MAX_UNISON; u++) {
         if (mode === 1) ph[u] = u === 0 ? 0 : (u * 0.618034) % 1;
         else if (mode === 2) ph[u] = this.rnd();
-        this.modPhases[o][u] = 0;
-        this.modLast[o][u] = 0;
+        // With Phase on Free the modulator, like the carrier, carries on from where it was.
+        if (mode !== 0) {
+          this.modPhases[o][u] = 0;
+          this.modLast[o][u] = 0;
+        }
       }
     }
   }
@@ -332,7 +335,8 @@ export class Voice {
       const squeeze = 1 / (1 - warp * 0.95);
       const qSteps = Math.pow(2, Math.round(10 - warp * 9));
       const fmDepth = warp * 2;
-      const ring = warpMode === WARP.ring ? warp : 0;
+      // FM replaces the warped phase, so ring modulation (which reads osc 4) doesn't apply to it.
+      const ring = warpMode === WARP.ring && !fm ? warp : 0;
       const plain = warpMode === WARP.off || warpMode === WARP.ring;
       const oL = sc.oscL;
       const oR = sc.oscR;

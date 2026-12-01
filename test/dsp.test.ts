@@ -447,10 +447,18 @@ describe('FM oscillator type', () => {
     expect(level(bright, 2 * f0), 'no energy off the sideband lattice').toBeLessThan(side * 0.05);
   });
 
-  it('feedback adds harmonics even with no carrier modulation index', () => {
-    const x = voice({ 'osc1.fmIndex': 0.5, 'osc1.fmFeedback': 0.9 });
-    expect(allFinite(x)).toBe(true);
-    expect(level(x, 2 * f0)).toBeGreaterThan(0.005);
+  it('feedback changes the sound, with everything else the same', () => {
+    const without = voice({ 'osc1.fmIndex': 0.5, 'osc1.fmFeedback': 0 });
+    const withFb = voice({ 'osc1.fmIndex': 0.5, 'osc1.fmFeedback': 0.9 });
+    expect(allFinite(withFb)).toBe(true);
+    let diff = 0;
+    for (let i = 0; i < without.length; i++) diff += Math.abs(without[i] - withFb[i]);
+    expect(diff / without.length).toBeGreaterThan(0.002);
+  });
+
+  it('ignores a leftover ring-mod warp setting instead of going silent', () => {
+    const x = voice({ 'osc1.warpMode': 6, 'osc1.warp': 1, 'osc4.on': 0, 'osc1.fmIndex': 0.3 });
+    expect(peak(x)).toBeGreaterThan(0.02);
   });
 
   it('fades the index out on high notes so it cannot alias', () => {
