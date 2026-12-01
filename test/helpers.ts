@@ -1,6 +1,6 @@
-import { CLASSIC_INDEX, pi } from '../src/dsp/params';
+import { CLASSIC_INDEX, OSC_TYPE, additiveIndex, pi } from '../src/dsp/params';
 import { Synth } from '../src/dsp/synth';
-import { buildTable } from '../src/dsp/wavetables';
+import { additiveSpec, buildAdditive, buildTable } from '../src/dsp/wavetables';
 
 /** Deterministic random source for repeatable renders. */
 export function seededRandom(seed = 1): () => number {
@@ -34,6 +34,7 @@ export function loadTables(s: Synth): void {
   for (let o = 1; o <= 4; o++) {
     const t = s.params[pi(`osc${o}.table`)];
     s.setTable(t, table(t));
+    if (s.params[pi(`osc${o}.type`)] === OSC_TYPE.additive) s.setTable(additiveIndex(o - 1), buildAdditive(additiveSpec(s.params, o - 1)));
   }
 }
 

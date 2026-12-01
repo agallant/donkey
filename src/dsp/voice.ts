@@ -8,6 +8,7 @@ import { Lfo } from './lfo';
 import {
   DESTS,
   ENV_COUNT,
+  additiveIndex,
   FM_MAX_INDEX,
   FM_RATIOS,
   CLASSIC_INDEX,
@@ -282,10 +283,11 @@ export class Voice {
       const type = p[op.type];
       const basic = type === OSC_TYPE.basic;
       const fm = type === OSC_TYPE.fm;
+      const additive = type === OSC_TYPE.additive;
       const shape = p[op.shape];
       // Basic: sine / triangle / saw are frames of one shared table; a square is two saws apart.
       const pulse = basic && shape === SHAPE.square;
-      const table = host.tables[basic || fm ? CLASSIC_INDEX : p[op.table]];
+      const table = host.tables[basic || fm ? CLASSIC_INDEX : additive ? additiveIndex(o) : p[op.table]];
       let pos = norm[op.pos] + mod[dm.pos];
       pos = pos < 0 ? 0 : pos > 1 ? 1 : pos;
       const fpos = basic || fm ? 0 : pos * (FRAMES - 1);

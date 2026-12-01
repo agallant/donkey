@@ -2,7 +2,8 @@
 // rack and the background worker that builds wavetables. The AudioContext is only created from
 // a user gesture (browsers, iOS Safari above all, keep audio locked until then).
 
-import { CLASSIC_INDEX, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, pi } from '../dsp/params';
+import { CLASSIC_INDEX, HARMONICS, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, additiveIndex, pi } from '../dsp/params';
+import { type AdditiveSpec, additiveSpec } from '../dsp/wavetables';
 import { FxChain } from './fx';
 import type { FromCompute, FromWorklet, ToCompute, ToWorklet, WorkletStats } from './messages';
 import workletUrl from './worklet.ts?worker&url';
@@ -10,6 +11,13 @@ import workletUrl from './worklet.ts?worker&url';
 const TABLE_PARAMS = Array.from({ length: OSC_COUNT }, (_, i) => pi(`osc${i + 1}.table`));
 const TYPE_PARAMS = Array.from({ length: OSC_COUNT }, (_, i) => pi(`osc${i + 1}.type`));
 const SYNC_PARAMS = new Set([...TABLE_PARAMS, ...TYPE_PARAMS]);
+/** Parameter index → which oscillator's additive table it shapes. */
+const ADDITIVE_PARAMS = new Map<number, number>();
+for (let o = 0; o < OSC_COUNT; o++) {
+  const ids = [`osc${o + 1}.addTilt`, `osc${o + 1}.addOdd`, `osc${o + 1}.type`];
+  for (let h = 1; h <= HARMONICS; h++) ids.push(`osc${o + 1}.addA${h}`, `osc${o + 1}.addB${h}`);
+  for (const id of ids) ADDITIVE_PARAMS.set(pi(id), o);
+}
 const ENGINE_PARAMS = new Set(PARAMS.map((d, i) => (d.id.startsWith('fx.') || d.id === 'master.volume' ? -1 : i)).filter((i) => i >= 0));
 
 /** Builds wavetables and impulse responses in a worker and caches the tables. */
@@ -71,6 +79,12 @@ export class Compute {
       this.tables.set(index, p);
     }
     return p;
+  }
+
+  /** Builds an additive oscillator's table from its spectra (not cached: it changes as the user edits). */
+  async additive(spec: AdditiveSpec): Promise<Float32Array> {
+    const m = await this.ask({ t: 'additive', id: this.nextId++, a: Array.from(spec.a), b: Array.from(spec.b), tilt: spec.tilt, oddEven: spec.oddEven });
+    return (m as Extract<FromCompute, { t: 'additive' }>).data;
   }
 
   /** The table if it's already built (for drawing), else undefined (and starts building it). */
@@ -152,7 +166,9 @@ export class Engine {
   private syncTables(): void {
     for (let o = 0; o < OSC_COUNT; o++) {
       // Basic oscillators share one small table; only Table oscillators need their wavetable.
-      const index = this.values[TYPE_PARAMS[o]] !== OSC_TYPE.table ? CLASSIC_INDEX : this.values[TABLE_PARAMS[o]];
+      const type = this.values[TYPE_PARAMS[o]];
+      if (type === OSC_TYPE.additive) continue; // built from its own spectra by syncAdditive
+      const index = type !== OSC_TYPE.table ? CLASSIC_INDEX : this.values[TABLE_PARAMS[o]];
       if (this.sentTables.has(index)) continue;
       this.sentTables.add(index);
       this.compute.table(index).then(
@@ -166,11 +182,35 @@ export class Engine {
     }
   }
 
+  private additiveTimers: (ReturnType<typeof setTimeout> | undefined)[] = [];
+  private additiveSeq: number[] = Array.from({ length: OSC_COUNT }, () => 0);
+
+  /** Rebuilds oscillator `o`'s additive table shortly after the last edit (bars are dragged continuously). */
+  private syncAdditive(o: number, immediate = false): void {
+    if (this.values[TYPE_PARAMS[o]] !== OSC_TYPE.additive) return;
+    clearTimeout(this.additiveTimers[o]);
+    const run = () => {
+      const seq = ++this.additiveSeq[o];
+      const spec: AdditiveSpec = additiveSpec(this.values, o);
+      this.compute.additive(spec).then(
+        (data) => {
+          // A newer edit has already been sent for building: this result is out of date.
+          if (seq === this.additiveSeq[o]) this.post({ t: 'table', i: additiveIndex(o), data });
+        },
+        (err: unknown) => console.warn(`Additive table ${o + 1} could not be built`, err),
+      );
+    };
+    if (immediate) run();
+    else this.additiveTimers[o] = setTimeout(run, 60);
+  }
+
   /** Call after values[index] has changed. */
   paramChanged(index: number): void {
     if (ENGINE_PARAMS.has(index)) {
       this.post({ t: 'param', i: index, v: this.values[index] });
       if (SYNC_PARAMS.has(index)) this.syncTables();
+      const addOsc = ADDITIVE_PARAMS.get(index);
+      if (addOsc !== undefined) this.syncAdditive(addOsc);
       if (PARAMS[index].id === 'global.tempo') this.fx.update(this.read);
     } else {
       this.fx.update(this.read);
@@ -181,6 +221,7 @@ export class Engine {
   patchChanged(): void {
     this.post({ t: 'patch', values: this.values.slice(0, PARAM_COUNT) });
     this.syncTables();
+    for (let o = 0; o < OSC_COUNT; o++) this.syncAdditive(o, true);
     this.fx.update(this.read);
   }
 

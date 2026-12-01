@@ -223,14 +223,21 @@ export function select(store: Store, id: string, opts: { label?: string; group?:
 }
 
 /** A row of mutually exclusive buttons for a choice parameter (best for 2–5 short options). */
-export function segmented(store: Store, id: string, opts: { label?: string; group?: string; choices?: readonly string[] } = {}): HTMLElement {
+export function segmented(
+  store: Store,
+  id: string,
+  opts: { label?: string; group?: string; choices?: readonly string[]; onPick?: (index: number) => void } = {},
+): HTMLElement {
   const index = pi(id);
   const def = paramDef(id);
   const choices = opts.choices ?? def.choices ?? [];
   const label = opts.label ?? def.label;
   const buttons = choices.map((c, i) => {
     const b = h('button', { type: 'button', class: 'seg-btn', role: 'radio', 'aria-checked': 'false', tabindex: -1 }, c);
-    b.addEventListener('click', () => store.set(index, i));
+    b.addEventListener('click', () => {
+      store.set(index, i);
+      opts.onPick?.(i);
+    });
     return b;
   });
   const group = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': `${opts.group ? `${opts.group} ` : ''}${label}` }, ...buttons);
@@ -240,6 +247,7 @@ export function segmented(store: Store, id: string, opts: { label?: string; grou
     e.preventDefault();
     const next = Math.max(0, Math.min(choices.length - 1, Math.round(store.values[index]) + dir));
     store.set(index, next);
+    opts.onPick?.(next);
     buttons[next].focus();
   });
   store.watch(index, (v) => {
