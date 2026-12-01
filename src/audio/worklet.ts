@@ -37,7 +37,7 @@ class DonkeyProcessor extends Base {
         s.setTable(m.i, m.data);
         break;
       case 'on':
-        s.noteOn(m.note, m.vel);
+        s.noteOn(m.note, m.vel, m.ch ?? 0);
         break;
       case 'off':
         s.noteOff(m.note);

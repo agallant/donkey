@@ -3,7 +3,7 @@
 // dependencies, so tests can drive it directly.
 
 import { Arp, ArpMode, type ArpOutput, type ArpSettings } from './arp';
-import { P } from './layout';
+import { D, P } from './layout';
 import { Lfo } from './lfo';
 import {
   ARP_MODES,
@@ -14,6 +14,7 @@ import {
   MAX_VOICES,
   MOD_SLOTS,
   OSC_COUNT,
+  PART_COUNT,
   PARAMS,
   PARAM_COUNT,
   additiveIndex,
@@ -69,7 +70,7 @@ export class Synth implements VoiceHost {
     stepTie: new Float32Array(ARP_STEPS),
     onCycle: (first) => this.onArpCycle(first),
   };
-  private arpOut: ArpOutput = { on: (n, v) => this.play(n, v), off: (n) => this.stop(n) };
+  private arpOut: ArpOutput = { on: (n, v) => this.play(n, v, 'arp'), off: (n) => this.stop(n) };
   private loadedTables = new Set<number>();
 
   constructor(
@@ -128,25 +129,61 @@ export class Synth implements VoiceHost {
     this.updateSlots();
   }
 
+  /** Some active routing moves the noise level, so noise can sound even with its knob at zero. */
+  private noiseModulated = false;
+
   private updateSlots(): void {
     let n = 0;
+    this.noiseModulated = false;
     for (let s = 0; s < MOD_SLOTS; s++) {
       const m = P.mod[s];
-      if (this.params[m.src] > 0 && this.params[m.dst] > 0 && this.params[m.amt] !== 0) this.slots[n++] = s;
+      if (this.params[m.src] > 0 && this.params[m.dst] > 0 && this.params[m.amt] !== 0) {
+        this.slots[n++] = s;
+        if (this.params[m.dst] === D.noise) this.noiseModulated = true;
+      }
     }
     this.slotCount = n;
   }
 
   // ---- Note input -------------------------------------------------------------------------
 
-  noteOn(note: number, velocity: number): void {
+  /** `channel` is the MIDI channel (1–16); 0 means it didn't come from MIDI and matches every part. */
+  noteOn(note: number, velocity: number, channel = 0): void {
     if (velocity <= 0) {
       this.noteOff(note);
       return;
     }
     this.sustained.delete(note);
-    if (this.params[P.arp.mode] !== ArpMode.off) this.arp.keyDown(note, velocity, this.params[P.arp.latch] > 0.5);
-    else this.play(note, velocity);
+    if (this.params[P.arp.mode] !== ArpMode.off) {
+      this.arp.keyDown(note, velocity, this.params[P.arp.latch] > 0.5);
+      // Parts that aren't arpeggiated play the key as it's pressed.
+      this.play(note, velocity, 'direct', channel);
+    } else {
+      this.play(note, velocity, 'direct', channel);
+    }
+  }
+
+  /**
+   * Which parts a note plays on: parts with something to play, whose key range and MIDI channel
+   * match, and (with the arp on) that are, or aren't, arpeggiated depending on where the note
+   * comes from. Bit q is part q.
+   */
+  partMask(note: number, source: 'direct' | 'arp', channel: number): number {
+    const p = this.params;
+    const arpOn = p[P.arp.mode] !== ArpMode.off;
+    let used = 0;
+    for (let o = 0; o < OSC_COUNT; o++) if (p[P.osc[o].on] > 0.5) used |= 1 << p[P.osc[o].part];
+    if (p[P.noiseLevel] > 0 || this.noiseModulated) used |= 1 << p[P.noisePart];
+    let mask = 0;
+    for (let q = 0; q < PART_COUNT; q++) {
+      const pp = P.part[q];
+      if (!(used & (1 << q)) || p[pp.mute] > 0.5) continue;
+      if (note < p[pp.lo] || note > p[pp.hi]) continue;
+      if (p[pp.chan] > 0 && channel > 0 && p[pp.chan] !== channel) continue;
+      if (arpOn && (p[pp.arp] > 0.5) !== (source === 'arp')) continue;
+      mask |= 1 << q;
+    }
+    return mask;
   }
 
   noteOff(note: number): void {
@@ -159,7 +196,7 @@ export class Synth implements VoiceHost {
 
   private release(note: number): void {
     if (this.params[P.arp.mode] !== ArpMode.off) this.arp.keyUp(note, this.params[P.arp.latch] > 0.5);
-    else this.stop(note);
+    this.stop(note);
   }
 
   setSustain(on: boolean): void {
@@ -192,7 +229,9 @@ export class Synth implements VoiceHost {
   }
 
   /** Starts a note on the voice layer (after the arpeggiator). */
-  private play(note: number, velocity: number): void {
+  private play(note: number, velocity: number, source: 'direct' | 'arp' = 'arp', channel = 0): void {
+    const mask = this.partMask(note, source, channel);
+    if (mask === 0) return;
     const mode = this.params[P.voiceMode];
     this.alternate = -this.alternate;
     if (mode === 0) {
@@ -207,13 +246,13 @@ export class Synth implements VoiceHost {
       }
       if (!voice) voice = this.voices.slice(0, count).find((v) => !v.active);
       if (!voice) voice = this.steal(count);
-      voice.start(this, note, velocity, this.lastNote, true, ++this.order, this.alternate);
+      voice.start(this, note, velocity, this.lastNote, true, ++this.order, this.alternate, mask);
     } else {
       this.stack = this.stack.filter((h) => h.note !== note);
       this.stack.push({ note, velocity });
       const v = this.voices[0];
       const legato = mode === 2 && v.active && v.gate;
-      v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate);
+      v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate, mask);
     }
     this.lastNote = note;
   }

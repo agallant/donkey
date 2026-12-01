@@ -43,8 +43,8 @@ export const DEFAULT_RANDOM: RandomOptions = { mode: 'mutate', amount: 0.3, sect
 
 /** Which part of the patch a parameter belongs to; null means randomising never touches it. */
 export function sectionOf(id: string): Section | null {
-  if (/^osc\d\./.test(id)) return /\.(route|retrig)$/.test(id) ? null : 'osc';
-  if (id.startsWith('noise.')) return id === 'noise.route' ? null : 'osc';
+  if (/^osc\d\./.test(id)) return /\.(route|retrig|part)$/.test(id) ? null : 'osc';
+  if (id.startsWith('noise.')) return /^noise\.(route|part)$/.test(id) ? null : 'osc';
   if (/^f\d\./.test(id)) return 'filter';
   if (/^(env|lfo)\d\./.test(id)) return 'env';
   if (/^mod\d+\./.test(id)) return 'matrix';

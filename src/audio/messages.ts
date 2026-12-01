@@ -4,7 +4,7 @@ export type ToWorklet =
   | { t: 'param'; i: number; v: number }
   | { t: 'patch'; values: Float32Array }
   | { t: 'table'; i: number; data: Float32Array }
-  | { t: 'on'; note: number; vel: number }
+  | { t: 'on'; note: number; vel: number; ch?: number }
   | { t: 'off'; note: number }
   | { t: 'bend'; v: number }
   | { t: 'wheel'; v: number }

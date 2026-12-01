@@ -1,7 +1,8 @@
 // Note input from a computer keyboard and from MIDI devices (Web MIDI, where the browser has it).
 
 export interface InputSink {
-  noteOn(note: number, velocity: number): void;
+  /** `channel` is the MIDI channel 1–16 (omitted for the on-screen and computer keyboards). */
+  noteOn(note: number, velocity: number, channel?: number): void;
   noteOff(note: number): void;
   bend(v: number): void;
   wheel(v: number): void;
@@ -115,7 +116,7 @@ export async function connectMidi(sink: InputSink, light: (n: number, on: boolea
         if (b > 0) {
           if (held.has(a)) light(a, false); // retrigger without a note-off: keep the key count right
           held.add(a);
-          sink.noteOn(a, b / 127);
+          sink.noteOn(a, b / 127, (d[0] & 0x0f) + 1);
           light(a, true);
         } else if (held.delete(a)) {
           sink.noteOff(a);

@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+import { ArpMode } from '../src/dsp/arp';
+import { FT, OSC_TYPE } from '../src/dsp/params';
+import { allFinite, makeSynth, peak, render, rms } from './helpers';
+
+const BASIC = { 'osc1.type': OSC_TYPE.basic, 'osc2.type': OSC_TYPE.basic, 'f1.type': FT.off, 'amp.vel': 0 };
+const two = { ...BASIC, 'osc2.on': 1, 'osc2.part': 1 }; // osc 1 in part A, osc 2 in part B
+const loud = (s: ReturnType<typeof makeSynth>, note: number, ch = 0) => {
+  s.noteOn(note, 1, ch);
+  const { L } = render(s, 0.3);
+  s.allNotesOff(true);
+  return { peak: peak(L), rms: rms(L), ok: allFinite(L) };
+};
+
+describe('parts', () => {
+  it('a patch with everything in Part A plays as before', () => {
+    const s = makeSynth(BASIC);
+    expect(s.partMask(60, 'direct', 0)).toBe(1);
+    expect(loud(s, 60).peak).toBeGreaterThan(0.02);
+  });
+
+  it('parts can be layered: two parts sound together', () => {
+    const one = loud(makeSynth(BASIC), 60).rms;
+    const both = loud(makeSynth(two), 60).rms;
+    expect(both).toBeGreaterThan(one * 1.2);
+  });
+
+  it('splits the keyboard by key range', () => {
+    const s = makeSynth({ ...two, 'part1.hi': 59, 'part2.lo': 60 });
+    expect(s.partMask(48, 'direct', 0)).toBe(0b01);
+    expect(s.partMask(72, 'direct', 0)).toBe(0b10);
+    expect(loud(s, 48).peak).toBeGreaterThan(0.02);
+    expect(loud(s, 72).peak).toBeGreaterThan(0.02);
+    // Outside every part's range nothing plays.
+    const gap = makeSynth({ ...two, 'part1.hi': 40, 'part2.lo': 80 });
+    expect(gap.partMask(60, 'direct', 0)).toBe(0);
+    expect(loud(gap, 60).peak).toBe(0);
+  });
+
+  it('routes MIDI channels to parts, and lets non-MIDI input play everything', () => {
+    const s = makeSynth({ ...two, 'part2.chan': 3 });
+    expect(s.partMask(60, 'direct', 1)).toBe(0b01);
+    expect(s.partMask(60, 'direct', 3)).toBe(0b11);
+    expect(s.partMask(60, 'direct', 0)).toBe(0b11);
+  });
+
+  it('keeps parts that are not arpeggiated on the keys while the arp plays the others', () => {
+    const s = makeSynth({ ...two, 'arp.mode': ArpMode.up, 'part2.arp': 0 });
+    expect(s.partMask(60, 'direct', 0)).toBe(0b10);
+    expect(s.partMask(60, 'arp', 0)).toBe(0b01);
+    // With the arp off, every part just plays the keys.
+    const off = makeSynth({ ...two, 'part2.arp': 0 });
+    expect(off.partMask(60, 'direct', 0)).toBe(0b11);
+  });
+
+  it('mute, level and pan apply per part', () => {
+    expect(loud(makeSynth({ ...two, 'part1.mute': 1, 'part2.mute': 1 }), 60).peak).toBe(0);
+    const quiet = loud(makeSynth({ ...two, 'part2.level': 0 }), 60).rms;
+    const full = loud(makeSynth(two), 60).rms;
+    expect(quiet).toBeLessThan(full * 0.9);
+    const s = makeSynth({ ...BASIC, 'part1.pan': -1 });
+    s.noteOn(60, 1);
+    const { L, R } = render(s, 0.2);
+    expect(rms(L)).toBeGreaterThan(rms(R) * 5);
+  });
+
+  it('a part envelope shapes only that part', () => {
+    const settings = { ...two, 'env1.sustain': 1, 'env3.attack': 0.001, 'env3.decay': 0.05, 'env3.sustain': 0, 'part1.env': 3 };
+    const s = makeSynth(settings);
+    s.noteOn(60, 1);
+    render(s, 0.1);
+    const late = render(s, 0.4).L;
+    // Part A has decayed away; part B (amp envelope only) keeps ringing.
+    const alone = makeSynth({ ...settings, 'part2.mute': 1 });
+    alone.noteOn(60, 1);
+    render(alone, 0.1);
+    expect(rms(render(alone, 0.4).L)).toBeLessThan(rms(late) * 0.3);
+    expect(rms(late)).toBeGreaterThan(0.02);
+  });
+
+  it('noise follows its part', () => {
+    const s = makeSynth({ ...BASIC, 'osc1.on': 0, 'noise.level': 1, 'noise.part': 1, 'part2.mute': 1 });
+    expect(s.partMask(60, 'direct', 0)).toBe(0);
+    const t = makeSynth({ ...BASIC, 'osc1.on': 0, 'noise.level': 1, 'noise.part': 1 });
+    expect(t.partMask(60, 'direct', 0)).toBe(0b10);
+    expect(loud(t, 60).rms).toBeGreaterThan(0.005);
+  });
+});

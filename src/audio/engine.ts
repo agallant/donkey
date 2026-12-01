@@ -228,8 +228,8 @@ export class Engine {
     this.fx.update(this.read);
   }
 
-  noteOn(note: number, vel: number): void {
-    this.post({ t: 'on', note, vel });
+  noteOn(note: number, vel: number, ch = 0): void {
+    this.post({ t: 'on', note, vel, ch });
   }
   noteOff(note: number): void {
     this.post({ t: 'off', note });

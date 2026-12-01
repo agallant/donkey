@@ -19,6 +19,7 @@ import { knob, panel, row, segmented, select, toggle } from './controls';
 import { envView, responseView, waveView } from './displays';
 import { h } from './dom';
 import { harmonicBars } from './additive';
+import { partsPanel } from './parts';
 import { chainPanel } from './patterns';
 import { stepsEditor } from './steps';
 import type { Store } from './store';
@@ -212,6 +213,7 @@ export function oscView(store: Store, compute: Compute): HTMLElement {
       ),
     ),
   );
+  wrap.append(partsPanel(store));
   return wrap;
 }
 
