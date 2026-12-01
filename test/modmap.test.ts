@@ -22,4 +22,21 @@ describe('ModMap', () => {
     expect(seen?.lo).toBeCloseTo(-0.5);
     expect(seen?.hi).toBeCloseTo(0.3);
   });
+
+  it('rings an LFO rate knob only while that LFO retriggers', async () => {
+    const s = new Store();
+    for (let k = 1; k <= 16; k++) s.set(pi(`mod${k}.src`), 0);
+    const m = new ModMap(s);
+    let seen: { lo: number; hi: number } | undefined;
+    m.watch(pi('lfo2.rate'), (r) => (seen = r));
+    s.set(pi('lfo2.mode'), 0);
+    s.set(pi('mod1.src'), SOURCES.indexOf('Mod Wheel'));
+    s.set(pi('mod1.dst'), DEST_NAMES.indexOf('LFO 2 Rate (retrig)'));
+    s.set(pi('mod1.amt'), 0.25);
+    await Promise.resolve();
+    expect(seen?.hi).toBeCloseTo(0.25);
+    s.set(pi('lfo2.mode'), 1); // Free
+    await Promise.resolve();
+    expect(seen).toBeUndefined();
+  });
 });
