@@ -33,7 +33,7 @@ import {
 } from '../src/dsp/wavetables';
 import { INIT } from '../src/presets/factory';
 import { patchToValues } from '../src/presets/patch';
-import { allFinite, loadTables, makeSynth, peak, render, rms, table } from './helpers';
+import { allFinite, loadTables, makeSynth, peak, render, rms, seededRandom, table } from './helpers';
 import { pi } from '../src/dsp/params';
 
 describe('params', () => {
@@ -575,5 +575,83 @@ describe('additive oscillator type', () => {
     const { L } = render(s, 0.4);
     expect(allFinite(L)).toBe(true);
     expect(rms(L)).toBeGreaterThan(0.02);
+  });
+});
+
+describe('sequencer steps', () => {
+  const base = {
+    mode: ArpMode.seq as number,
+    beats: 0.25,
+    octaves: 1,
+    gate: 0.5,
+    swing: 0,
+    latch: false,
+    tempo: 120,
+    steps: 4,
+    stepOn: [1, 1, 1, 1],
+    stepTranspose: [0, 0, 0, 0],
+    stepVelocity: [1, 1, 1, 1],
+  };
+  // At 120 bpm a 1/16 step is 125 ms = 6000 samples.
+  const SR = 48000;
+  const STEP = 6000;
+  const run = (s: Partial<typeof base> & Record<string, unknown>, samples: number, rnd?: () => number) => {
+    const a = new Arp(rnd);
+    const events: string[] = [];
+    let at = 0;
+    const out = { on: (n: number, v: number) => events.push(`on ${n} ${at}${v < 1 ? ` v${v}` : ''}`), off: (n: number) => events.push(`off ${n} ${at}`) };
+    a.keyDown(48, 1, false);
+    a.keyDown(55, 1, false);
+    // Advance in small blocks so event times are measured, as the synth does.
+    for (; at < samples; at += 32) a.process(32, SR, { ...base, ...s }, out);
+    return events;
+  };
+
+  it('Seq mode plays the lowest held key, transposed per step', () => {
+    const ev = run({ stepTranspose: [0, 7, 12, -12] }, STEP * 4 - 100);
+    expect(ev.filter((e) => e.startsWith('on')).map((e) => Number(e.split(' ')[1]))).toEqual([48, 55, 60, 36]);
+  });
+
+  it('a ratcheted step repeats its note within the step', () => {
+    const ev = run({ steps: 1, stepOn: [1], stepTranspose: [0], stepVelocity: [1], stepRatchet: [3] }, STEP - 100);
+    const ons = ev.filter((e) => e.startsWith('on'));
+    expect(ons).toHaveLength(3);
+    const times = ons.map((e) => Number(e.split(' ')[2]));
+    expect(times[1] - times[0]).toBeGreaterThan(STEP / 3 - 40);
+    expect(times[1] - times[0]).toBeLessThan(STEP / 3 + 40);
+    // Each repeat ends before the next begins.
+    expect(ev.filter((e) => e.startsWith('off')).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a tied step holds the note, and a repeated pitch is not retriggered', () => {
+    const ev = run({ steps: 2, stepOn: [1, 1], stepTranspose: [0, 0], stepVelocity: [1, 1], stepTie: [1, 0] }, STEP * 2 - 100);
+    expect(ev.filter((e) => e.startsWith('on'))).toHaveLength(1); // one note across both steps
+    const off = ev.find((e) => e.startsWith('off'));
+    // It lets go at the end of step 2's gate, not step 1's.
+    expect(Number(off?.split(' ')[2])).toBeGreaterThan(STEP);
+  });
+
+  it('a tie into a different pitch releases the held note', () => {
+    const ev = run({ steps: 2, stepOn: [1, 1], stepTranspose: [0, 7], stepVelocity: [1, 1], stepTie: [1, 0] }, STEP * 2 - 100);
+    expect(ev.filter((e) => e.startsWith('on')).map((e) => Number(e.split(' ')[1]))).toEqual([48, 55]);
+    expect(ev.filter((e) => e.startsWith('off'))).toHaveLength(2);
+  });
+
+  it('chance skips steps like rests, deterministically with a seeded random', () => {
+    const none = run({ steps: 4, stepProb: [0, 0, 0, 0] }, STEP * 4 - 100);
+    expect(none.filter((e) => e.startsWith('on'))).toHaveLength(0);
+    const all = run({ steps: 4, stepProb: [1, 1, 1, 1] }, STEP * 4 - 100);
+    expect(all.filter((e) => e.startsWith('on'))).toHaveLength(4);
+    const half = run({ steps: 4, stepProb: [0.5, 0.5, 0.5, 0.5] }, STEP * 40, seededRandom(4));
+    const n = half.filter((e) => e.startsWith('on')).length;
+    expect(n).toBeGreaterThan(40 * 0.3);
+    expect(n).toBeLessThan(40 * 0.7);
+  });
+
+  it('per-step gate scales the note length', () => {
+    const short = run({ steps: 1, stepOn: [1], stepTranspose: [0], stepVelocity: [1], stepGate: [0.2] }, STEP - 100);
+    const long = run({ steps: 1, stepOn: [1], stepTranspose: [0], stepVelocity: [1], stepGate: [1] }, STEP - 100);
+    const offAt = (ev: string[]) => Number(ev.find((e) => e.startsWith('off'))?.split(' ')[2]);
+    expect(offAt(short)).toBeLessThan(offAt(long) * 0.5);
   });
 });

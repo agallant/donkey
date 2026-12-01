@@ -87,7 +87,15 @@ export const P = {
     swing: pi('arp.swing'),
     latch: pi('arp.latch'),
     steps: pi('arp.steps'),
-    step: range(ARP_STEPS).map((s) => ({ on: pi(`arp.s${s}.on`), tr: pi(`arp.s${s}.tr`), vel: pi(`arp.s${s}.vel`) })),
+    step: range(ARP_STEPS).map((s) => ({
+      on: pi(`arp.s${s}.on`),
+      tr: pi(`arp.s${s}.tr`),
+      vel: pi(`arp.s${s}.vel`),
+      gate: pi(`arp.s${s}.gate`),
+      prob: pi(`arp.s${s}.prob`),
+      rat: pi(`arp.s${s}.rat`),
+      tie: pi(`arp.s${s}.tie`),
+    })),
   },
 };
 

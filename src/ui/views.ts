@@ -31,6 +31,33 @@ const FM_FLAVOURS = [
   { name: 'Metal', ratio: 1.41, index: 0.7, feedback: 0.2 },
 ] as const;
 
+/** Tap this in time and the tempo follows (average of the last few taps; a pause starts over). */
+function tapTempo(store: Store): HTMLElement {
+  const taps: number[] = [];
+  const btn = h('button', { type: 'button', class: 'btn' }, 'Tap');
+  btn.setAttribute('aria-label', 'Tap tempo');
+  const tap = () => {
+    const now = performance.now();
+    if (taps.length && now - taps[taps.length - 1] > 2000) taps.length = 0;
+    taps.push(now);
+    if (taps.length > 6) taps.shift();
+    if (taps.length >= 2) {
+      const bpm = 60000 / ((taps[taps.length - 1] - taps[0]) / (taps.length - 1));
+      store.set(pi('global.tempo'), Math.max(40, Math.min(240, Math.round(bpm))));
+    }
+  };
+  btn.addEventListener('pointerdown', tap);
+  // Keyboard users: Enter or Space (a pointer press also fires a click, which is ignored here).
+  btn.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      tap();
+    }
+  });
+  btn.addEventListener('click', (e) => e.preventDefault());
+  return btn;
+}
+
 export function oscView(store: Store, compute: Compute): HTMLElement {
   const wrap = h('div', { class: 'panels' });
   for (let o = 1; o <= OSC_COUNT; o++) {
@@ -391,7 +418,7 @@ export function playView(store: Store, xyPads: HTMLElement): HTMLElement {
         { class: 'panel-body' },
         row(select(store, 'voice.mode', { group: g })),
         row(knob(store, 'voice.count', { group: g }), knob(store, 'voice.glide', { group: g }), knob(store, 'voice.bend', { group: g }), knob(store, 'voice.drift', { group: g })),
-        row(knob(store, 'voice.transpose', { group: g }), knob(store, 'voice.tune', { group: g }), knob(store, 'global.tempo', { group: g })),
+        row(knob(store, 'voice.transpose', { group: g }), knob(store, 'voice.tune', { group: g }), knob(store, 'global.tempo', { group: g }), tapTempo(store)),
       ),
     ),
   );
@@ -408,7 +435,7 @@ export function playView(store: Store, xyPads: HTMLElement): HTMLElement {
       ),
     ),
   );
-  wrap.append(panel('Arp pattern', {}, stepsEditor(store)));
+  wrap.append(panel('Pattern', {}, stepsEditor(store)));
   // A patch can name its macros ("Brightness", "Movement"…): show those names on the knobs.
   const macroKnobs = [1, 2, 3, 4].map((m) => knob(store, `macro${m}`, { group: 'Macros' }));
   const showMacroNames = () =>

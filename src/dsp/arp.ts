@@ -1,7 +1,7 @@
 // Arpeggiator: turns held keys into a tempo-synced note sequence. Pure logic, clocked in
 // samples by the synth, so it can be tested without audio.
 
-export const ArpMode = { off: 0, up: 1, down: 2, upDown: 3, random: 4, played: 5, chord: 6 } as const;
+export const ArpMode = { off: 0, up: 1, down: 2, upDown: 3, random: 4, played: 5, chord: 6, seq: 7 } as const;
 
 export interface ArpSettings {
   mode: number;
@@ -17,6 +17,15 @@ export interface ArpSettings {
   stepOn: ArrayLike<number>;
   stepTranspose: ArrayLike<number>;
   stepVelocity: ArrayLike<number>;
+  /** Optional per-step extras (a missing list means no change from the plain step). */
+  /** Multiplies the gate length (1 = as long as the global gate). */
+  stepGate?: ArrayLike<number>;
+  /** Chance the step plays (1 = always); a step that doesn't play acts as a rest. */
+  stepProb?: ArrayLike<number>;
+  /** Repeats within the step (1 = once). */
+  stepRatchet?: ArrayLike<number>;
+  /** Holds the note into the next step; a repeated note is not retriggered. */
+  stepTie?: ArrayLike<number>;
 }
 
 export interface ArpOutput {
@@ -47,6 +56,13 @@ export class Arp {
   private seqIndex = 0;
   private toNext = 0;
   private toOff = -1;
+  /** Repeats still to come in the current step (ratchets), and what they replay. */
+  private repeats = 0;
+  private repeatLen = 0;
+  private repeatGate = 0;
+  private repeatNotes: { note: number; velocity: number }[] = [];
+  /** Notes held through the step boundary by a tie. */
+  private tied = false;
   private running = false;
   private cache: Held[] | null = null;
   private cacheKey = '';
@@ -93,6 +109,8 @@ export class Arp {
     for (const n of this.sounding) out.off(n);
     this.sounding = [];
     this.toOff = -1;
+    this.tied = false;
+    this.repeats = 0;
   }
 
   /** The note pattern for one cycle, across octaves. */
@@ -136,7 +154,9 @@ export class Arp {
       if (this.toOff >= 0 && this.toOff <= this.toNext && this.toOff < left) {
         left -= this.toOff;
         this.toNext -= this.toOff;
-        this.silence(out);
+        // End of a gate: let go of the notes but keep any ratchet repeats still to come.
+        this.release(out);
+        this.toOff = -1;
         continue;
       }
       if (this.toNext >= left) {
@@ -146,36 +166,90 @@ export class Arp {
       }
       left -= this.toNext;
       if (this.toOff >= 0) this.toOff -= this.toNext;
-      this.silence(out);
-      this.fire(s, out);
+      if (this.repeats > 0) {
+        // The next repeat of a ratcheted step: same notes again.
+        this.repeats--;
+        for (const n of this.sounding) out.off(n);
+        this.sounding = [];
+        for (const h of this.repeatNotes) {
+          out.on(h.note, h.velocity);
+          this.sounding.push(h.note);
+        }
+        this.toNext = this.repeatLen;
+        this.toOff = Math.min(this.repeatLen - 1, Math.max(MIN_GATE, this.repeatLen * this.repeatGate - 1));
+        continue;
+      }
+      const ps = this.step % Math.max(1, s.steps);
+      const fired = this.fire(s, out);
       const swing = this.step % 2 === 1 ? 1 + s.swing : 1 - s.swing;
       const len = Math.max(1, stepLen * swing);
-      this.toNext = len;
-      this.toOff = Math.min(len - 1, Math.max(MIN_GATE, len * s.gate - 1));
+      const ratchet = fired ? Math.max(1, Math.min(4, Math.round(s.stepRatchet?.[ps] ?? 1))) : 1;
+      const gate = s.gate * (s.stepGate?.[ps] ?? 1);
+      const slice = len / ratchet;
+      this.repeats = ratchet - 1;
+      this.repeatLen = slice;
+      this.repeatGate = gate;
+      this.toNext = slice;
+      // A tied step keeps sounding until the next step decides what to do with it.
+      this.toOff = fired && this.tied ? -1 : Math.min(slice - 1, Math.max(MIN_GATE, slice * gate - 1));
     }
   }
 
-  private fire(s: ArpSettings, out: ArpOutput): void {
+  /** Releases the sounding notes, except any the next step keeps going because of a tie. */
+  private release(out: ArpOutput, keep: ReadonlySet<number> = new Set()): void {
+    this.sounding = this.sounding.filter((n) => {
+      if (keep.has(n)) return true;
+      out.off(n);
+      return false;
+    });
+  }
+
+  /** Plays the next pattern step. Returns whether it played anything (false for rests). */
+  private fire(s: ArpSettings, out: ArpOutput): boolean {
     const ps = this.step % Math.max(1, s.steps);
     this.step++;
-    if (!s.stepOn[ps]) return; // a rest: the sequence waits for the next playing step
+    const wasTied = this.tied;
+    this.tied = false;
+    const rest = () => {
+      this.release(out);
+      return false;
+    };
+    if (!s.stepOn[ps]) return rest(); // a rest: the sequence waits for the next playing step
+    const prob = s.stepProb?.[ps] ?? 1;
+    if (prob < 1 && this.rnd() >= prob) return rest();
     const tr = s.stepTranspose[ps];
     const accent = s.stepVelocity[ps];
-    const play = (note: number, velocity: number) => {
+    const notes: { note: number; velocity: number }[] = [];
+    const add = (note: number, velocity: number) => {
       // A step at zero velocity plays silently: it still uses its note (unlike a rest).
       if (accent <= 0) return;
-      const n = Math.max(0, Math.min(127, note + tr));
-      out.on(n, Math.max(0.01, velocity * accent));
-      this.sounding.push(n);
+      notes.push({ note: Math.max(0, Math.min(127, note + tr)), velocity: Math.max(0.01, velocity * accent) });
     };
     if (s.mode === ArpMode.chord) {
-      for (let o = 0; o < s.octaves; o++) for (const h of this.held) play(h.note + 12 * o, h.velocity);
-      return;
+      for (let o = 0; o < s.octaves; o++) for (const h of this.held) add(h.note + 12 * o, h.velocity);
+    } else if (s.mode === ArpMode.seq) {
+      // Step sequencer: every step is relative to the lowest held key.
+      const root = this.held.reduce((a, b) => (b.note < a.note ? b : a), this.held[0]);
+      add(root.note, root.velocity);
+    } else {
+      const seq = this.sequence(s.mode, s.octaves);
+      if (seq.length === 0) return rest();
+      const h = s.mode === ArpMode.random ? seq[Math.floor(this.rnd() * seq.length)] : seq[this.seqIndex % seq.length];
+      this.seqIndex++;
+      add(h.note, h.velocity);
     }
-    const seq = this.sequence(s.mode, s.octaves);
-    if (seq.length === 0) return;
-    const h = s.mode === ArpMode.random ? seq[Math.floor(this.rnd() * seq.length)] : seq[this.seqIndex % seq.length];
-    this.seqIndex++;
-    play(h.note, h.velocity);
+    const tie = Boolean(s.stepTie?.[ps]) && notes.length > 0;
+    // Tied notes carry over when the next step plays the same pitch; anything else is released.
+    const keep = wasTied ? new Set(notes.map((n) => n.note)) : new Set<number>();
+    this.release(out, keep);
+    for (const n of notes) {
+      if (!this.sounding.includes(n.note)) {
+        out.on(n.note, n.velocity);
+        this.sounding.push(n.note);
+      }
+    }
+    this.repeatNotes = notes;
+    this.tied = tie;
+    return notes.length > 0;
   }
 }

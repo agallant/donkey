@@ -60,6 +60,10 @@ export class Synth implements VoiceHost {
     stepOn: new Float32Array(ARP_STEPS),
     stepTranspose: new Float32Array(ARP_STEPS),
     stepVelocity: new Float32Array(ARP_STEPS),
+    stepGate: new Float32Array(ARP_STEPS),
+    stepProb: new Float32Array(ARP_STEPS),
+    stepRatchet: new Float32Array(ARP_STEPS),
+    stepTie: new Float32Array(ARP_STEPS),
   };
   private arpOut: ArpOutput = { on: (n, v) => this.play(n, v), off: (n) => this.stop(n) };
   private loadedTables = new Set<number>();
@@ -262,6 +266,10 @@ export class Synth implements VoiceHost {
       (a.stepOn as Float32Array)[i] = p[st.on];
       (a.stepTranspose as Float32Array)[i] = p[st.tr];
       (a.stepVelocity as Float32Array)[i] = p[st.vel];
+      (a.stepGate as Float32Array)[i] = p[st.gate];
+      (a.stepProb as Float32Array)[i] = p[st.prob];
+      (a.stepRatchet as Float32Array)[i] = p[st.rat];
+      (a.stepTie as Float32Array)[i] = p[st.tie];
     }
     a.tempo = p[P.tempo];
     for (let off = 0; off < n; off += BLOCK) {

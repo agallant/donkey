@@ -29,7 +29,9 @@ that ties them together. No server, no account: everything runs and stays on you
 - **Filter response graph** showing both filters and their combination as routed, and
   **undo / redo** for every edit and preset change (↶ ↷, or Ctrl/⌘+Z and Ctrl/⌘+Shift+Z).
 - **Up to 16 voices**, poly / mono / legato with glide, analog-style drift, an **arpeggiator**
-  (up, down, up-down, random, as played, chord; swing, gate, octaves, latch).
+  (up, down, up-down, random, as played, chord; swing, gate, octaves, latch) and a **step
+  sequencer** (Seq mode plays the key you hold, transposed per step): up to 32 steps, each with
+  transpose, velocity, gate, chance to play, 1–4 repeats and ties; tap tempo.
 - **Effects**: distortion (5 types), chorus, phaser, tempo-synced ping-pong delay, reverb, 3-band
   EQ, compressor and an output limiter.
 - **25 factory presets**, tagged by character (Warm, Wide, Plucky…) with search, tag filters,
