@@ -6,6 +6,7 @@ import { ST, expressive, mod } from './helpers';
 import { BASS_PACK } from './packs/bass';
 import { LEAD_PACK } from './packs/leads';
 import { PAD_PACK } from './packs/pads';
+import { PLUCK_PACK } from './packs/plucks';
 import type { Patch } from './patch';
 
 export const INIT: Patch = {
@@ -759,7 +760,7 @@ export const FACTORY: Patch[] = [
   },
 ];
 
-FACTORY.push(...BASS_PACK, ...LEAD_PACK, ...PAD_PACK);
+FACTORY.push(...BASS_PACK, ...LEAD_PACK, ...PAD_PACK, ...PLUCK_PACK);
 
 /** The presets as written, before loudness trims (what tools/levels measures to compute them). */
 export const FACTORY_BASE: Patch[] = FACTORY.map((p) => ({ ...p, values: { ...p.values } }));
