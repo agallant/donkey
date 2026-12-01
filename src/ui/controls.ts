@@ -97,6 +97,7 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
     acc = toNorm(def, current);
     moved = 0;
     el.classList.add('active');
+    store.beginDrag();
     e.preventDefault();
     el.focus({ preventScroll: true });
   });
@@ -114,6 +115,7 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
     if (e.pointerId !== pointer) return;
     pointer = -1;
     el.classList.remove('active');
+    store.endDrag();
     if (moved < 4) {
       const now = performance.now();
       if (now - lastTap < 320) {

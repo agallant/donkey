@@ -6,7 +6,7 @@ import type { Patch } from './presets/patch';
 import { randomize } from './presets/random';
 import { PresetBrowser } from './ui/browser';
 import { knob } from './ui/controls';
-import { Scope } from './ui/displays';
+import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
 import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
@@ -45,6 +45,8 @@ export function startApp(root: HTMLElement): void {
       return;
     }
     if (starting) return;
+    // Pedal state when this attempt began; later changes are queued and replay in order.
+    const initialSustain = perf.sustain;
     starting = Engine.start(compute, store.values);
     starting.then(
       (e) => {
@@ -53,11 +55,14 @@ export function startApp(root: HTMLElement): void {
         e.wheel(perf.wheel);
         e.pressure(perf.pressure);
         perf.xy.forEach((v, i) => e.xy(i, v));
-        // Replay notes and pedal changes in the order they happened, then make sure the pedal
-        // ends up where the player left it (e.g. if a failed start dropped earlier events).
+        // Start from the pedal as it was when this attempt began, replay notes and pedal changes
+        // in the order they happened, then make sure the pedal ends up where the player left it.
+        sentSustain = initialSustain;
+        e.sustain(initialSustain);
         for (const fn of queue.splice(0)) fn(e);
         if (sentSustain !== perf.sustain) e.sustain(perf.sustain);
         scope.attach(e.fx.analyser);
+        setResponseSampleRate(e.ctx.sampleRate);
         if (document.hidden) {
           // Hidden while starting up: don't keep playing in the background.
           e.panic();
@@ -151,6 +156,25 @@ export function startApp(root: HTMLElement): void {
   };
 
   // ---- Header -------------------------------------------------------------------------------
+  const undoBtn = h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Undo', title: 'Undo (Ctrl+Z)', onclick: () => store.undo() }, '↶');
+  const redoBtn = h('button', { type: 'button', class: 'btn btn-icon redo', 'aria-label': 'Redo', title: 'Redo (Ctrl+Shift+Z)', onclick: () => store.redo() }, '↷');
+  const syncHistory = () => {
+    undoBtn.disabled = !store.canUndo;
+    redoBtn.disabled = !store.canRedo;
+  };
+  store.onHistory(syncHistory);
+  syncHistory();
+  window.addEventListener('keydown', (e) => {
+    const t = e.target as HTMLElement | null;
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA'))) return;
+    // Leave the patch alone while a dialog (presets, help) is open.
+    if (document.querySelector('dialog[open]')) return;
+    const key = e.key.toLowerCase();
+    if (key === 'z' && !e.shiftKey) store.undo();
+    else if ((key === 'z' && e.shiftKey) || key === 'y') store.redo();
+    else return;
+    e.preventDefault();
+  });
   const aboutDialog = buildAbout(sink, (n, on) => keyboard.light(n, on), () => withEngine((e) => e.panic()));
   const header = h(
     'header',
@@ -174,6 +198,8 @@ export function startApp(root: HTMLElement): void {
       ),
       h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Next preset', onclick: () => step(1) }, '›'),
     ),
+    undoBtn,
+    redoBtn,
     h(
       'button',
       {
@@ -359,6 +385,7 @@ function buildAbout(sink: InputSink, light: (n: number, on: boolean) => void, pa
         h('li', {}, 'Computer keyboard: A S D F G H J K L are white keys, W E T Y U O P black keys; Z and X change octave.'),
         h('li', {}, 'Knobs: drag up or down. Move your finger sideways while dragging (or hold Shift) for fine control. Double-tap to reset.'),
         h('li', {}, 'Hold sustains notes like a pedal. Panic stops everything.'),
+        h('li', {}, 'Undo and redo any edit or preset change with ↶ ↷ (Ctrl/⌘+Z and Ctrl/⌘+Shift+Z).'),
       ),
       h('h3', { class: 'sheet-sub' }, 'Install & offline'),
       h('p', {}, 'Add Donkey to your home screen (Share → Add to Home Screen on iPhone and iPad; Install app in Chrome). It then works offline. Your presets live on this device: use Export in the preset browser to back them up.'),

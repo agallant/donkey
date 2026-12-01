@@ -12,7 +12,7 @@ import {
   pi,
 } from '../dsp/params';
 import { knob, panel, row, select, toggle } from './controls';
-import { envView, waveView } from './displays';
+import { envView, responseView, waveView } from './displays';
 import { h } from './dom';
 import type { Store } from './store';
 
@@ -73,10 +73,16 @@ export function filterView(store: Store): HTMLElement {
         'div',
         { class: 'panel-body' },
         row(select(store, 'filter.routing', { label: 'Filter routing' })),
+        responseView(store),
         h(
           'p',
           { class: 'hint' },
-          'Serial: Filter 1 feeds Filter 2. Parallel: both run side by side. Each oscillator picks its filter with Route.',
+          h('span', { class: 'legend legend-f1' }, 'Filter 1'),
+          ' ',
+          h('span', { class: 'legend legend-f2' }, 'Filter 2'),
+          ' ',
+          h('span', { class: 'legend legend-sum' }, 'Combined'),
+          ' (before modulation). Serial: Filter 1 feeds Filter 2. Parallel: both run side by side. Each oscillator picks its filter with Route.',
         ),
       ),
     ),

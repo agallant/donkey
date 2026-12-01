@@ -21,6 +21,8 @@ that ties them together. No server, no account: everything runs and stays on you
 - **16-slot modulation matrix**: 21 sources (envelopes, LFOs, velocity, key, mod wheel, pitch
   bend, pressure, two XY pads, per-note random, alternate, gate…) to 42 targets, each slot with
   a second "scaled by" source.
+- **Filter response graph** showing both filters and their combination as routed, and
+  **undo / redo** for every edit and preset change (↶ ↷, or Ctrl/⌘+Z and Ctrl/⌘+Shift+Z).
 - **Up to 16 voices**, poly / mono / legato with glide, analog-style drift, an **arpeggiator**
   (up, down, up-down, random, as played, chord; swing, gate, octaves, latch).
 - **Effects**: distortion (5 types), chorus, phaser, tempo-synced ping-pong delay, reverb, 3-band

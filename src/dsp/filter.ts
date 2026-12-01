@@ -50,14 +50,14 @@ class SvfState {
   }
 }
 
-const VOWELS = [
+export const VOWELS = [
   [800, 1150, 2900],
   [400, 1700, 2600],
   [300, 2300, 3000],
   [450, 800, 2830],
   [325, 700, 2530],
 ];
-const FORMANT_GAIN = [1, 0.7, 0.45];
+export const FORMANT_GAIN = [1, 0.7, 0.45];
 
 export class Filter {
   type: number = FT.off;
