@@ -105,7 +105,8 @@ const DEFS: Record<(typeof TABLE_NAMES)[number], TableDef> = {
   },
   'Harmonic Sweep': {
     spectrum(t, _cos, sin) {
-      const hc = 1.2 * Math.pow(2, t * 8.5);
+      // Starts as a dark, mellow saw (not a sine) and opens up to the full saw.
+      const hc = 4 * Math.pow(2, t * 5);
       for (let h = 1; h < HALF; h++) sin[h] = sawAmp(h) / (1 + Math.pow(h / hc, 4));
     },
   },
@@ -157,7 +158,8 @@ const DEFS: Record<(typeof TABLE_NAMES)[number], TableDef> = {
   },
   Fold: {
     wave(t, ph) {
-      const g = 1 + t * 6;
+      // Starts already folding (a plain sine is what the Basic type is for).
+      const g = 1.6 + t * 5;
       return Math.sin((Math.PI / 2) * g * Math.sin(TWO_PI * ph));
     },
   },
@@ -179,7 +181,7 @@ const DEFS: Record<(typeof TABLE_NAMES)[number], TableDef> = {
   },
   Partials: {
     spectrum(t, _cos, sin) {
-      const c = 1 + t * 23;
+      const c = 2.5 + t * 21;
       sin[1] = 0.6;
       for (let h = 1; h < 64; h++) {
         const d = (h - c) / 0.7;
@@ -188,18 +190,23 @@ const DEFS: Record<(typeof TABLE_NAMES)[number], TableDef> = {
     },
   },
   Digital: {
+    // A staircase saw that gets coarser in both time (fewer steps) and level (fewer bits).
     wave(t, ph) {
-      const steps = Math.max(2, Math.round(Math.pow(2, 6 - t * 5)));
+      const steps = Math.max(2, Math.round(Math.pow(2, 4.6 - t * 3.6)));
       const q = Math.floor(ph * steps) / steps;
-      const saw = 1 - 2 * q;
-      const sq = Math.sin(TWO_PI * q);
-      return t < 0.5 ? sq * (1 - t * 2) + saw * t * 2 : saw;
+      const v = 1 - 2 * (q + 0.5 / steps);
+      const levels = 3 + Math.round((1 - t) * 13);
+      return Math.round(v * levels) / levels;
     },
   },
   'Comb Saw': {
     spectrum(t, _cos, sin) {
-      const period = 2 + t * 14;
-      for (let h = 1; h < HALF; h++) sin[h] = (sawAmp(h) * (0.55 + 0.45 * Math.cos((TWO_PI * h) / period))) / Math.pow(h, 0.2);
+      // Peaks at every period-th harmonic (dense → sparse) over a floor of the other partials.
+      const period = 2 + t * 10;
+      for (let h = 1; h < HALF; h++) {
+        const peak = Math.pow(0.5 + 0.5 * Math.cos((TWO_PI * h) / period), 2);
+        sin[h] = (0.15 + 0.85 * peak) / Math.pow(h, 0.55);
+      }
     },
   },
   Grit: {
@@ -217,10 +224,15 @@ const DEFS: Record<(typeof TABLE_NAMES)[number], TableDef> = {
   },
   Brass: {
     spectrum(t, _cos, sin) {
-      const bright = 1.5 + t * 14;
+      // Mellow → blaring. Brightness opens the upper partials, while a fixed hump around the
+      // 3rd–6th harmonics (the "horn" formant) and a weak fundamental give it the brassy body;
+      // even harmonics only fill in as it gets louder.
+      const bright = 3 + t * 17;
       for (let h = 1; h < HALF; h++) {
-        const bump = 1 + 0.8 * Math.exp(-Math.pow((h - bright * 0.6) / (bright * 0.4), 2));
-        sin[h] = (sawAmp(h) * bump) / (1 + Math.pow(h / bright, 3));
+        const hump = 1 + 1.2 * Math.exp(-Math.pow((h - 4.5) / 2.2, 2));
+        const evenCut = h % 2 === 0 ? 1 - 0.25 * (1 - t) : 1;
+        const fund = h === 1 ? 0.7 : 1;
+        sin[h] = (fund * evenCut * hump * Math.exp(-Math.pow(h / bright, 2))) / Math.pow(h, 0.9);
       }
     },
   },

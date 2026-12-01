@@ -488,6 +488,22 @@ input {
 
 /* ---- Displays ---------------------------------------------------------------------------- */
 
+.wave-wrap {
+  position: relative;
+}
+
+.wave-caption {
+  position: absolute;
+  right: 8px;
+  top: 5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--text);
+  background: rgba(18, 19, 22, 0.7);
+  pointer-events: none;
+}
+
 .wave-view,
 .env-view {
   display: block;
