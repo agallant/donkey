@@ -12,6 +12,11 @@ export interface ArpSettings {
   swing: number;
   latch: boolean;
   tempo: number;
+  /** Pattern length and per-step settings (only the first `steps` are used). */
+  steps: number;
+  stepOn: ArrayLike<number>;
+  stepTranspose: ArrayLike<number>;
+  stepVelocity: ArrayLike<number>;
 }
 
 export interface ArpOutput {
@@ -36,7 +41,10 @@ export class Arp {
   /** Keys physically down right now (differs from held when latched). */
   private down = new Set<number>();
   private sounding: number[] = [];
+  /** Pattern position (drives swing and the step pattern). */
   private step = 0;
+  /** Position in the note sequence (only advances on steps that play). */
+  private seqIndex = 0;
   private toNext = 0;
   private toOff = -1;
   private running = false;
@@ -120,6 +128,7 @@ export class Arp {
     if (!this.running) {
       this.running = true;
       this.step = 0;
+      this.seqIndex = 0;
       this.toNext = 0;
     }
     let left = n;
@@ -147,20 +156,26 @@ export class Arp {
   }
 
   private fire(s: ArpSettings, out: ArpOutput): void {
+    const ps = this.step % Math.max(1, s.steps);
+    this.step++;
+    if (!s.stepOn[ps]) return; // a rest: the sequence waits for the next playing step
+    const tr = s.stepTranspose[ps];
+    const accent = s.stepVelocity[ps];
+    const play = (note: number, velocity: number) => {
+      // A step at zero velocity plays silently: it still uses its note (unlike a rest).
+      if (accent <= 0) return;
+      const n = Math.max(0, Math.min(127, note + tr));
+      out.on(n, Math.max(0.01, velocity * accent));
+      this.sounding.push(n);
+    };
     if (s.mode === ArpMode.chord) {
-      for (let o = 0; o < s.octaves; o++)
-        for (const h of this.held) {
-          out.on(h.note + 12 * o, h.velocity);
-          this.sounding.push(h.note + 12 * o);
-        }
-      this.step++;
+      for (let o = 0; o < s.octaves; o++) for (const h of this.held) play(h.note + 12 * o, h.velocity);
       return;
     }
     const seq = this.sequence(s.mode, s.octaves);
     if (seq.length === 0) return;
-    const h = s.mode === ArpMode.random ? seq[Math.floor(this.rnd() * seq.length)] : seq[this.step % seq.length];
-    out.on(h.note, h.velocity);
-    this.sounding.push(h.note);
-    this.step++;
+    const h = s.mode === ArpMode.random ? seq[Math.floor(this.rnd() * seq.length)] : seq[this.seqIndex % seq.length];
+    this.seqIndex++;
+    play(h.note, h.velocity);
   }
 }

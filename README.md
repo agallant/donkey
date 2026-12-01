@@ -21,7 +21,7 @@ that ties them together. No server, no account: everything runs and stays on you
 - **16-slot modulation matrix**: 25 sources (envelopes, LFOs, velocity, key, mod wheel, pitch
   bend, pressure, two XY pads, four macro knobs, per-note random, alternate, gate…) to 42
   targets, each slot with a second "scaled by" source. Knobs show a teal ring for how far the
-  matrix can move them.
+  matrix can move them (an upper bound: routes that cancel each other out still widen it).
 - **Filter response graph** showing both filters and their combination as routed, and
   **undo / redo** for every edit and preset change (↶ ↷, or Ctrl/⌘+Z and Ctrl/⌘+Shift+Z).
 - **Up to 16 voices**, poly / mono / legato with glide, analog-style drift, an **arpeggiator**

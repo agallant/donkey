@@ -19,7 +19,7 @@ export class ModMap {
   constructor(private store: Store) {
     const watched = [] as number[];
     for (let s = 1; s <= MOD_SLOTS; s++) for (const f of ['src', 'dst', 'amt', 'via']) watched.push(pi(`mod${s}.${f}`));
-    for (let l = 1; l <= LFO_COUNT; l++) watched.push(pi(`lfo${l}.polarity`));
+    for (let l = 1; l <= LFO_COUNT; l++) watched.push(pi(`lfo${l}.polarity`), pi(`lfo${l}.mode`));
     for (const i of watched) store.watch(i, () => this.schedule());
     this.recompute();
   }
@@ -42,6 +42,17 @@ export class ModMap {
     });
   }
 
+  /**
+   * The knob a destination moves, or null. LFO rate targets move the LFO's Rate knob in
+   * knob units (its exponential range matches the modulation scale), but only in Retrigger
+   * mode: a Free LFO is shared by all voices and ignores per-voice rate modulation.
+   */
+  private targetOf(dest: (typeof DESTS)[number]): number | null {
+    if (dest.kind === 'param' && dest.param) return pi(dest.param);
+    if (dest.kind === 'lfoRate') return this.store.values[pi(`lfo${dest.index + 1}.mode`)] === 0 ? pi(`lfo${dest.index + 1}.rate`) : null;
+    return null;
+  }
+
   private recompute(): void {
     const v = this.store.values;
     const next = new Map<number, ModRange>();
@@ -49,12 +60,14 @@ export class ModMap {
       const src = v[pi(`mod${s}.src`)];
       const dest = DESTS[v[pi(`mod${s}.dst`)]];
       const amt = v[pi(`mod${s}.amt`)];
-      if (!src || !dest || dest.kind !== 'param' || !dest.param || amt === 0) continue;
+      if (!src || !dest || amt === 0) continue;
+      const target = this.targetOf(dest);
+      if (target === null) continue;
       const [a, b] = this.sourceRange(src);
       const via = v[pi(`mod${s}.via`)];
       const [c, d] = via ? this.sourceRange(via) : [1, 1];
       const products = [a * c, a * d, b * c, b * d].map((x) => x * amt);
-      const index = pi(dest.param);
+      const index = target;
       const r = next.get(index) ?? { lo: 0, hi: 0 };
       r.lo += Math.min(...products);
       r.hi += Math.max(...products);

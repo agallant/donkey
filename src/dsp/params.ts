@@ -27,6 +27,7 @@ export const LFO_COUNT = 4;
 export const MOD_SLOTS = 16;
 export const MAX_VOICES = 16;
 export const MAX_UNISON = 8;
+export const ARP_STEPS = 16;
 
 export const TABLE_NAMES = [
   'Analog',
@@ -301,6 +302,13 @@ function buildParams(): ParamDef[] {
   out.push(p('arp.gate', 'Gate', 'lin', 0.05, 1, 0.6));
   out.push(p('arp.swing', 'Swing', 'lin', 0, 0.75, 0));
   out.push(bool('arp.latch', 'Latch', false));
+  // Step pattern laid over the arpeggio: rests, per-step transpose and accent.
+  out.push(p('arp.steps', 'Steps', 'int', 1, ARP_STEPS, ARP_STEPS));
+  for (let s = 1; s <= ARP_STEPS; s++) {
+    out.push(bool(`arp.s${s}.on`, 'Play', true));
+    out.push(p(`arp.s${s}.tr`, 'Transpose', 'int', -24, 24, 0, { unit: 'st', bipolar: true }));
+    out.push(p(`arp.s${s}.vel`, 'Velocity', 'lin', 0, 1, 1));
+  }
 
   // Effects run on the main thread's audio graph, not in the worklet.
   out.push(bool('fx.dist.on', 'On', false));
@@ -426,7 +434,7 @@ export function formatValue(d: ParamDef, v: number): string {
     if (d.id.endsWith('pan')) return Math.abs(v) < 0.005 ? 'C' : `${v < 0 ? 'L' : 'R'}${Math.round(Math.abs(v) * 100)}`;
     return `${v > 0 ? '+' : ''}${(v * 100).toFixed(0)}%`;
   }
-  if (d.max === 1 && d.min === 0) return `${(v * 100).toFixed(0)}%`;
+  if (d.min >= 0 && d.max <= 1) return `${(v * 100).toFixed(0)}%`;
   return v.toFixed(2);
 }
 
