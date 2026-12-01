@@ -116,11 +116,20 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
     moved = 0;
     el.classList.add('active');
     store.beginDrag();
+    // Also listen on the document: if this knob is hidden or removed mid-drag, the release may
+    // never reach it, and the drag (with its undo step) must still end exactly once.
+    document.addEventListener('pointerup', end, true);
+    document.addEventListener('pointercancel', end, true);
     e.preventDefault();
     el.focus({ preventScroll: true });
   });
   el.addEventListener('pointermove', (e) => {
     if (e.pointerId !== pointer) return;
+    // Hidden (e.g. its step panel was switched away) or removed: stop editing and end the drag.
+    if (!el.isConnected || el.getClientRects().length === 0) {
+      end(e);
+      return;
+    }
     const dy = lastY - e.clientY;
     lastY = e.clientY;
     moved += Math.abs(dy);
@@ -132,6 +141,8 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
   const end = (e: PointerEvent) => {
     if (e.pointerId !== pointer) return;
     pointer = -1;
+    document.removeEventListener('pointerup', end, true);
+    document.removeEventListener('pointercancel', end, true);
     el.classList.remove('active');
     store.endDrag();
     if (moved < 4) {
