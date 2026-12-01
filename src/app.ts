@@ -1,6 +1,7 @@
 // Wires the store, audio engine and UI together.
 
 import { Compute, Engine } from './audio/engine';
+import { CLASSIC_INDEX } from './dsp/params';
 import { Library } from './presets/library';
 import type { Patch } from './presets/patch';
 import { randomize } from './presets/random';
@@ -359,6 +360,8 @@ export function startApp(root: HTMLElement): void {
 
   // Make sure the first preset's tables are on their way before the first note.
   for (let o = 1; o <= 4; o++) compute.peekTable(store.get(`osc${o}.table`));
+  // Basic and FM oscillators (the Init patch among them) read the shared classic table.
+  compute.peekTable(CLASSIC_INDEX);
 }
 
 function buildAbout(sink: InputSink, light: (n: number, on: boolean) => void, panic: () => void): HTMLDialogElement {
