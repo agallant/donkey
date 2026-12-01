@@ -189,14 +189,15 @@ export class Engine {
 
   /** Rebuilds oscillator `o`'s additive table shortly after the last edit (bars are dragged continuously). */
   private syncAdditive(o: number, immediate = false): void {
+    // Any edit makes builds already under way out of date, even before this one's debounce timer runs.
+    const seq = ++this.additiveSeq[o];
     if (this.values[TYPE_PARAMS[o]] !== OSC_TYPE.additive) return;
     clearTimeout(this.additiveTimers[o]);
     const run = () => {
-      const seq = ++this.additiveSeq[o];
       const spec: AdditiveSpec = additiveSpec(this.values, o);
       this.compute.additive(spec).then(
         (data) => {
-          // A newer edit has already been sent for building: this result is out of date.
+          // A newer edit has happened since this build was requested: this result is out of date.
           if (seq === this.additiveSeq[o]) this.post({ t: 'table', i: additiveIndex(o), data });
         },
         (err: unknown) => console.warn(`Additive table ${o + 1} could not be built`, err),
