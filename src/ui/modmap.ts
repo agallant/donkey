@@ -1,0 +1,81 @@
+// Which parameters the matrix modulates, and how far: drives the teal rings on knobs.
+
+import { DESTS, LFO_COUNT, MOD_SLOTS, SRC, pi } from '../dsp/params';
+import type { Store } from './store';
+
+export interface ModRange {
+  /** Lowest and highest offset from the knob position, in knob units (0..1 span). */
+  lo: number;
+  hi: number;
+}
+
+const BIPOLAR_ALWAYS = new Set<number>([SRC.key, SRC.bend, SRC.random, SRC.alternate]);
+
+export class ModMap {
+  private ranges = new Map<number, ModRange>();
+  private listeners = new Map<number, Set<(r: ModRange | undefined) => void>>();
+  private queued = false;
+
+  constructor(private store: Store) {
+    const watched = [] as number[];
+    for (let s = 1; s <= MOD_SLOTS; s++) for (const f of ['src', 'dst', 'amt', 'via']) watched.push(pi(`mod${s}.${f}`));
+    for (let l = 1; l <= LFO_COUNT; l++) watched.push(pi(`lfo${l}.polarity`));
+    for (const i of watched) store.watch(i, () => this.schedule());
+    this.recompute();
+  }
+
+  /** Range [min, max] a source can take. */
+  private sourceRange(src: number): [number, number] {
+    if (src === SRC.none) return [0, 0];
+    if (src >= SRC.lfo1 && src < SRC.lfo1 + LFO_COUNT) {
+      return this.store.values[pi(`lfo${src - SRC.lfo1 + 1}.polarity`)] === 1 ? [0, 1] : [-1, 1];
+    }
+    return BIPOLAR_ALWAYS.has(src) ? [-1, 1] : [0, 1];
+  }
+
+  private schedule(): void {
+    if (this.queued) return;
+    this.queued = true;
+    queueMicrotask(() => {
+      this.queued = false;
+      this.recompute();
+    });
+  }
+
+  private recompute(): void {
+    const v = this.store.values;
+    const next = new Map<number, ModRange>();
+    for (let s = 1; s <= MOD_SLOTS; s++) {
+      const src = v[pi(`mod${s}.src`)];
+      const dest = DESTS[v[pi(`mod${s}.dst`)]];
+      const amt = v[pi(`mod${s}.amt`)];
+      if (!src || !dest || dest.kind !== 'param' || !dest.param || amt === 0) continue;
+      const [a, b] = this.sourceRange(src);
+      const via = v[pi(`mod${s}.via`)];
+      const [c, d] = via ? this.sourceRange(via) : [1, 1];
+      const products = [a * c, a * d, b * c, b * d].map((x) => x * amt);
+      const index = pi(dest.param);
+      const r = next.get(index) ?? { lo: 0, hi: 0 };
+      r.lo += Math.min(...products);
+      r.hi += Math.max(...products);
+      next.set(index, r);
+    }
+    const changed = new Set<number>([...this.ranges.keys(), ...next.keys()]);
+    this.ranges = next;
+    for (const i of changed) this.listeners.get(i)?.forEach((l) => l(next.get(i)));
+  }
+
+  /** Calls back now and whenever the modulation range of a parameter changes. */
+  watch(index: number, l: (r: ModRange | undefined) => void): void {
+    let set = this.listeners.get(index);
+    if (!set) this.listeners.set(index, (set = new Set()));
+    set.add(l);
+    l(this.ranges.get(index));
+  }
+}
+
+let shared: ModMap | null = null;
+export const setModMap = (m: ModMap) => {
+  shared = m;
+};
+export const modMap = () => shared;

@@ -11,6 +11,7 @@ import { h } from './ui/dom';
 import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
 import { storage } from './ui/storage';
+import { ModMap, setModMap } from './ui/modmap';
 import { Store } from './ui/store';
 import { filterView, fxView, matrixView, modView, oscView, playView } from './ui/views';
 
@@ -25,6 +26,7 @@ export function startApp(root: HTMLElement): void {
   const prefs: UiPrefs = storage.get<UiPrefs>(PREFS_KEY) ?? {};
   const savePrefs = () => storage.set(PREFS_KEY, prefs);
   const store = new Store();
+  setModMap(new ModMap(store));
   const compute = new Compute();
   const library = new Library();
   const scope = new Scope();

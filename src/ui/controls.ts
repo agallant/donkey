@@ -6,23 +6,26 @@
 
 import { type ParamDef, formatValue, fromNorm, paramDef, pi, toNorm } from '../dsp/params';
 import { h, nextId, svg } from './dom';
+import { modMap } from './modmap';
 import type { Store } from './store';
 
 const START = -135;
 const SWEEP = 270;
 const R = 15;
 
-function polar(deg: number): [number, number] {
+const R_MOD = 18.5;
+
+function polar(deg: number, r = R): [number, number] {
   const a = ((deg - 90) * Math.PI) / 180;
-  return [20 + R * Math.cos(a), 20 + R * Math.sin(a)];
+  return [20 + r * Math.cos(a), 20 + r * Math.sin(a)];
 }
 
-function arc(from: number, to: number): string {
+function arc(from: number, to: number, r = R): string {
   if (Math.abs(to - from) < 0.01) return '';
   const [a, b] = from < to ? [from, to] : [to, from];
-  const [x1, y1] = polar(a);
-  const [x2, y2] = polar(b);
-  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${R} ${R} 0 ${b - a > 180 ? 1 : 0} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+  const [x1, y1] = polar(a, r);
+  const [x2, y2] = polar(b, r);
+  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${b - a > 180 ? 1 : 0} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
 }
 
 export interface KnobOptions {
@@ -46,8 +49,9 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
   const track = svg('path', { class: 'knob-track', d: arc(START, START + SWEEP) });
   const fill = svg('path', { class: 'knob-fill' });
   const dot = svg('line', { class: 'knob-pointer', x1: 20, y1: 20, x2: 20, y2: 6 });
+  const ring = svg('path', { class: 'knob-mod' });
   const face = svg('svg', { viewBox: '0 0 40 40', class: 'knob-face', 'aria-hidden': 'true' });
-  face.append(svg('circle', { class: 'knob-body', cx: 20, cy: 20, r: 11 }), track, fill, dot);
+  face.append(svg('circle', { class: 'knob-body', cx: 20, cy: 20, r: 11 }), track, fill, ring, dot);
   const valueEl = h('span', { class: 'knob-value' });
   const labelId = nextId('kl');
   const el = h(
@@ -66,9 +70,18 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
   );
 
   let current = def.def;
+  let modRange: { lo: number; hi: number } | undefined;
   const render = (v: number) => {
     current = v;
     const n = toNorm(def, v);
+    // Teal ring: how far the mod matrix can move this parameter from where the knob sits.
+    if (modRange) {
+      const lo = Math.max(0, Math.min(1, n + modRange.lo));
+      const hi = Math.max(0, Math.min(1, n + modRange.hi));
+      ring.setAttribute('d', arc(START + lo * SWEEP, START + hi * SWEEP, R_MOD));
+    } else {
+      ring.setAttribute('d', '');
+    }
     const angle = START + n * SWEEP;
     const origin = def.bipolar ? START + toNorm(def, def.min < 0 ? 0 : def.min) * SWEEP : START;
     fill.setAttribute('d', arc(origin, angle));
@@ -79,6 +92,11 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
     el.setAttribute('aria-valuetext', text);
   };
   store.watch(index, render);
+  modMap()?.watch(index, (r) => {
+    modRange = r;
+    el.classList.toggle('is-modulated', Boolean(r));
+    render(current);
+  });
   for (const other of opts.refreshOn ?? []) store.watch(pi(other), () => render(current));
 
   // Dragging works in knob-position space, so exponential and stepped params feel the same.

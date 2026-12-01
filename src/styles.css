@@ -406,6 +406,13 @@ input {
   stroke-linecap: round;
 }
 
+.knob-mod {
+  fill: none;
+  stroke: var(--accent-2);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+
 .knob-pointer {
   stroke: var(--text);
   stroke-width: 2.5;

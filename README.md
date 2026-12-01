@@ -18,9 +18,10 @@ that ties them together. No server, no account: everything runs and stays on you
   and a vowel Formant filter, with drive, key tracking and a dedicated envelope amount.
 - **4 DAHDSR envelopes** with curve and velocity, **4 LFOs** (7 shapes, tempo sync, delay,
   fade-in, retrigger or free-running).
-- **16-slot modulation matrix**: 21 sources (envelopes, LFOs, velocity, key, mod wheel, pitch
-  bend, pressure, two XY pads, per-note random, alternate, gate…) to 42 targets, each slot with
-  a second "scaled by" source.
+- **16-slot modulation matrix**: 25 sources (envelopes, LFOs, velocity, key, mod wheel, pitch
+  bend, pressure, two XY pads, four macro knobs, per-note random, alternate, gate…) to 42
+  targets, each slot with a second "scaled by" source. Knobs show a teal ring for how far the
+  matrix can move them.
 - **Filter response graph** showing both filters and their combination as routed, and
   **undo / redo** for every edit and preset change (↶ ↷, or Ctrl/⌘+Z and Ctrl/⌘+Shift+Z).
 - **Up to 16 voices**, poly / mono / legato with glide, analog-style drift, an **arpeggiator**

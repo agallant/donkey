@@ -311,6 +311,18 @@ export function playView(store: Store, xyPads: HTMLElement): HTMLElement {
       ),
     ),
   );
+  wrap.append(
+    panel(
+      'Macros',
+      {},
+      h(
+        'div',
+        { class: 'panel-body' },
+        row(...[1, 2, 3, 4].map((m) => knob(store, `macro${m}`, { group: 'Macros' }))),
+        h('p', { class: 'hint' }, 'Saved with the patch. Route Macro 1–4 to anything in the Matrix to make one-knob tweaks.'),
+      ),
+    ),
+  );
   wrap.append(xyPads);
   return wrap;
 }
