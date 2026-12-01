@@ -2,7 +2,8 @@
 // can wear any pattern.
 
 import { type PatternDef, FACTORY_PATTERNS, PATTERN_RATES, patternData } from '../dsp/patterns';
-import { ARP_DEFAULT_STEPS, ARP_MODES, ARP_STEPS, DIVISIONS, PARAMS, pi } from '../dsp/params';
+import { ARP_DEFAULT_STEPS, ARP_MODES, ARP_STEPS, DIVISIONS, PARAMS, defaultValues, pi } from '../dsp/params';
+import { type PatchValues, valuesToPatchValues } from './patch';
 
 /** The values with the named pattern's steps, rate, gate, swing and mode laid over them. */
 export function applyPattern(values: Float32Array, name: string): Float32Array {
@@ -49,3 +50,9 @@ export function currentPatternName(values: ArrayLike<number>): string | undefine
 
 export const defaultPatternSteps = ARP_DEFAULT_STEPS;
 export type { PatternDef };
+
+/** A factory pattern as patch values (the sequencer settings only), to spread into a preset. */
+export function patternValues(name: string): PatchValues {
+  const all = valuesToPatchValues(applyPattern(defaultValues(), name));
+  return Object.fromEntries(Object.entries(all).filter(([id]) => id.startsWith('arp.')));
+}
