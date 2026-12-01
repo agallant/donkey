@@ -33,6 +33,8 @@ export class Store {
   private future: Snapshot[] = [];
   private gestureTimer = 0;
   private inGesture = false;
+  private held = false;
+  private heldCaptured = false;
   private historyHooks = new Set<() => void>();
 
   constructor() {
@@ -132,12 +134,15 @@ export class Store {
    * checkpoint; a patch load always gets its own.
    */
   private checkpoint(gesture: boolean): void {
-    if (!gesture || !this.inGesture) {
-      this.past.push(this.capture());
-      if (this.past.length > HISTORY_LIMIT) this.past.shift();
-      this.future = [];
-      this.historyHooks.forEach((h) => h());
+    if (gesture && this.held) {
+      // Inside an explicit drag: one checkpoint for the whole drag, however long it pauses.
+      if (!this.heldCaptured) {
+        this.heldCaptured = true;
+        this.push();
+      }
+      return;
     }
+    if (!gesture || !this.inGesture) this.push();
     if (gesture) {
       this.inGesture = true;
       clearTimeout(this.gestureTimer);
@@ -145,6 +150,26 @@ export class Store {
     } else {
       this.endGesture();
     }
+  }
+
+  private push(): void {
+    this.past.push(this.capture());
+    if (this.past.length > HISTORY_LIMIT) this.past.shift();
+    this.future = [];
+    this.historyHooks.forEach((h) => h());
+  }
+
+  /** A control is being dragged: everything until endDrag() undoes as one step. */
+  beginDrag(): void {
+    this.endGesture();
+    this.held = true;
+    this.heldCaptured = false;
+  }
+
+  endDrag(): void {
+    this.held = false;
+    this.heldCaptured = false;
+    this.endGesture();
   }
 
   private endGesture(): void {

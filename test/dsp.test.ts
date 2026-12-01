@@ -155,6 +155,21 @@ describe('filter response', () => {
     expect(db(filterResponse(FT.notch, 1000, 0.5, 0.2, 1000, sr))).toBeLessThan(-60);
   });
 
+  it('models the comb filter, including fractional delays', () => {
+    // 48000 / 1100 Hz = 43.6 samples: a fractional delay, read with linear interpolation.
+    for (const [type, freq] of [[FT.combPos, 700], [FT.combNeg, 1650], [FT.combPos, 3000]] as const) {
+      const f = new Filter();
+      f.set(type, 1100, 0.5, 0.6, 0, sr);
+      const n = 24000;
+      const L = Float32Array.from({ length: n }, (_, i) => 0.02 * Math.sin((2 * Math.PI * freq * i) / sr));
+      const R = L.slice();
+      for (let o = 0; o < n; o += 32) f.process(L.subarray(o, o + 32), R.subarray(o, o + 32), 32);
+      let pk = 0;
+      for (let i = n / 2; i < n; i++) pk = Math.max(pk, Math.abs(L[i]));
+      expect(pk / 0.02, `${type} @ ${freq}`).toBeCloseTo(magnitude(filterResponse(type, 1100, 0.5, 0.6, freq, sr)), 1);
+    }
+  });
+
   it('agrees with the running filter', () => {
     // Drive a sine through the real filter and compare its steady-state gain.
     for (const type of [FT.lp12, FT.lp24, FT.bp, FT.hp24]) {

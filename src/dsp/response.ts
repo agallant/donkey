@@ -72,7 +72,14 @@ export function filterResponse(type: number, cutoff: number, cutoffNorm: number,
       const d = Math.max(2, Math.min(8190, sr / Math.max(cutoff, 10)));
       const fb = (type === FT.combPos ? 1 : -1) * Math.min(0.985, res * 1.05);
       const w = (2 * Math.PI * freq) / sr;
-      const zD: Complex = [Math.cos(-w * d), Math.sin(-w * d)];
+      // The filter reads its delay line with linear interpolation between floor(d) and
+      // floor(d) + 1 samples, so model exactly that rather than an ideal fractional delay.
+      const di = Math.floor(d);
+      const fr = d - di;
+      const zD: Complex = add(
+        scale([Math.cos(-w * di), Math.sin(-w * di)], 1 - fr),
+        scale([Math.cos(-w * (di + 1)), Math.sin(-w * (di + 1))], fr),
+      );
       const z1: Complex = [Math.cos(-w), Math.sin(-w)];
       // The loop's damping: y += (x - y) * 0.7  →  0.7 / (1 - 0.3 z⁻¹)
       const damp = div([0.7, 0], add([1, 0], scale(z1, -0.3)));

@@ -25,6 +25,23 @@ describe('Store undo / redo', () => {
     expect(s.canRedo).toBe(false);
   });
 
+  it('keeps a whole drag as one step even when it pauses', () => {
+    vi.useFakeTimers();
+    const s = new Store();
+    const res = pi('f1.res');
+    const start = s.values[res];
+    s.beginDrag();
+    s.set(res, 0.3);
+    vi.advanceTimersByTime(2000); // finger rests mid-drag
+    s.set(res, 0.6);
+    s.endDrag();
+    s.set(res, 0.9); // a separate edit after the drag
+    s.undo();
+    expect(s.values[res]).toBeCloseTo(0.6);
+    s.undo();
+    expect(s.values[res]).toBeCloseTo(start);
+  });
+
   it('undoes a preset change, restoring the name', () => {
     const s = new Store();
     const before = s.name;

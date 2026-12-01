@@ -6,7 +6,7 @@ import type { Patch } from './presets/patch';
 import { randomize } from './presets/random';
 import { PresetBrowser } from './ui/browser';
 import { knob } from './ui/controls';
-import { Scope } from './ui/displays';
+import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
 import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
@@ -62,6 +62,7 @@ export function startApp(root: HTMLElement): void {
         for (const fn of queue.splice(0)) fn(e);
         if (sentSustain !== perf.sustain) e.sustain(perf.sustain);
         scope.attach(e.fx.analyser);
+        setResponseSampleRate(e.ctx.sampleRate);
         if (document.hidden) {
           // Hidden while starting up: don't keep playing in the background.
           e.panic();
@@ -166,6 +167,8 @@ export function startApp(root: HTMLElement): void {
   window.addEventListener('keydown', (e) => {
     const t = e.target as HTMLElement | null;
     if (!(e.ctrlKey || e.metaKey) || e.altKey || (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA'))) return;
+    // Leave the patch alone while a dialog (presets, help) is open.
+    if (document.querySelector('dialog[open]')) return;
     const key = e.key.toLowerCase();
     if (key === 'z' && !e.shiftKey) store.undo();
     else if ((key === 'z' && e.shiftKey) || key === 'y') store.redo();

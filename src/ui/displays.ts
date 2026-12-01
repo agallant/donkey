@@ -216,7 +216,16 @@ export class Scope {
 }
 
 /** Both filters' magnitude response and their combination as routed (before modulation). */
-export function responseView(store: Store, sampleRate = 48000): HTMLElement {
+/** Sample rate the response graph uses: 48 kHz until the audio engine reports its own. */
+let responseRate = 48000;
+const responseRedraws = new Set<() => void>();
+export function setResponseSampleRate(sr: number): void {
+  if (sr === responseRate) return;
+  responseRate = sr;
+  responseRedraws.forEach((r) => r());
+}
+
+export function responseView(store: Store): HTMLElement {
   const ids = ['f1.type', 'f1.cutoff', 'f1.res', 'f2.type', 'f2.cutoff', 'f2.res', 'filter.routing'].map(pi);
   const canvas = h('canvas', { class: 'response-view', 'aria-hidden': 'true' });
   const LO = 20;
@@ -259,8 +268,8 @@ export function responseView(store: Store, sampleRate = 48000): HTMLElement {
       ctx.beginPath();
       for (let i = 0; i <= points; i++) {
         const f = LO * Math.pow(HI / LO, i / points);
-        const r1 = filterResponse(v[ids[0]], v[ids[1]], toNorm(cut1, v[ids[1]]), v[ids[2]], f, sampleRate);
-        const r2 = filterResponse(v[ids[3]], v[ids[4]], toNorm(cut2, v[ids[4]]), v[ids[5]], f, sampleRate);
+        const r1 = filterResponse(v[ids[0]], v[ids[1]], toNorm(cut1, v[ids[1]]), v[ids[2]], f, responseRate);
+        const r2 = filterResponse(v[ids[3]], v[ids[4]], toNorm(cut2, v[ids[4]]), v[ids[5]], f, responseRate);
         const r = which === 1 ? r1 : which === 2 ? r2 : combine(r1, r2, v[ids[6]] === 1);
         const y = toY(20 * Math.log10(Math.max(1e-6, magnitude(r))));
         const x = (i / points) * w;
@@ -271,5 +280,6 @@ export function responseView(store: Store, sampleRate = 48000): HTMLElement {
     }
   });
   for (const i of ids) store.watch(i, redraw);
+  responseRedraws.add(redraw);
   return canvas;
 }

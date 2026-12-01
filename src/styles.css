@@ -921,9 +921,16 @@ input {
   }
 }
 
-@media (max-width: 520px) {
-  .top .redo {
+/* Narrow phones: drop the logo and tighten gaps so Undo and Redo both fit beside the name. */
+@media (max-width: 440px) {
+  .top {
+    gap: 4px;
+  }
+  .brand {
     display: none;
+  }
+  .preset-nav {
+    gap: 2px;
   }
 }
 
