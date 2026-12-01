@@ -26,6 +26,11 @@ export interface ArpSettings {
   stepRatchet?: ArrayLike<number>;
   /** Holds the note into the next step; a repeated note is not retriggered. */
   stepTie?: ArrayLike<number>;
+  /**
+   * Called when a new pass through the pattern is about to start (`first` for the very first
+   * one after the arp starts). It may swap the pattern in this object, e.g. to chain patterns.
+   */
+  onCycle?: (first: boolean) => void;
 }
 
 export interface ArpOutput {
@@ -52,6 +57,8 @@ export class Arp {
   private sounding: number[] = [];
   /** Pattern position (drives swing and the step pattern). */
   private step = 0;
+  /** Position within the pattern (restarts at 0 on each pass, whatever the pattern's length). */
+  private pos = 0;
   /** Position in the note sequence (only advances on steps that play). */
   private seqIndex = 0;
   private toNext = 0;
@@ -142,10 +149,10 @@ export class Arp {
       this.running = false;
       return;
     }
-    const stepLen = (60 / s.tempo) * s.beats * sr;
     if (!this.running) {
       this.running = true;
       this.step = 0;
+      this.pos = 0;
       this.seqIndex = 0;
       this.toNext = 0;
     }
@@ -183,7 +190,13 @@ export class Arp {
             : Math.min(this.repeatLen - 1, Math.max(MIN_GATE, this.repeatLen * this.repeatGate - 1));
         continue;
       }
-      const ps = this.step % Math.max(1, s.steps);
+      if (this.pos % Math.max(1, s.steps) === 0) {
+        s.onCycle?.(this.step === 0);
+        // A new pattern may have a different length: always begin it at its first step.
+        this.pos = 0;
+      }
+      const stepLen = (60 / s.tempo) * s.beats * sr; // after onCycle, which may change the step length
+      const ps = this.pos % Math.max(1, s.steps);
       const fired = this.fire(s, out);
       const swing = this.step % 2 === 1 ? 1 + s.swing : 1 - s.swing;
       const len = Math.max(1, stepLen * swing);
@@ -210,7 +223,8 @@ export class Arp {
 
   /** Plays the next pattern step. Returns whether it played anything (false for rests). */
   private fire(s: ArpSettings, out: ArpOutput): boolean {
-    const ps = this.step % Math.max(1, s.steps);
+    const ps = this.pos % Math.max(1, s.steps);
+    this.pos = ps + 1;
     this.step++;
     const wasTied = this.tied;
     this.tied = false;

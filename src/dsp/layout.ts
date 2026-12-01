@@ -1,7 +1,7 @@
 // Parameter and modulation-destination indices, resolved once so the audio loop reads values
 // from a flat array instead of looking names up.
 
-import { ARP_STEPS, DESTS, ENV_COUNT, FILTER_COUNT, LFO_COUNT, MACRO_COUNT, MOD_SLOTS, OSC_COUNT, pi } from './params';
+import { ARP_STEPS, CHAIN_SLOTS, DESTS, ENV_COUNT, FILTER_COUNT, LFO_COUNT, MACRO_COUNT, MOD_SLOTS, OSC_COUNT, pi } from './params';
 
 const range = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
 
@@ -87,6 +87,9 @@ export const P = {
     swing: pi('arp.swing'),
     latch: pi('arp.latch'),
     steps: pi('arp.steps'),
+    chainOn: pi('arp.chain.on'),
+    chainLen: pi('arp.chain.len'),
+    chain: range(CHAIN_SLOTS).map((s) => ({ pat: pi(`arp.chain.s${s}.pat`), rep: pi(`arp.chain.s${s}.rep`) })),
     step: range(ARP_STEPS).map((s) => ({
       on: pi(`arp.s${s}.on`),
       tr: pi(`arp.s${s}.tr`),

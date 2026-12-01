@@ -2,6 +2,8 @@
 // Shared by the audio worklet (which reads values by index) and the UI (which builds controls
 // from these definitions), so the two can't drift apart.
 
+import { PATTERN_NAMES } from './patterns';
+
 export type ParamKind = 'lin' | 'exp' | 'pow' | 'int' | 'choice' | 'bool';
 
 export interface ParamDef {
@@ -29,6 +31,9 @@ export const MAX_VOICES = 16;
 export const MAX_UNISON = 8;
 /** Longest step pattern; patterns default to 16 steps. */
 export const ARP_STEPS = 32;
+/** Pattern chain: up to this many slots, each a pattern played for some number of passes. */
+export const CHAIN_SLOTS = 8;
+export const CHAIN_PATTERNS = ['Current', ...PATTERN_NAMES] as const;
 export const ARP_DEFAULT_STEPS = 16;
 
 /** How an oscillator makes its sound. Table is the default so older patches are unchanged. */
@@ -402,6 +407,14 @@ function buildParams(): ParamDef[] {
     out.push(p(`arp.s${s}.prob`, 'Chance', 'lin', 0, 1, 1));
     out.push(p(`arp.s${s}.rat`, 'Repeats', 'int', 1, 4, 1));
     out.push(bool(`arp.s${s}.tie`, 'Tie', false));
+  }
+
+  // Pattern chain: switch between patterns at the start of each pass through the pattern.
+  out.push(bool('arp.chain.on', 'Chain', false));
+  out.push(p('arp.chain.len', 'Slots', 'int', 1, CHAIN_SLOTS, 4));
+  for (let s = 1; s <= CHAIN_SLOTS; s++) {
+    out.push(choice(`arp.chain.s${s}.pat`, 'Pattern', CHAIN_PATTERNS, 0));
+    out.push(p(`arp.chain.s${s}.rep`, 'Plays', 'int', 1, 8, 1));
   }
 
   // Effects run on the main thread's audio graph, not in the worklet.

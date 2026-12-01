@@ -7,6 +7,7 @@ import { P } from './layout';
 import { Lfo } from './lfo';
 import {
   ARP_STEPS,
+  CHAIN_PATTERNS,
   DIVISIONS,
   LFO_COUNT,
   MAX_VOICES,
@@ -20,6 +21,7 @@ import {
   syncBeats,
   toNorm,
 } from './params';
+import { type PatternData, patternData } from './patterns';
 import { BLOCK, Voice, VoiceScratch, type VoiceHost } from './voice';
 import { sineTable } from './wavetables';
 
@@ -64,6 +66,7 @@ export class Synth implements VoiceHost {
     stepProb: new Float32Array(ARP_STEPS),
     stepRatchet: new Float32Array(ARP_STEPS),
     stepTie: new Float32Array(ARP_STEPS),
+    onCycle: (first) => this.onArpCycle(first),
   };
   private arpOut: ArpOutput = { on: (n, v) => this.play(n, v), off: (n) => this.stop(n) };
   private loadedTables = new Set<number>();
@@ -246,6 +249,78 @@ export class Synth implements VoiceHost {
     }
   }
 
+  // ---- Pattern chain ----------------------------------------------------------------------
+
+  private chainSlot = 0;
+  private chainPlays = 0;
+
+  /** The pattern the chain is playing right now, or undefined to use the arp's own settings. */
+  private chainPattern(): PatternData | undefined {
+    const p = this.params;
+    if (p[P.arp.chainOn] < 0.5) return undefined;
+    const slot = this.chainSlot % Math.max(1, p[P.arp.chainLen]);
+    return patternData(CHAIN_PATTERNS[p[P.arp.chain[slot].pat]]);
+  }
+
+  /** Loads the arpeggiator's settings from the parameters, or from the chain's current pattern. */
+  private fillArp(): void {
+    const p = this.params;
+    const a = this.arpSettings;
+    a.mode = p[P.arp.mode];
+    a.octaves = p[P.arp.octaves];
+    a.latch = p[P.arp.latch] > 0.5;
+    a.tempo = p[P.tempo];
+    const pat = this.chainPattern();
+    if (pat) {
+      a.beats = pat.beats;
+      a.gate = pat.gate;
+      a.swing = pat.swing;
+      a.steps = pat.steps;
+    } else {
+      a.beats = DIVISIONS[p[P.arp.rate]][1];
+      a.gate = p[P.arp.gate];
+      a.swing = p[P.arp.swing];
+      a.steps = p[P.arp.steps];
+    }
+    const arrays = [a.stepOn, a.stepTranspose, a.stepVelocity, a.stepGate, a.stepProb, a.stepRatchet, a.stepTie] as Float32Array[];
+    for (let i = 0; i < ARP_STEPS; i++) {
+      if (pat) {
+        const inside = i < pat.steps;
+        arrays[0][i] = inside ? pat.on[i] : 0;
+        arrays[1][i] = inside ? pat.tr[i] : 0;
+        arrays[2][i] = inside ? pat.vel[i] : 1;
+        arrays[3][i] = inside ? pat.stepGate[i] : 1;
+        arrays[4][i] = inside ? pat.prob[i] : 1;
+        arrays[5][i] = inside ? pat.rat[i] : 1;
+        arrays[6][i] = inside ? pat.tie[i] : 0;
+      } else {
+        const st = P.arp.step[i];
+        arrays[0][i] = p[st.on];
+        arrays[1][i] = p[st.tr];
+        arrays[2][i] = p[st.vel];
+        arrays[3][i] = p[st.gate];
+        arrays[4][i] = p[st.prob];
+        arrays[5][i] = p[st.rat];
+        arrays[6][i] = p[st.tie];
+      }
+    }
+  }
+
+  /** At the start of each pass through the pattern: move along the chain if it's on. */
+  private onArpCycle = (first: boolean): void => {
+    const p = this.params;
+    if (p[P.arp.chainOn] < 0.5) return;
+    const len = Math.max(1, p[P.arp.chainLen]);
+    if (first) {
+      this.chainSlot = 0;
+      this.chainPlays = 0;
+    } else if (++this.chainPlays >= p[P.arp.chain[this.chainSlot % len].rep]) {
+      this.chainSlot = (this.chainSlot + 1) % len;
+      this.chainPlays = 0;
+    }
+    this.fillArp();
+  };
+
   // ---- Audio ------------------------------------------------------------------------------
 
   /** Renders n samples into outL/outR (overwriting them). */
@@ -254,24 +329,7 @@ export class Synth implements VoiceHost {
     outR.fill(0, 0, n);
     const p = this.params;
     const a = this.arpSettings;
-    a.mode = p[P.arp.mode];
-    a.beats = DIVISIONS[p[P.arp.rate]][1];
-    a.octaves = p[P.arp.octaves];
-    a.gate = p[P.arp.gate];
-    a.swing = p[P.arp.swing];
-    a.latch = p[P.arp.latch] > 0.5;
-    a.steps = p[P.arp.steps];
-    for (let i = 0; i < ARP_STEPS; i++) {
-      const st = P.arp.step[i];
-      (a.stepOn as Float32Array)[i] = p[st.on];
-      (a.stepTranspose as Float32Array)[i] = p[st.tr];
-      (a.stepVelocity as Float32Array)[i] = p[st.vel];
-      (a.stepGate as Float32Array)[i] = p[st.gate];
-      (a.stepProb as Float32Array)[i] = p[st.prob];
-      (a.stepRatchet as Float32Array)[i] = p[st.rat];
-      (a.stepTie as Float32Array)[i] = p[st.tie];
-    }
-    a.tempo = p[P.tempo];
+    this.fillArp();
     for (let off = 0; off < n; off += BLOCK) {
       const len = Math.min(BLOCK, n - off);
       const dt = len / this.sr;

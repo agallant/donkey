@@ -1111,6 +1111,16 @@ input {
   font-weight: 600;
 }
 
+.chain-row {
+  align-items: center;
+}
+
+.chain-slot {
+  font-weight: 700;
+  color: var(--accent);
+  min-width: 18px;
+}
+
 .chips-scroll {
   flex: none;
   flex-wrap: nowrap;
