@@ -92,7 +92,8 @@ export function harmonicBars(store: Store, k: string, group: string): HTMLElemen
       const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
       if (!dir) return;
       e.preventDefault();
-      const next = (['A', 'B'] as const)[Math.max(0, Math.min(1, (s === 'A' ? 0 : 1) + dir))];
+      // Radio groups wrap: ArrowRight on B goes back to A.
+      const next = (['A', 'B'] as const)[((s === 'A' ? 0 : 1) + dir + 2) % 2];
       pickSnap(next);
       snapBtns[next === 'A' ? 0 : 1].focus();
     });

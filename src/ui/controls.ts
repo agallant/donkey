@@ -246,7 +246,8 @@ export function segmented(
     const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
     if (!dir) return;
     e.preventDefault();
-    const next = Math.max(0, Math.min(choices.length - 1, Math.round(store.values[index]) + dir));
+    // Radio groups wrap around at either end.
+    const next = (Math.round(store.values[index]) + dir + choices.length) % choices.length;
     const changed = Math.round(store.values[index]) !== next;
     store.set(index, next);
     if (changed) opts.onPick?.(next);
