@@ -4,6 +4,7 @@ import type { Compute } from '../audio/engine';
 import {
   DESTS,
   ENV_COUNT,
+  FM_RATIOS,
   FILTER_COUNT,
   LFO_COUNT,
   MOD_SLOTS,
@@ -20,6 +21,15 @@ import { h } from './dom';
 import { stepsEditor } from './steps';
 import type { Store } from './store';
 
+/** One-tap FM starting points (ratio, index and feedback together). */
+const FM_FLAVOURS = [
+  { name: 'Pure', ratio: 1, index: 0, feedback: 0 },
+  { name: 'E-Piano', ratio: 1, index: 0.35, feedback: 0 },
+  { name: 'Bell', ratio: 3.5, index: 0.5, feedback: 0 },
+  { name: 'Bass', ratio: 2, index: 0.4, feedback: 0.3 },
+  { name: 'Metal', ratio: 1.41, index: 0.7, feedback: 0.2 },
+] as const;
+
 export function oscView(store: Store, compute: Compute): HTMLElement {
   const wrap = h('div', { class: 'panels' });
   for (let o = 1; o <= OSC_COUNT; o++) {
@@ -34,13 +44,48 @@ export function oscView(store: Store, compute: Compute): HTMLElement {
     const shapeSeg = segmented(store, `${k}.shape`, { group: g });
     const posKnob = knob(store, `${k}.pos`, { group: g });
     const pwKnob = knob(store, `${k}.pw`, { group: g });
-    // Only show what the chosen type uses: wavetable + position, or shape (+ width for a square).
+    const warpSelect = select(store, `${k}.warpMode`, { group: g });
+    const warpKnob = knob(store, `${k}.warp`, { group: g });
+    const ratioSelect = select(store, `${k}.fmRatio`, { group: g });
+    const indexKnob = knob(store, `${k}.fmIndex`, { group: g });
+    const feedbackKnob = knob(store, `${k}.fmFeedback`, { group: g });
+    // Starting points for FM: each sets ratio, index and feedback together (one undo step).
+    const flavours = h(
+      'div',
+      { class: 'chips', role: 'group', 'aria-label': `${g} FM starting points` },
+      ...FM_FLAVOURS.map((f) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn chip',
+            onclick: () => {
+              store.beginDrag();
+              store.set(pi(`${k}.fmRatio`), FM_RATIOS.indexOf(f.ratio as (typeof FM_RATIOS)[number]));
+              store.set(pi(`${k}.fmIndex`), f.index);
+              store.set(pi(`${k}.fmFeedback`), f.feedback);
+              store.endDrag();
+            },
+          },
+          f.name,
+        ),
+      ),
+    );
+    // Only show what the chosen type uses: shape (+ width for a square), wavetable + position, or FM.
     const showFor = () => {
-      const basic = store.values[pi(`${k}.type`)] === OSC_TYPE.basic;
-      tableSelect.hidden = basic;
-      posKnob.hidden = basic;
+      const type = store.values[pi(`${k}.type`)];
+      const basic = type === OSC_TYPE.basic;
+      const fm = type === OSC_TYPE.fm;
+      tableSelect.hidden = type !== OSC_TYPE.table;
+      posKnob.hidden = type !== OSC_TYPE.table;
       shapeSeg.hidden = !basic;
       pwKnob.hidden = !(basic && store.values[pi(`${k}.shape`)] === SHAPE.square);
+      warpSelect.hidden = fm;
+      warpKnob.hidden = fm;
+      ratioSelect.hidden = !fm;
+      indexKnob.hidden = !fm;
+      feedbackKnob.hidden = !fm;
+      flavours.hidden = !fm;
     };
     store.watch(pi(`${k}.type`), showFor);
     store.watch(pi(`${k}.shape`), showFor);
@@ -49,12 +94,15 @@ export function oscView(store: Store, compute: Compute): HTMLElement {
       { class: 'panel-body' },
       row(segmented(store, `${k}.type`, { group: g })),
       row(shapeSeg),
-      row(tableSelect, select(store, `${k}.warpMode`, { group: g })),
+      row(flavours),
+      row(tableSelect, warpSelect, ratioSelect),
       waveView(store, compute, o),
       row(
         posKnob,
         pwKnob,
-        knob(store, `${k}.warp`, { group: g }),
+        indexKnob,
+        feedbackKnob,
+        warpKnob,
         knob(store, `${k}.level`, { group: g }),
         knob(store, `${k}.pan`, { group: g }),
       ),

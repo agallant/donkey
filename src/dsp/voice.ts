@@ -8,6 +8,8 @@ import { Lfo } from './lfo';
 import {
   DESTS,
   ENV_COUNT,
+  FM_MAX_INDEX,
+  FM_RATIOS,
   CLASSIC_INDEX,
   FILTER_COUNT,
   LFO_COUNT,
@@ -26,6 +28,7 @@ import {
 } from './params';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE, levelFor } from './wavetables';
 
+const INV_TWO_PI = 1 / (2 * Math.PI);
 export const BLOCK = 32;
 /** Amp envelope points per block. */
 const AMP_STEPS = 4;
@@ -97,6 +100,9 @@ export class Voice {
   readonly lfos: Lfo[];
   readonly filters = Array.from({ length: FILTER_COUNT }, () => new Filter());
   readonly phases = Array.from({ length: OSC_COUNT }, () => new Float64Array(MAX_UNISON));
+  /** FM modulator phase and last output (for feedback), per oscillator and unison voice. */
+  private readonly modPhases = Array.from({ length: OSC_COUNT }, () => new Float64Array(MAX_UNISON));
+  private readonly modLast = Array.from({ length: OSC_COUNT }, () => new Float64Array(MAX_UNISON));
   readonly src = new Float32Array(NSRC);
   readonly mod = new Float32Array(NDEST);
   private rnd: () => number;
@@ -136,6 +142,8 @@ export class Voice {
       for (let u = 0; u < MAX_UNISON; u++) {
         if (mode === 1) ph[u] = u === 0 ? 0 : (u * 0.618034) % 1;
         else if (mode === 2) ph[u] = this.rnd();
+        this.modPhases[o][u] = 0;
+        this.modLast[o][u] = 0;
       }
     }
   }
@@ -268,15 +276,17 @@ export class Voice {
       const semis = basePitch + p[op.octave] * 12 + p[op.semi] + p[op.fine] / 100 + mod[dm.pitch] * PITCH_MOD_RANGE;
       const freq = 440 * Math.pow(2, (semis - 69) / 12);
       const inc = freq / sr;
-      const basic = p[op.type] === OSC_TYPE.basic;
+      const type = p[op.type];
+      const basic = type === OSC_TYPE.basic;
+      const fm = type === OSC_TYPE.fm;
       const shape = p[op.shape];
       // Basic: sine / triangle / saw are frames of one shared table; a square is two saws apart.
       const pulse = basic && shape === SHAPE.square;
-      const table = host.tables[basic ? CLASSIC_INDEX : p[op.table]];
+      const table = host.tables[basic || fm ? CLASSIC_INDEX : p[op.table]];
       let pos = norm[op.pos] + mod[dm.pos];
       pos = pos < 0 ? 0 : pos > 1 ? 1 : pos;
-      const fpos = basic ? 0 : pos * (FRAMES - 1);
-      const fi = basic ? Math.min(shape, SHAPE.saw) : Math.min(FRAMES - 2, Math.floor(fpos));
+      const fpos = basic || fm ? 0 : pos * (FRAMES - 1);
+      const fi = fm ? 0 : basic ? Math.min(shape, SHAPE.saw) : Math.min(FRAMES - 2, Math.floor(fpos));
       const ffrac = fpos - Math.floor(fpos);
       let pwn = norm[op.pw] + mod[dm.pw];
       pwn = pwn < 0 ? 0 : pwn > 1 ? 1 : pwn;
@@ -308,7 +318,7 @@ export class Voice {
       // One mip level for the whole unison stack, chosen for its highest-pitched member.
       const level = levelFor(maxInc);
       const b0 = (level * FRAMES + fi) * FRAME_STRIDE;
-      const b1 = basic ? b0 : b0 + FRAME_STRIDE;
+      const b1 = basic || fm ? b0 : b0 + FRAME_STRIDE;
       const ph = this.phases[o];
       const mono = sc.osc[o];
       // Osc 1 takes FM / ring from osc 4's previous block (a fixed phase offset for periodic signals).
@@ -330,11 +340,26 @@ export class Voice {
       zero(oR, n);
       zero(mono, n);
       const inv = 1 / uni;
+      const fmRatio = FM_RATIOS[p[op.fmRatio]] ?? 1;
+      let fmn = norm[op.fmIndex] + mod[dm.fmIndex];
+      fmn = fmn < 0 ? 0 : fmn > 1 ? 1 : fmn;
+      const fmWanted = fmn * fmn * FM_MAX_INDEX;
+      const fmFeedbackWanted = p[op.fmFeedback] * Math.PI;
+      const mph = this.modPhases[o];
+      const mlast = this.modLast[o];
       for (let u = 0; u < uni; u++) {
         let phase = ph[u];
         const uinc = sc.unInc[u];
         const gl = sc.unL[u];
         const gr = sc.unR[u];
+        // Sidebands stop short of Nyquist: the index fades out as the note climbs (Carson's rule),
+        // so high notes turn into a clean sine instead of aliasing.
+        const fmIdx = fm ? Math.min(fmWanted, Math.max(0, 0.45 / (uinc * fmRatio) - 1)) * INV_TWO_PI : 0;
+        const fmInc = uinc * fmRatio;
+        // Feedback makes a bright, saw-like modulator: ease it off as harmonics near Nyquist.
+        const fmFeedback = fmFeedbackWanted * Math.max(0, Math.min(1, (0.45 / uinc - 2) / 16));
+        let mphase = mph[u];
+        let mprev = mlast[u];
         for (let i = 0; i < n; i++) {
           let q = phase;
           if (!plain) {
@@ -362,6 +387,20 @@ export class Voice {
                 break;
             }
           }
+          if (fm) {
+            // Modulator (with optional feedback) bends the carrier's phase; both are plain sines.
+            let mp = mphase + fmFeedback * mprev * INV_TWO_PI;
+            mp -= Math.floor(mp);
+            const mx = mp * TABLE_SIZE;
+            const mj = mx | 0;
+            const m0 = table[b0 + mj];
+            mprev = m0 + (table[b0 + mj + 1] - m0) * (mx - mj);
+            q = phase + fmIdx * mprev;
+            q -= Math.floor(q);
+            if (q >= 1) q = 0;
+            mphase += fmInc;
+            if (mphase >= 1) mphase -= Math.floor(mphase);
+          }
           const xi = q * TABLE_SIZE;
           const j = xi | 0;
           const t = xi - j;
@@ -385,6 +424,8 @@ export class Voice {
           if (phase >= 1) phase -= 1;
         }
         ph[u] = phase;
+        mph[u] = mphase;
+        mlast[u] = mprev;
       }
       for (let i = 0; i < n; i++) {
         outAL[i] += oL[i];

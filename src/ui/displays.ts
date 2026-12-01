@@ -1,7 +1,7 @@
 // Canvas displays: the wavetable view on each oscillator and the envelope shape view.
 
 import { Envelope, type EnvParams } from '../dsp/envelope';
-import { BASIC_SHAPES, CLASSIC_INDEX, OSC_TYPE, SHAPE, WARP, paramDef, pi, tableCaption, toNorm } from '../dsp/params';
+import { BASIC_SHAPES, CLASSIC_INDEX, FM_MAX_INDEX, FM_RATIOS, OSC_TYPE, SHAPE, WARP, paramDef, pi, tableCaption, toNorm } from '../dsp/params';
 import { combine, filterResponse, magnitude } from '../dsp/response';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE } from '../dsp/wavetables';
 import type { Compute } from '../audio/engine';
@@ -51,13 +51,14 @@ function warpPhase(mode: number, warp: number, p: number): number {
 /** Stacked view of a wavetable's frames with the current (warped) frame highlighted. */
 export function waveView(store: Store, compute: Compute, osc: number): HTMLElement {
   const k = `osc${osc}`;
-  const ids = ['table', 'pos', 'warp', 'warpMode', 'on', 'type', 'shape', 'pw'].map((p) => pi(`${k}.${p}`));
+  const ids = ['table', 'pos', 'warp', 'warpMode', 'on', 'type', 'shape', 'pw', 'fmRatio', 'fmIndex', 'fmFeedback'].map((p) => pi(`${k}.${p}`));
   const canvas = h('canvas', { class: 'wave-view', 'aria-hidden': 'true' });
   const POINTS = 160;
   const redraw = drawer(canvas, (ctx, w, hh) => {
     ctx.clearRect(0, 0, w, hh);
     const basic = store.values[ids[5]] === OSC_TYPE.basic;
-    const tableIndex = basic ? CLASSIC_INDEX : store.values[ids[0]];
+    const isFm = store.values[ids[5]] === OSC_TYPE.fm;
+    const tableIndex = basic || isFm ? CLASSIC_INDEX : store.values[ids[0]];
     const data = compute.peekTable(tableIndex);
     const on = store.values[ids[4]] > 0.5;
     if (!data) return;
@@ -69,6 +70,27 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
     const plotW = w - depthX - 4;
     const amp = (hh - depthY) * 0.42;
     const sample = (frameBase: number, ph: number) => data[frameBase + Math.floor(ph * TABLE_SIZE)];
+    if (isFm) {
+      // Two carrier cycles of the real FM waveform (as the knobs are set, before any high-note index limit).
+      const ratio = FM_RATIOS[store.values[ids[8]]] ?? 1;
+      const idx = store.values[ids[9]] ** 2 * FM_MAX_INDEX;
+      const fb = store.values[ids[10]] * Math.PI;
+      const mid = hh / 2;
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = on ? cssVar('--accent') : cssVar('--muted');
+      ctx.beginPath();
+      let last = 0;
+      for (let i = 0; i <= POINTS * 2; i++) {
+        const c = (i / (POINTS * 2)) * 2;
+        last = Math.sin(2 * Math.PI * ratio * c + fb * last);
+        const y = mid - Math.sin(2 * Math.PI * c + idx * last) * mid * 0.7;
+        const x = 2 + (i / (POINTS * 2)) * (w - 4);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      return;
+    }
     if (basic) {
       // One flat cycle: a plain shape has nothing to morph through.
       const shape = store.values[ids[6]];
@@ -132,7 +154,9 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
   compute.onTable(() => redraw());
   const caption = h('span', { class: 'wave-caption' });
   const setCaption = () => {
-    if (store.values[ids[5]] === OSC_TYPE.basic) {
+    if (store.values[ids[5]] === OSC_TYPE.fm) {
+      caption.textContent = `FM ${FM_RATIOS[store.values[ids[8]]] ?? 1}× · index ${Math.round(store.values[ids[9]] * 100)}%`;
+    } else if (store.values[ids[5]] === OSC_TYPE.basic) {
       const shape = store.values[ids[6]];
       caption.textContent =
         shape === SHAPE.square ? `Square ${Math.round((0.05 + 0.9 * store.values[ids[7]]) * 100)}%` : BASIC_SHAPES[shape];
@@ -140,7 +164,7 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
       caption.textContent = tableCaption(store.values[ids[0]], store.values[ids[1]]);
     }
   };
-  for (const i of [0, 1, 5, 6, 7]) store.watch(ids[i], setCaption);
+  for (const i of [0, 1, 5, 6, 7, 8, 9]) store.watch(ids[i], setCaption);
   return h('div', { class: 'wave-wrap' }, canvas, caption);
 }
 

@@ -19,6 +19,9 @@ export const P = {
     type: pi(`osc${o}.type`),
     shape: pi(`osc${o}.shape`),
     pw: pi(`osc${o}.pw`),
+    fmRatio: pi(`osc${o}.fmRatio`),
+    fmIndex: pi(`osc${o}.fmIndex`),
+    fmFeedback: pi(`osc${o}.fmFeedback`),
     table: pi(`osc${o}.table`),
     pos: pi(`osc${o}.pos`),
     warpMode: pi(`osc${o}.warpMode`),
@@ -109,6 +112,7 @@ export const D = {
     pan: destOf(`osc${o}.pan`),
     detune: destOf(`osc${o}.detune`),
     pw: destOf(`osc${o}.pw`),
+    fmIndex: destOf(`osc${o}.fmIndex`),
   })),
   noise: destOf('noise.level'),
   filter: range(FILTER_COUNT).map((f) => ({

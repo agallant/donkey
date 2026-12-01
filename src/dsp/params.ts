@@ -30,8 +30,12 @@ export const MAX_UNISON = 8;
 export const ARP_STEPS = 16;
 
 /** How an oscillator makes its sound. Table is the default so older patches are unchanged. */
-export const OSC_TYPES = ['Basic', 'Table'] as const;
-export const OSC_TYPE = { basic: 0, table: 1 } as const;
+export const OSC_TYPES = ['Basic', 'Table', 'FM'] as const;
+export const OSC_TYPE = { basic: 0, table: 1, fm: 2 } as const;
+/** Modulator-to-carrier frequency ratios for FM oscillators (whole numbers sound harmonic, the rest clangy). */
+export const FM_RATIOS = [0.5, 1, 1.41, 2, 3, 3.5, 4, 5, 6, 7, 8, 10, 12] as const;
+/** Index at full travel, in radians of phase deviation. The knob is squared so the low end is fine-grained. */
+export const FM_MAX_INDEX = 12;
 export const BASIC_SHAPES = ['Sine', 'Triangle', 'Saw', 'Square'] as const;
 export const SHAPE = { sine: 0, triangle: 1, saw: 2, square: 3 } as const;
 
@@ -241,6 +245,7 @@ function buildDests(): DestDef[] {
     d.push({ label: `Osc ${o} Level`, kind: 'param', index: o - 1, param: `osc${o}.level` });
     d.push({ label: `Osc ${o} Pan`, kind: 'param', index: o - 1, param: `osc${o}.pan` });
     d.push({ label: `Osc ${o} Detune`, kind: 'param', index: o - 1, param: `osc${o}.detune` });
+    d.push({ label: `Osc ${o} FM Index`, kind: 'param', index: o - 1, param: `osc${o}.fmIndex` });
     d.push({ label: `Osc ${o} Pulse Width`, kind: 'param', index: o - 1, param: `osc${o}.pw` });
   }
   d.push({ label: 'Noise Level', kind: 'param', index: 0, param: 'noise.level' });
@@ -290,6 +295,9 @@ function buildParams(): ParamDef[] {
     out.push(choice(`${k}.type`, 'Type', OSC_TYPES, OSC_TYPE.table));
     out.push(choice(`${k}.shape`, 'Shape', BASIC_SHAPES, 2));
     out.push(p(`${k}.pw`, 'Pulse Width', 'lin', 0, 1, 0.5));
+    out.push(choice(`${k}.fmRatio`, 'Ratio', FM_RATIOS.map((r) => `×${r}`), 1));
+    out.push(p(`${k}.fmIndex`, 'FM Index', 'lin', 0, 1, 0));
+    out.push(p(`${k}.fmFeedback`, 'Feedback', 'lin', 0, 1, 0));
     out.push(choice(`${k}.table`, 'Wavetable', TABLE_NAMES, 0));
     out.push(p(`${k}.pos`, 'Position', 'lin', 0, 1, 0.5));
     out.push(choice(`${k}.warpMode`, 'Warp Mode', WARP_MODES, 0));

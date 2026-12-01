@@ -152,7 +152,7 @@ export class Engine {
   private syncTables(): void {
     for (let o = 0; o < OSC_COUNT; o++) {
       // Basic oscillators share one small table; only Table oscillators need their wavetable.
-      const index = this.values[TYPE_PARAMS[o]] === OSC_TYPE.basic ? CLASSIC_INDEX : this.values[TABLE_PARAMS[o]];
+      const index = this.values[TYPE_PARAMS[o]] !== OSC_TYPE.table ? CLASSIC_INDEX : this.values[TABLE_PARAMS[o]];
       if (this.sentTables.has(index)) continue;
       this.sentTables.add(index);
       this.compute.table(index).then(
