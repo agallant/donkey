@@ -42,6 +42,34 @@ describe('Store undo / redo', () => {
     expect(s.values[res]).toBeCloseTo(start);
   });
 
+  it('checkpoints again after an undo in the middle of a drag', () => {
+    const s = new Store();
+    const res = pi('f1.res');
+    const start = s.values[res];
+    s.beginDrag();
+    s.set(res, 0.3);
+    s.undo(); // back to start, redo available
+    s.set(res, 0.5); // still dragging
+    expect(s.canRedo).toBe(false);
+    s.endDrag();
+    s.undo();
+    expect(s.values[res]).toBeCloseTo(start);
+  });
+
+  it('keeps one step when a second finger taps another knob mid-drag', () => {
+    const s = new Store();
+    const res = pi('f1.res');
+    const start = s.values[res];
+    s.beginDrag(); // finger A
+    s.set(res, 0.3);
+    s.beginDrag(); // finger B touches another knob…
+    s.endDrag(); // …and lifts without moving
+    s.set(res, 0.6); // finger A carries on
+    s.endDrag();
+    s.undo();
+    expect(s.values[res]).toBeCloseTo(start);
+  });
+
   it('undoes a preset change, restoring the name', () => {
     const s = new Store();
     const before = s.name;

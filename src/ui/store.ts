@@ -33,7 +33,8 @@ export class Store {
   private future: Snapshot[] = [];
   private gestureTimer = 0;
   private inGesture = false;
-  private held = false;
+  /** Controls currently being dragged (several fingers can drag at once). */
+  private drags = 0;
   private heldCaptured = false;
   private historyHooks = new Set<() => void>();
 
@@ -134,7 +135,7 @@ export class Store {
    * checkpoint; a patch load always gets its own.
    */
   private checkpoint(gesture: boolean): void {
-    if (gesture && this.held) {
+    if (gesture && this.drags > 0) {
       // Inside an explicit drag: one checkpoint for the whole drag, however long it pauses.
       if (!this.heldCaptured) {
         this.heldCaptured = true;
@@ -159,17 +160,23 @@ export class Store {
     this.historyHooks.forEach((h) => h());
   }
 
-  /** A control is being dragged: everything until endDrag() undoes as one step. */
+  /**
+   * A control is being dragged: everything until the matching endDrag() undoes as one step.
+   * Overlapping drags (two fingers) share that step; it closes when the last one ends.
+   */
   beginDrag(): void {
-    this.endGesture();
-    this.held = true;
-    this.heldCaptured = false;
+    if (this.drags++ === 0) {
+      this.endGesture();
+      this.heldCaptured = false;
+    }
   }
 
   endDrag(): void {
-    this.held = false;
-    this.heldCaptured = false;
-    this.endGesture();
+    if (this.drags === 0) return;
+    if (--this.drags === 0) {
+      this.heldCaptured = false;
+      this.endGesture();
+    }
   }
 
   private endGesture(): void {
@@ -178,6 +185,8 @@ export class Store {
   }
 
   private apply(snap: Snapshot): void {
+    // After an undo, redo or load mid-drag, the next movement needs a fresh checkpoint.
+    this.heldCaptured = false;
     for (let i = 0; i < PARAM_COUNT; i++) this.values[i] = sanitize(PARAMS[i], snap.values[i]);
     this.name = snap.name;
     this.category = snap.category;
