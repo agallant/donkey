@@ -120,6 +120,7 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
     // never reach it, and the drag (with its undo step) must still end exactly once.
     document.addEventListener('pointerup', end, true);
     document.addEventListener('pointercancel', end, true);
+    document.addEventListener('lostpointercapture', end, true);
     e.preventDefault();
     el.focus({ preventScroll: true });
   });
@@ -127,7 +128,7 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
     if (e.pointerId !== pointer) return;
     // Hidden (e.g. its step panel was switched away) or removed: stop editing and end the drag.
     if (!el.isConnected || el.getClientRects().length === 0) {
-      end(e);
+      finish(e, false);
       return;
     }
     const dy = lastY - e.clientY;
@@ -138,14 +139,16 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
     acc = Math.max(0, Math.min(1, acc + (dy / span) * fine));
     store.set(index, fromNorm(def, acc));
   });
-  const end = (e: PointerEvent) => {
+  /** Ends the drag once. Only a real release (pointerup) can count as a tap or double-tap reset. */
+  const finish = (e: PointerEvent, maybeTap: boolean) => {
     if (e.pointerId !== pointer) return;
     pointer = -1;
     document.removeEventListener('pointerup', end, true);
     document.removeEventListener('pointercancel', end, true);
+    document.removeEventListener('lostpointercapture', end, true);
     el.classList.remove('active');
     store.endDrag();
-    if (moved < 4) {
+    if (maybeTap && moved < 4) {
       const now = performance.now();
       if (now - lastTap < 320) {
         store.set(index, def.def);
@@ -155,6 +158,7 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
       }
     }
   };
+  const end = (e: PointerEvent) => finish(e, e.type === 'pointerup');
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', end);
   // Fires if the knob is hidden or removed mid-drag, so the drag (and its undo step) always ends.
