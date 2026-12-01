@@ -356,9 +356,10 @@ export class Voice {
         const uinc = sc.unInc[u];
         const gl = sc.unL[u];
         const gr = sc.unR[u];
-        // Sidebands stop short of Nyquist: the index fades out as the note climbs (Carson's rule),
-        // so high notes turn into a clean sine instead of aliasing.
-        const fmIdx = fm ? Math.min(fmWanted, Math.max(0, 0.45 / (uinc * fmRatio) - 1)) * INV_TWO_PI : 0;
+        // Sidebands stop short of Nyquist: the carrier plus (index + 1) modulator steps must stay under
+        // 0.45 of the sample rate, so the index fades out as the note climbs and high notes turn into a
+        // clean sine instead of aliasing.
+        const fmIdx = fm ? Math.min(fmWanted, Math.max(0, (0.45 / uinc - 1) / fmRatio - 1)) * INV_TWO_PI : 0;
         const fmInc = uinc * fmRatio;
         // Feedback makes a bright, saw-like modulator: ease it off as harmonics near Nyquist.
         const fmFeedback = fmFeedbackWanted * Math.max(0, Math.min(1, (0.45 / uinc - 2) / 16));
