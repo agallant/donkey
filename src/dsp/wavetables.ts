@@ -4,7 +4,7 @@
 // which keeps high notes free of aliasing.
 
 import { fft } from './fft';
-import { TABLE_NAMES } from './params';
+import { CLASSIC_INDEX, TABLE_NAMES } from './params';
 
 export const TABLE_SIZE = 2048;
 /** Samples per stored frame: one extra guard sample (a copy of sample 0) for interpolation. */
@@ -238,10 +238,18 @@ const DEFS: Record<(typeof TABLE_NAMES)[number], TableDef> = {
   },
 };
 
+/** Basic oscillators: frame 0 sine, 1 triangle, 2 saw (the pulse is made from two saws at play time). */
+const CLASSIC: TableDef = {
+  spectrum(t, cos, sin) {
+    const f = Math.round(t * (FRAMES - 1));
+    for (let h = 1; h < HALF; h++) classicShape(Math.min(f, 2), h, cos, sin, 1);
+  },
+};
+
 /** Builds the full mip-mapped table for one wavetable index. */
 export function buildTable(index: number): Float32Array {
   const name = TABLE_NAMES[index];
-  const def = DEFS[name];
+  const def = index === CLASSIC_INDEX ? CLASSIC : DEFS[name];
   if (!def) throw new Error(`No wavetable ${index}`);
   const out = new Float32Array(TABLE_LENGTH);
   const cos = new Float64Array(HALF);

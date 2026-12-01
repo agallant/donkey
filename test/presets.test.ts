@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PARAMS, pi } from '../src/dsp/params';
 import { FACTORY } from '../src/presets/factory';
 import { checkPatch, parseBank, patchToValues, toBankFile, valuesToPatchValues } from '../src/presets/patch';
-import { allFinite, makeSynth, peak, render, rms, table } from './helpers';
+import { allFinite, loadTables, makeSynth, peak, render, rms } from './helpers';
 
 describe('factory presets', () => {
   it('have unique names and only valid values', () => {
@@ -15,10 +15,7 @@ describe('factory presets', () => {
       const s = makeSynth();
       const values = patchToValues(p);
       s.setAll(values);
-      for (let o = 1; o <= 4; o++) {
-        const index = values[pi(`osc${o}.table`)];
-        s.setTable(index, table(index));
-      }
+      loadTables(s);
       for (const n of [48, 55, 60, 64]) s.noteOn(n, 0.9);
       const { L, R } = render(s, 1.2);
       expect(allFinite(L) && allFinite(R)).toBe(true);

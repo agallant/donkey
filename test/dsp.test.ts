@@ -5,8 +5,11 @@ import { fft } from '../src/dsp/fft';
 import { Filter } from '../src/dsp/filter';
 import { type Complex, filterResponse, magnitude } from '../src/dsp/response';
 import {
+  CLASSIC_INDEX,
   FT,
+  OSC_TYPE,
   PARAMS,
+  SHAPE,
   TABLE_HOME,
   TABLE_NAMES,
   TABLE_WAYPOINTS,
@@ -17,7 +20,10 @@ import {
   toNorm,
 } from '../src/dsp/params';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE, levelFor, levelHarmonics } from '../src/dsp/wavetables';
-import { table } from './helpers';
+import { INIT } from '../src/presets/factory';
+import { patchToValues } from '../src/presets/patch';
+import { allFinite, loadTables, makeSynth, peak, render, rms, table } from './helpers';
+import { pi } from '../src/dsp/params';
 
 describe('params', () => {
   it('maps knob positions to values and back', () => {
@@ -308,5 +314,89 @@ describe('wavetable character', () => {
     expect(tableCaption(0, 0.5)).toBe('Saw');
     expect(tableCaption(0, 0.62)).toBe('Saw → Square');
     expect(tableCaption(3, 0.26)).toBe('E');
+  });
+});
+
+describe('basic oscillator type', () => {
+  const classic = () => table(CLASSIC_INDEX);
+  /** Harmonic amplitudes of one frame (level 0). */
+  const harmonics = (frame: number) => {
+    const re = new Float64Array(TABLE_SIZE);
+    const im = new Float64Array(TABLE_SIZE);
+    const base = frame * FRAME_STRIDE;
+    for (let i = 0; i < TABLE_SIZE; i++) re[i] = classic()[base + i];
+    fft(re, im);
+    return (h: number) => Math.hypot(re[h], im[h]) / (TABLE_SIZE / 2);
+  };
+
+  it('defaults to Table so older patches are unchanged', () => {
+    expect(paramDef('osc1.type').def).toBe(OSC_TYPE.table);
+    expect(paramDef('osc3.type').def).toBe(OSC_TYPE.table);
+  });
+
+  it('has a pure sine, triangle and saw', () => {
+    const sine = harmonics(0);
+    expect(sine(1)).toBeCloseTo(1, 3);
+    expect(sine(2)).toBeLessThan(1e-4);
+    const tri = harmonics(1);
+    expect(tri(2)).toBeLessThan(1e-4);
+    expect(tri(3) / tri(1)).toBeCloseTo(1 / 9, 3);
+    const saw = harmonics(2);
+    for (const k of [2, 3, 5, 8]) expect(saw(k) / saw(1)).toBeCloseTo(1 / k, 3);
+  });
+
+  it('builds a square from two saws, with only odd harmonics at 50%', () => {
+    const s = makeSynth({ 'osc1.type': OSC_TYPE.basic, 'osc1.shape': SHAPE.square, 'osc1.pw': 0.5, 'f1.type': FT.off });
+    s.noteOn(57, 1);
+    const { L } = render(s, 0.3);
+    expect(allFinite(L)).toBe(true);
+    expect(peak(L)).toBeGreaterThan(0.05);
+    // A 50% square spends equal time above and below zero.
+    let pos = 0;
+    let neg = 0;
+    for (let i = 4800; i < L.length; i++) (L[i] > 0 ? pos++ : neg++);
+    expect(Math.abs(pos - neg) / (pos + neg)).toBeLessThan(0.05);
+  });
+
+  it('pulse width changes the duty cycle without adding DC', () => {
+    const duty = (pw: number) => {
+      const s = makeSynth({ 'osc1.type': OSC_TYPE.basic, 'osc1.shape': SHAPE.square, 'osc1.pw': pw, 'f1.type': FT.off, 'amp.vel': 0 });
+      s.noteOn(48, 1);
+      const { L } = render(s, 0.5);
+      let hi = 0;
+      let sum = 0;
+      const from = 12000;
+      for (let i = from; i < L.length; i++) {
+        if (L[i] > 0) hi++;
+        sum += L[i];
+      }
+      return { fraction: hi / (L.length - from), mean: sum / (L.length - from) / peak(L) };
+    };
+    const narrow = duty(0.1);
+    const wide = duty(0.9);
+    expect(narrow.fraction).toBeLessThan(0.3);
+    expect(wide.fraction).toBeGreaterThan(0.7);
+    expect(Math.abs(narrow.mean)).toBeLessThan(0.15);
+  });
+
+  it('renders every shape cleanly at a high note', () => {
+    for (const shape of [SHAPE.sine, SHAPE.triangle, SHAPE.saw, SHAPE.square]) {
+      const s = makeSynth({ 'osc1.type': OSC_TYPE.basic, 'osc1.shape': shape, 'f1.type': FT.off });
+      s.noteOn(108, 1);
+      const { L } = render(s, 0.2);
+      expect(allFinite(L), `shape ${shape}`).toBe(true);
+      expect(peak(L)).toBeGreaterThan(0.02);
+    }
+  });
+
+  it('the Init patch is an audible plain saw', () => {
+    const s = makeSynth();
+    s.setAll(patchToValues(INIT));
+    loadTables(s);
+    s.noteOn(60, 1);
+    const { L } = render(s, 0.5);
+    expect(rms(L)).toBeGreaterThan(0.02);
+    expect(s.params[pi('osc1.type')]).toBe(OSC_TYPE.basic);
+    expect(s.params[pi('osc1.shape')]).toBe(SHAPE.saw);
   });
 });

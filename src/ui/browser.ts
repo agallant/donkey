@@ -150,7 +150,7 @@ export class PresetBrowser {
       const ul = h('ul', { class: 'preset-group' });
       for (const { patch, user } of shown) {
         const current = patch.name === this.store.name;
-        const btn = h('button', { type: 'button', class: 'preset-item', 'aria-current': current ? 'true' : 'false' }, patch.name);
+        const btn = h('button', { type: 'button', class: 'preset-item', 'aria-current': current ? 'true' : 'false' }, patch.category === 'Init' && !user ? 'Init — blank slate (plain saw)' : patch.name);
         btn.addEventListener('click', () => {
           this.load(patch);
           this.render();

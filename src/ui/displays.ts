@@ -1,7 +1,7 @@
 // Canvas displays: the wavetable view on each oscillator and the envelope shape view.
 
 import { Envelope, type EnvParams } from '../dsp/envelope';
-import { WARP, paramDef, pi, tableCaption, toNorm } from '../dsp/params';
+import { BASIC_SHAPES, CLASSIC_INDEX, OSC_TYPE, SHAPE, WARP, paramDef, pi, tableCaption, toNorm } from '../dsp/params';
 import { combine, filterResponse, magnitude } from '../dsp/response';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE } from '../dsp/wavetables';
 import type { Compute } from '../audio/engine';
@@ -51,12 +51,13 @@ function warpPhase(mode: number, warp: number, p: number): number {
 /** Stacked view of a wavetable's frames with the current (warped) frame highlighted. */
 export function waveView(store: Store, compute: Compute, osc: number): HTMLElement {
   const k = `osc${osc}`;
-  const ids = ['table', 'pos', 'warp', 'warpMode', 'on'].map((p) => pi(`${k}.${p}`));
+  const ids = ['table', 'pos', 'warp', 'warpMode', 'on', 'type', 'shape', 'pw'].map((p) => pi(`${k}.${p}`));
   const canvas = h('canvas', { class: 'wave-view', 'aria-hidden': 'true' });
   const POINTS = 160;
   const redraw = drawer(canvas, (ctx, w, hh) => {
     ctx.clearRect(0, 0, w, hh);
-    const tableIndex = store.values[ids[0]];
+    const basic = store.values[ids[5]] === OSC_TYPE.basic;
+    const tableIndex = basic ? CLASSIC_INDEX : store.values[ids[0]];
     const data = compute.peekTable(tableIndex);
     const on = store.values[ids[4]] > 0.5;
     if (!data) return;
@@ -68,6 +69,29 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
     const plotW = w - depthX - 4;
     const amp = (hh - depthY) * 0.42;
     const sample = (frameBase: number, ph: number) => data[frameBase + Math.floor(ph * TABLE_SIZE)];
+    if (basic) {
+      // One flat cycle: a plain shape has nothing to morph through.
+      const shape = store.values[ids[6]];
+      const duty = 0.05 + 0.9 * store.values[ids[7]];
+      const gain = 1 / (2 * Math.max(duty, 1 - duty));
+      const frame = Math.min(shape, SHAPE.saw) * FRAME_STRIDE;
+      const mid = hh / 2;
+      const warp = store.values[ids[2]];
+      const mode = store.values[ids[3]];
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = on ? cssVar('--accent') : cssVar('--muted');
+      ctx.beginPath();
+      for (let i = 0; i <= POINTS; i++) {
+        const p = warpPhase(mode, warp, (i / POINTS) % 1);
+        const v = shape === SHAPE.square ? (sample(frame, p) - sample(frame, (p + duty) % 1)) * gain : sample(frame, p);
+        const x = 2 + (i / POINTS) * (w - 4);
+        const y = mid - v * mid * 0.7;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      return;
+    }
     // Back frames first.
     ctx.lineWidth = 1;
     ctx.strokeStyle = cssVar('--wave-back');
@@ -108,10 +132,15 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
   compute.onTable(() => redraw());
   const caption = h('span', { class: 'wave-caption' });
   const setCaption = () => {
-    caption.textContent = tableCaption(store.values[ids[0]], store.values[ids[1]]);
+    if (store.values[ids[5]] === OSC_TYPE.basic) {
+      const shape = store.values[ids[6]];
+      caption.textContent =
+        shape === SHAPE.square ? `Square ${Math.round((0.05 + 0.9 * store.values[ids[7]]) * 100)}%` : BASIC_SHAPES[shape];
+    } else {
+      caption.textContent = tableCaption(store.values[ids[0]], store.values[ids[1]]);
+    }
   };
-  store.watch(ids[0], setCaption);
-  store.watch(ids[1], setCaption);
+  for (const i of [0, 1, 5, 6, 7]) store.watch(ids[i], setCaption);
   return h('div', { class: 'wave-wrap' }, canvas, caption);
 }
 

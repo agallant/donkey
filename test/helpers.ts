@@ -1,4 +1,4 @@
-import { pi } from '../src/dsp/params';
+import { CLASSIC_INDEX, pi } from '../src/dsp/params';
 import { Synth } from '../src/dsp/synth';
 import { buildTable } from '../src/dsp/wavetables';
 
@@ -24,11 +24,17 @@ export function table(i: number): Float32Array {
 export function makeSynth(params: Record<string, number> = {}, sr = 48000): Synth {
   const s = new Synth(sr, seededRandom(7));
   for (const [id, v] of Object.entries(params)) s.setParam(pi(id), v);
+  loadTables(s);
+  return s;
+}
+
+/** Hands the synth every table its current patch needs (what the engine does after a patch load). */
+export function loadTables(s: Synth): void {
+  s.setTable(CLASSIC_INDEX, table(CLASSIC_INDEX));
   for (let o = 1; o <= 4; o++) {
     const t = s.params[pi(`osc${o}.table`)];
     s.setTable(t, table(t));
   }
-  return s;
 }
 
 /** Renders `seconds` of audio in 128-sample quanta, like the worklet does. */

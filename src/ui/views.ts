@@ -8,11 +8,13 @@ import {
   LFO_COUNT,
   MOD_SLOTS,
   OSC_COUNT,
+  OSC_TYPE,
   PITCH_MOD_RANGE,
+  SHAPE,
   TABLE_HOME,
   pi,
 } from '../dsp/params';
-import { knob, panel, row, select, toggle } from './controls';
+import { knob, panel, row, segmented, select, toggle } from './controls';
 import { envView, responseView, waveView } from './displays';
 import { h } from './dom';
 import { stepsEditor } from './steps';
@@ -29,13 +31,29 @@ export function oscView(store: Store, compute: Compute): HTMLElement {
     tableSelect.querySelector('select')?.addEventListener('change', (e) => {
       store.set(pi(`${k}.pos`), TABLE_HOME[Number((e.target as HTMLSelectElement).value)] ?? 0.5);
     });
+    const shapeSeg = segmented(store, `${k}.shape`, { group: g });
+    const posKnob = knob(store, `${k}.pos`, { group: g });
+    const pwKnob = knob(store, `${k}.pw`, { group: g });
+    // Only show what the chosen type uses: wavetable + position, or shape (+ width for a square).
+    const showFor = () => {
+      const basic = store.values[pi(`${k}.type`)] === OSC_TYPE.basic;
+      tableSelect.hidden = basic;
+      posKnob.hidden = basic;
+      shapeSeg.hidden = !basic;
+      pwKnob.hidden = !(basic && store.values[pi(`${k}.shape`)] === SHAPE.square);
+    };
+    store.watch(pi(`${k}.type`), showFor);
+    store.watch(pi(`${k}.shape`), showFor);
     const body = h(
       'div',
       { class: 'panel-body' },
+      row(segmented(store, `${k}.type`, { group: g })),
+      row(shapeSeg),
       row(tableSelect, select(store, `${k}.warpMode`, { group: g })),
       waveView(store, compute, o),
       row(
-        knob(store, `${k}.pos`, { group: g }),
+        posKnob,
+        pwKnob,
         knob(store, `${k}.warp`, { group: g }),
         knob(store, `${k}.level`, { group: g }),
         knob(store, `${k}.pan`, { group: g }),
