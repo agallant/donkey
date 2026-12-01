@@ -35,7 +35,9 @@ that ties them together. No server, no account: everything runs and stays on you
 - **25 factory presets**, tagged by character (Warm, Wide, Plucky…) with search, tag filters,
   favourites and a recent list, each trimmed to the same loudness (`npm run levels` re-trims after
   edits); presets can name their macros; user presets saved on the device, import/export as JSON, and a
-  "surprise me" randomizer that stays musical.
+  "surprise me" randomizer that stays musical: it can mutate the current sound by an amount you
+  choose or roll a new one, limited to the oscillators, filters, envelopes, matrix, effects and/or the
+  sequence (long-press the 🎲 for its settings).
 - **Playing**: a multi-touch keyboard (strike lower for louder, slide up for pressure, slide
   sideways to glide), pitch bend and mod wheels, hold (sustain), octave shift, XY pads, your
   computer keyboard (A–L, W–P; Z/X for octave) and Web MIDI where the browser supports it.

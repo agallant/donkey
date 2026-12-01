@@ -39,6 +39,7 @@ export class PresetBrowser {
     private store: Store,
     private library: Library,
     private load: (p: Patch) => void,
+    private openRandomizer: () => void = () => undefined,
   ) {
     for (const c of CATEGORIES.slice(1)) this.catSelect.append(h('option', { value: c }, c));
     this.catSelect.value = 'User';
@@ -116,6 +117,18 @@ export class PresetBrowser {
               },
             },
             'Export my presets',
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn',
+              onclick: () => {
+                this.dialog.close();
+                this.openRandomizer();
+              },
+            },
+            'Randomizer…',
           ),
           fileInput,
         ),

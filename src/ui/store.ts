@@ -103,6 +103,12 @@ export class Store {
     this.apply({ values: Float32Array.from(values), name, category, tags: cleanTags(tags), macros: cleanMacros(macros), dirty: false });
   }
 
+  /** Replaces every value as one undoable edit that leaves the preset marked as changed. */
+  edit(values: ArrayLike<number>, name = this.name, category = this.category): void {
+    this.checkpoint(false);
+    this.apply({ values: Float32Array.from(values), name, category, tags: this.tags, macros: this.macroNames, dirty: true });
+  }
+
   // ---- Undo / redo ----------------------------------------------------------------------------
 
   get canUndo(): boolean {

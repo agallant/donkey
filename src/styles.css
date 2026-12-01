@@ -1086,6 +1086,17 @@ input {
   color: var(--muted);
 }
 
+.range {
+  width: 100%;
+  min-height: 44px;
+  accent-color: var(--accent);
+}
+
+.range-value {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .chips-scroll {
   flex: none;
   flex-wrap: nowrap;
