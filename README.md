@@ -10,7 +10,8 @@ that ties them together. No server, no account: everything runs and stays on you
 ## What's in it
 
 - **4 oscillators** per voice. Each is **Basic** (plain sine, triangle, saw or square with
-  pulse width — the Init patch is a plain saw) or **Table**: 14 band-limited, morphable tables (Analog,
+  pulse width — the Init patch is a plain saw), **FM** (two operators: ratio, index, feedback and
+  one-tap starting points like Bell and E-Piano; the index is a mod-matrix target) or **Table**: 14 band-limited, morphable tables (Analog,
   Pulse Width, Harmonic Sweep, Formant, Organ, Sync Sweep, Fold, Phase Dist, Odd / Even,
   Partials, Digital, Comb Saw, Grit, Brass), up to 8-voice unison with detune and stereo spread,
   and warp modes: Bend, Squeeze, Sync, Quantize, FM and ring modulation from the previous

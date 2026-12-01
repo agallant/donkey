@@ -400,3 +400,81 @@ describe('basic oscillator type', () => {
     expect(s.params[pi('osc1.shape')]).toBe(SHAPE.saw);
   });
 });
+
+describe('FM oscillator type', () => {
+  /** Level of one frequency in a mono signal (single-bin DFT over a Hann window). */
+  const level = (x: Float32Array, freq: number, sr = 48000) => {
+    let re = 0;
+    let im = 0;
+    for (let i = 0; i < x.length; i++) {
+      const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / x.length);
+      re += x[i] * w * Math.cos((2 * Math.PI * freq * i) / sr);
+      im -= x[i] * w * Math.sin((2 * Math.PI * freq * i) / sr);
+    }
+    return (2 * Math.hypot(re, im)) / x.length;
+  };
+  const voice = (extra: Record<string, number>, note = 57) => {
+    const s = makeSynth({
+      'osc1.type': OSC_TYPE.fm,
+      'f1.type': FT.off,
+      'amp.vel': 0,
+      'env1.attack': 0.001,
+      'env1.sustain': 1,
+      ...extra,
+    });
+    s.noteOn(note, 1);
+    const { L } = render(s, 0.6);
+    return L.subarray(12000);
+  };
+  const f0 = 220; // note 57
+
+  it('is a pure sine at index 0, whatever the ratio', () => {
+    for (const ratio of [1, 3.5]) {
+      const x = voice({ 'osc1.fmRatio': ratio === 1 ? 1 : 5, 'osc1.fmIndex': 0 });
+      const fund = level(x, f0);
+      expect(fund).toBeGreaterThan(0.01);
+      expect(level(x, 2 * f0) / fund).toBeLessThan(0.01);
+      expect(level(x, 3 * f0) / fund).toBeLessThan(0.01);
+    }
+  });
+
+  it('adds sidebands spaced at the modulator frequency as the index rises', () => {
+    // Ratio ×2: sidebands at f0 ± 2·f0 …, so energy lands on 2·f0 and 3·f0 etc.
+    const clean = voice({ 'osc1.fmRatio': 3, 'osc1.fmIndex': 0 });
+    const bright = voice({ 'osc1.fmRatio': 3, 'osc1.fmIndex': 0.6 });
+    const side = level(bright, 3 * f0);
+    expect(side).toBeGreaterThan(level(clean, 3 * f0) * 20);
+    expect(level(bright, 2 * f0), 'no energy off the sideband lattice').toBeLessThan(side * 0.05);
+  });
+
+  it('feedback changes the sound, with everything else the same', () => {
+    const without = voice({ 'osc1.fmIndex': 0.5, 'osc1.fmFeedback': 0 });
+    const withFb = voice({ 'osc1.fmIndex': 0.5, 'osc1.fmFeedback': 0.9 });
+    expect(allFinite(withFb)).toBe(true);
+    let diff = 0;
+    for (let i = 0; i < without.length; i++) diff += Math.abs(without[i] - withFb[i]);
+    expect(diff / without.length).toBeGreaterThan(0.002);
+  });
+
+  it('ignores a leftover ring-mod warp setting instead of going silent', () => {
+    const x = voice({ 'osc1.warpMode': 6, 'osc1.warp': 1, 'osc4.on': 0, 'osc1.fmIndex': 0.3 });
+    expect(peak(x)).toBeGreaterThan(0.02);
+  });
+
+  it('fades the index out on high notes so it cannot alias', () => {
+    const x = voice({ 'osc1.fmRatio': 8, 'osc1.fmIndex': 1, 'osc1.fmFeedback': 1 }, 108);
+    expect(allFinite(x)).toBe(true);
+    const f = 440 * Math.pow(2, (108 - 69) / 12);
+    // The index has faded away entirely, leaving the clean carrier (a full-scale sine reads ~0.025 through the window).
+    expect(level(x, f)).toBeGreaterThan(0.02);
+    // Nothing folded back below the fundamental.
+    expect(level(x, f / 2)).toBeLessThan(0.002);
+    expect(level(x, f * 1.5)).toBeLessThan(0.002);
+  });
+
+  it('stays finite and bounded at maximum settings with unison', () => {
+    const x = voice({ 'osc1.fmIndex': 1, 'osc1.fmFeedback': 1, 'osc1.unison': 8, 'osc1.fmRatio': 12 }, 36);
+    expect(allFinite(x)).toBe(true);
+    expect(peak(x)).toBeLessThan(2);
+  });
+});

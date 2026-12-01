@@ -138,6 +138,17 @@ input {
   display: none !important;
 }
 
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  padding: 0 12px;
+  font-size: 13px;
+}
+
 /* Segmented choice (oscillator type, basic shape) */
 .seg {
   display: flex;
