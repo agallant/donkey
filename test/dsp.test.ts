@@ -4,7 +4,18 @@ import { Envelope, Stage } from '../src/dsp/envelope';
 import { fft } from '../src/dsp/fft';
 import { Filter } from '../src/dsp/filter';
 import { type Complex, filterResponse, magnitude } from '../src/dsp/response';
-import { FT, PARAMS, TABLE_NAMES, formatValue, fromNorm, paramDef, toNorm } from '../src/dsp/params';
+import {
+  FT,
+  PARAMS,
+  TABLE_HOME,
+  TABLE_NAMES,
+  TABLE_WAYPOINTS,
+  formatValue,
+  fromNorm,
+  paramDef,
+  tableCaption,
+  toNorm,
+} from '../src/dsp/params';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE, levelFor, levelHarmonics } from '../src/dsp/wavetables';
 import { table } from './helpers';
 
@@ -232,5 +243,70 @@ describe('filter response', () => {
       for (let i = n / 2; i < n; i++) pk = Math.max(pk, Math.abs(L[i]));
       expect(pk / 0.05, `type ${type}`).toBeCloseTo(magnitude(filterResponse(type, 1200, 0.5, 0.3, 800, sr)), 1);
     }
+  });
+});
+
+describe('wavetable character', () => {
+  const spectrum = (t: number, pos: number) => {
+    const d = table(t);
+    const fpos = pos * (FRAMES - 1);
+    const fi = Math.min(FRAMES - 2, Math.floor(fpos));
+    const fr = fpos - fi;
+    const re = new Float64Array(TABLE_SIZE);
+    const im = new Float64Array(TABLE_SIZE);
+    for (let i = 0; i < TABLE_SIZE; i++) re[i] = d[fi * FRAME_STRIDE + i] * (1 - fr) + d[(fi + 1) * FRAME_STRIDE + i] * fr;
+    fft(re, im);
+    return Array.from({ length: 40 }, (_, k) => Math.hypot(re[k + 1], im[k + 1]));
+  };
+  const sineShare = (a: number[]) => a[0] ** 2 / a.reduce((s, x) => s + x * x, 0);
+  const cosine = (a: number[], f: (k: number) => number) => {
+    const b = a.map((_, i) => f(i + 1));
+    return a.reduce((s, x, i) => s + x * b[i], 0) / Math.sqrt(a.reduce((s, x) => s + x * x, 0) * b.reduce((s, x) => s + x * x, 0));
+  };
+
+  it('only Analog starts as a plain sine', () => {
+    TABLE_NAMES.forEach((name, t) => {
+      if (name === 'Analog') return;
+      expect(sineShare(spectrum(t, 0)), `${name} at 0%`).toBeLessThan(0.9);
+    });
+  });
+
+  it('keeps pure sine, triangle, saw and square at the Analog landmarks', () => {
+    expect(sineShare(spectrum(0, 0))).toBeGreaterThan(0.99);
+    expect(cosine(spectrum(0, 0.25), (k) => (k % 2 ? 1 / (k * k) : 0))).toBeGreaterThan(0.99);
+    expect(cosine(spectrum(0, 0.5), (k) => 1 / k)).toBeGreaterThan(0.99);
+    expect(cosine(spectrum(0, 0.75), (k) => (k % 2 ? 1 / k : 0))).toBeGreaterThan(0.99);
+  });
+
+  it('opens up steadily from mellow to blaring in the Brass table', () => {
+    const t = TABLE_NAMES.indexOf('Brass');
+    const centroid = (p: number) => {
+      const a = spectrum(t, p);
+      const e = a.reduce((s, x) => s + x * x, 0);
+      return a.reduce((s, x, k) => s + (k + 1) * x * x, 0) / e;
+    };
+    let prev = 0;
+    for (const p of [0, 0.2, 0.4, 0.6, 0.8, 1]) {
+      const c = centroid(p);
+      expect(c).toBeGreaterThan(prev);
+      prev = c;
+    }
+    expect(centroid(1)).toBeGreaterThan(centroid(0) * 1.5);
+  });
+
+  it('has a home position and landmarks for every table', () => {
+    expect(TABLE_HOME.length).toBe(TABLE_NAMES.length);
+    expect(TABLE_WAYPOINTS.length).toBe(TABLE_NAMES.length);
+    TABLE_HOME.forEach((h) => expect(h >= 0 && h <= 1).toBe(true));
+    TABLE_WAYPOINTS.forEach((pts, i) => {
+      expect(pts.length, TABLE_NAMES[i]).toBeGreaterThan(1);
+      pts.forEach((p, k) => k > 0 && expect(p.at).toBeGreaterThan(pts[k - 1].at));
+    });
+  });
+
+  it('captions a position by the nearest landmark, or the span it is between', () => {
+    expect(tableCaption(0, 0.5)).toBe('Saw');
+    expect(tableCaption(0, 0.62)).toBe('Saw → Square');
+    expect(tableCaption(3, 0.26)).toBe('E');
   });
 });

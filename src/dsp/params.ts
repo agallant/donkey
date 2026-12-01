@@ -46,6 +46,54 @@ export const TABLE_NAMES = [
   'Brass',
 ] as const;
 
+/** Where a table sounds best to start from: applied when you pick the table. */
+export const TABLE_HOME: readonly number[] = [
+  0.5, // Analog: a saw
+  0, // Pulse Width: a square
+  0.6, // Harmonic Sweep: fairly bright
+  0.25, // Formant: "E"
+  0.5, // Organ: full
+  0.3, // Sync Sweep
+  0.35, // Fold
+  0.3, // Phase Dist
+  0.25, // Odd / Even
+  0.35, // Partials
+  0.5, // Digital
+  0.4, // Comb Saw
+  0.2, // Grit
+  0.55, // Brass
+];
+
+/** Named points along each table's Position travel, for the caption under the wave view. */
+export const TABLE_WAYPOINTS: readonly (readonly { at: number; name: string }[])[] = [
+  [{ at: 0, name: 'Sine' }, { at: 0.25, name: 'Triangle' }, { at: 0.5, name: 'Saw' }, { at: 0.75, name: 'Square' }, { at: 1, name: 'Narrow pulse' }],
+  [{ at: 0, name: 'Square 50%' }, { at: 0.5, name: 'Pulse 26%' }, { at: 1, name: 'Pulse 2%' }],
+  [{ at: 0, name: 'Dark' }, { at: 1, name: 'Bright' }],
+  [{ at: 0, name: 'A' }, { at: 0.25, name: 'E' }, { at: 0.5, name: 'I' }, { at: 0.75, name: 'O' }, { at: 1, name: 'U' }],
+  [{ at: 0, name: 'Mellow' }, { at: 0.25, name: 'Hollow' }, { at: 0.5, name: 'Full' }, { at: 0.75, name: 'Rock' }, { at: 1, name: 'Bright' }],
+  [{ at: 0, name: 'Saw' }, { at: 1, name: 'Hard sync ×8' }],
+  [{ at: 0, name: 'Soft fold' }, { at: 1, name: 'Heavy fold' }],
+  [{ at: 0, name: 'Soft' }, { at: 1, name: 'Resonant' }],
+  [{ at: 0, name: 'Odd harmonics' }, { at: 0.5, name: 'All (saw)' }, { at: 1, name: 'Even harmonics' }],
+  [{ at: 0, name: 'Low partials' }, { at: 1, name: 'High partials' }],
+  [{ at: 0, name: 'Fine steps' }, { at: 1, name: 'Coarse steps' }],
+  [{ at: 0, name: 'Dense comb' }, { at: 1, name: 'Sparse comb' }],
+  [{ at: 0, name: 'Rough A' }, { at: 0.33, name: 'Rough B' }, { at: 0.67, name: 'Rough C' }, { at: 1, name: 'Rough D' }],
+  [{ at: 0, name: 'Mellow' }, { at: 0.5, name: 'Open' }, { at: 1, name: 'Blaring' }],
+];
+
+/** "Saw" when the position is on a named point, otherwise "Saw → Square". */
+export function tableCaption(table: number, pos: number): string {
+  const pts = TABLE_WAYPOINTS[table] ?? [];
+  if (!pts.length) return '';
+  let nearest = pts[0];
+  for (const p of pts) if (Math.abs(p.at - pos) < Math.abs(nearest.at - pos)) nearest = p;
+  if (Math.abs(nearest.at - pos) <= 0.035) return nearest.name;
+  const before = [...pts].reverse().find((p) => p.at < pos) ?? pts[0];
+  const after = pts.find((p) => p.at > pos) ?? pts[pts.length - 1];
+  return before === after ? before.name : `${before.name} → ${after.name}`;
+}
+
 export const WARP_MODES = ['Off', 'Bend', 'Squeeze', 'Sync', 'Quantize', 'FM ← prev', 'Ring ← prev'] as const;
 export const WARP = { off: 0, bend: 1, squeeze: 2, sync: 3, quantize: 4, fm: 5, ring: 6 } as const;
 export const OSC_ROUTES = ['Filter 1', 'Filter 2', 'Both', 'Direct'] as const;

@@ -1,7 +1,7 @@
 // Canvas displays: the wavetable view on each oscillator and the envelope shape view.
 
 import { Envelope, type EnvParams } from '../dsp/envelope';
-import { WARP, paramDef, pi, toNorm } from '../dsp/params';
+import { WARP, paramDef, pi, tableCaption, toNorm } from '../dsp/params';
 import { combine, filterResponse, magnitude } from '../dsp/response';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE } from '../dsp/wavetables';
 import type { Compute } from '../audio/engine';
@@ -106,7 +106,13 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
   });
   for (const i of ids) store.watch(i, redraw);
   compute.onTable(() => redraw());
-  return canvas;
+  const caption = h('span', { class: 'wave-caption' });
+  const setCaption = () => {
+    caption.textContent = tableCaption(store.values[ids[0]], store.values[ids[1]]);
+  };
+  store.watch(ids[0], setCaption);
+  store.watch(ids[1], setCaption);
+  return h('div', { class: 'wave-wrap' }, canvas, caption);
 }
 
 /** Envelope shape (gate held for a moment, then released). */

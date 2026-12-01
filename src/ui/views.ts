@@ -9,6 +9,7 @@ import {
   MOD_SLOTS,
   OSC_COUNT,
   PITCH_MOD_RANGE,
+  TABLE_HOME,
   pi,
 } from '../dsp/params';
 import { knob, panel, row, select, toggle } from './controls';
@@ -22,10 +23,16 @@ export function oscView(store: Store, compute: Compute): HTMLElement {
   for (let o = 1; o <= OSC_COUNT; o++) {
     const k = `osc${o}`;
     const g = `Osc ${o}`;
+    const tableSelect = select(store, `${k}.table`, { group: g });
+    // Picking a table starts it at its own home position (a saw for Analog, "E" for Formant…),
+    // not wherever the previous table's Position happened to be.
+    tableSelect.querySelector('select')?.addEventListener('change', (e) => {
+      store.set(pi(`${k}.pos`), TABLE_HOME[Number((e.target as HTMLSelectElement).value)] ?? 0.5);
+    });
     const body = h(
       'div',
       { class: 'panel-body' },
-      row(select(store, `${k}.table`, { group: g }), select(store, `${k}.warpMode`, { group: g })),
+      row(tableSelect, select(store, `${k}.warpMode`, { group: g })),
       waveView(store, compute, o),
       row(
         knob(store, `${k}.pos`, { group: g }),
