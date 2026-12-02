@@ -15,7 +15,8 @@ function load(): RandomOptions {
   return {
     mode: saved?.mode === 'roll' ? 'roll' : 'mutate',
     amount: typeof saved?.amount === 'number' && saved.amount >= 0 && saved.amount <= 1 ? saved.amount : DEFAULT_RANDOM.amount,
-    sections: sections && sections.length ? sections : DEFAULT_RANDOM.sections,
+    // A saved empty selection is a choice the user made: keep it (the default is only for a missing or invalid one).
+    sections: sections ?? DEFAULT_RANDOM.sections,
   };
 }
 

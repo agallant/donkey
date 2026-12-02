@@ -155,6 +155,10 @@ export function startApp(root: HTMLElement): void {
     () => randomizer.open(),
   );
   const randomizer = new RandomizerDialog(store);
+  // A long press suppresses the click that follows it; if that click never arrives, don't let the flag outlive the dialog.
+  randomizer.dialog.addEventListener('close', () => {
+    diceHeld = false;
+  });
   const nameEl = h('span', { class: 'preset-name-text' });
   const catEl = h('span', { class: 'preset-cat' });
   const renderName = () => {

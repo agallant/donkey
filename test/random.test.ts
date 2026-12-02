@@ -39,6 +39,19 @@ describe('randomizer', () => {
     expect(changed(start, out)).toEqual([]);
   });
 
+  it('mutating by 0 leaves even an empty sequence and a silent patch alone', () => {
+    const silent = patchToValues({ values: { 'osc1.on': 0, 'osc2.on': 1, 'osc2.level': 0, 'osc1.level': 0.75 } });
+    for (let s = 1; s <= 16; s++) silent[pi(`arp.s${s}.on`)] = 0;
+    const out = randomize(silent, { mode: 'mutate', amount: 0, sections: [...SECTIONS] }, seededRandom(2));
+    expect(changed(silent, out)).toEqual([]);
+  });
+
+  it('lifts the oscillator that is actually on when everything playing is silent', () => {
+    const silent = patchToValues({ values: { 'osc1.on': 0, 'osc1.level': 0.75, 'osc2.on': 1, 'osc2.level': 0 } });
+    const out = randomize(silent, { mode: 'mutate', amount: 0.01, sections: ['osc'] }, seededRandom(2));
+    expect(out[pi('osc2.level')]).toBeGreaterThan(0.2);
+  });
+
   it('a bigger amount strays further', () => {
     const start = patchToValues({ values: { 'f1.cutoff': 900, 'f1.res': 0.3, 'env1.attack': 0.2, 'env1.decay': 0.5, 'lfo1.rate': 2 } });
     const distance = (amount: number) => {

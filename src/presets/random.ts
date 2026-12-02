@@ -73,6 +73,8 @@ export function randomize(current: Float32Array, opts: RandomOptions = DEFAULT_R
   const v = current.slice();
   const sections = new Set(opts.sections);
   const amount = Math.max(0, Math.min(1, opts.amount));
+  // Mutating by nothing changes nothing: no nudges and no safety adjustments either.
+  if (opts.mode === 'mutate' && amount === 0) return v;
   const set = (id: string, x: number) => {
     v[pi(id)] = x;
   };
@@ -361,7 +363,12 @@ function keepMusical(v: Float32Array, sections: ReadonlySet<Section>): void {
       set('osc1.on', 1);
       sum = get('osc1.level');
     }
-    if (get('osc1.level') < 0.3 && sum < 0.6) set('osc1.level', 0.6);
+    // If what is playing is nearly silent, lift the first oscillator that is actually on.
+    const first = [1, 2, 3, 4].find((o) => get(`osc${o}.on`) > 0.5) ?? 1;
+    if (get(`osc${first}.level`) < 0.3 && sum < 0.6) {
+      sum += 0.6 - get(`osc${first}.level`);
+      set(`osc${first}.level`, 0.6);
+    }
     if (sum > 1.5) {
       const k = 1.5 / sum;
       for (let o = 1; o <= OSC_COUNT; o++) if (get(`osc${o}.on`) > 0.5) set(`osc${o}.level`, get(`osc${o}.level`) * k);
