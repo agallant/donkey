@@ -27,7 +27,9 @@ export const LFO_COUNT = 4;
 export const MOD_SLOTS = 16;
 export const MAX_VOICES = 16;
 export const MAX_UNISON = 8;
-export const ARP_STEPS = 16;
+/** Longest step pattern; patterns default to 16 steps. */
+export const ARP_STEPS = 32;
+export const ARP_DEFAULT_STEPS = 16;
 
 /** How an oscillator makes its sound. Table is the default so older patches are unchanged. */
 export const OSC_TYPES = ['Basic', 'Table', 'FM', 'Additive'] as const;
@@ -180,7 +182,7 @@ export function syncBeats(index: number): number {
 }
 
 export const VOICE_MODES = ['Poly', 'Mono', 'Legato'] as const;
-export const ARP_MODES = ['Off', 'Up', 'Down', 'Up-Down', 'Random', 'As Played', 'Chord'] as const;
+export const ARP_MODES = ['Off', 'Up', 'Down', 'Up-Down', 'Random', 'As Played', 'Chord', 'Seq'] as const;
 
 export const DIST_TYPES = ['Soft', 'Hard', 'Fold', 'Tube', 'Crush'] as const;
 
@@ -391,11 +393,15 @@ function buildParams(): ParamDef[] {
   out.push(p('arp.swing', 'Swing', 'lin', 0, 0.75, 0));
   out.push(bool('arp.latch', 'Latch', false));
   // Step pattern laid over the arpeggio: rests, per-step transpose and accent.
-  out.push(p('arp.steps', 'Steps', 'int', 1, ARP_STEPS, ARP_STEPS));
+  out.push(p('arp.steps', 'Steps', 'int', 1, ARP_STEPS, ARP_DEFAULT_STEPS));
   for (let s = 1; s <= ARP_STEPS; s++) {
     out.push(bool(`arp.s${s}.on`, 'Play', true));
     out.push(p(`arp.s${s}.tr`, 'Transpose', 'int', -24, 24, 0, { unit: 'st', bipolar: true }));
     out.push(p(`arp.s${s}.vel`, 'Velocity', 'lin', 0, 1, 1));
+    out.push(p(`arp.s${s}.gate`, 'Gate', 'lin', 0.1, 1, 1));
+    out.push(p(`arp.s${s}.prob`, 'Chance', 'lin', 0, 1, 1));
+    out.push(p(`arp.s${s}.rat`, 'Repeats', 'int', 1, 4, 1));
+    out.push(bool(`arp.s${s}.tie`, 'Tie', false));
   }
 
   // Effects run on the main thread's audio graph, not in the worklet.

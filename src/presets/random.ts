@@ -4,7 +4,6 @@
 
 import {
   ADDITIVE_SHAPES,
-  ARP_STEPS,
   DEST_NAMES,
   FM_RATIOS,
   FT,
@@ -239,6 +238,11 @@ function rollEnvelopes(
 const MOD_SOURCES = ['Env 3', 'LFO 1', 'LFO 2', 'Velocity', 'X 1', 'Y 1', 'Mod Wheel', 'Random'];
 const MOD_TARGETS = DEST_NAMES.filter((n) => /Position|Warp|Cutoff|Resonance|Pan|FM Index|Pulse Width/.test(n) && !/Osc 4|F2/.test(n));
 
+/** Cutoff is easy to close completely, so routings to it stay moderate. */
+function safeAmount(dst: number, amt: number): number {
+  return /Cutoff/.test(DEST_NAMES[dst] ?? '') ? Math.max(-0.3, Math.min(0.3, amt)) : amt;
+}
+
 function rollMatrix(
   set: (id: string, x: number) => void,
   pick: <T>(xs: readonly T[]) => T,
@@ -249,8 +253,9 @@ function rollMatrix(
   const slots = 1 + Math.floor(rnd() * (2 + amount * 4));
   for (let s = 1; s <= slots; s++) {
     set(`mod${s}.src`, SOURCES.indexOf(pick(MOD_SOURCES) as (typeof SOURCES)[number]));
-    set(`mod${s}.dst`, DEST_NAMES.indexOf(pick(MOD_TARGETS)));
-    set(`mod${s}.amt`, range(-0.3 - amount * 0.3, 0.3 + amount * 0.3));
+    const dst = DEST_NAMES.indexOf(pick(MOD_TARGETS));
+    set(`mod${s}.dst`, dst);
+    set(`mod${s}.amt`, safeAmount(dst, range(-0.3 - amount * 0.3, 0.3 + amount * 0.3)));
   }
 }
 
@@ -269,6 +274,7 @@ function mutateMatrix(
     active++;
     v[amt(s)] = Math.max(-1, Math.min(1, v[amt(s)] + gauss() * amount * 0.4));
     if (chance(amount * 0.2)) v[pi(`mod${s}.dst`)] = DEST_NAMES.indexOf(pick(MOD_TARGETS));
+    if (amount > 0) v[amt(s)] = safeAmount(v[pi(`mod${s}.dst`)], v[amt(s)]);
     if (chance(amount * 0.1)) v[amt(s)] = 0; // drop a routing
   }
   // A big mutation may add a routing in a free slot.
@@ -277,7 +283,7 @@ function mutateMatrix(
       if (v[amt(s)] !== 0) continue;
       v[pi(`mod${s}.src`)] = SOURCES.indexOf(pick(MOD_SOURCES) as (typeof SOURCES)[number]);
       v[pi(`mod${s}.dst`)] = DEST_NAMES.indexOf(pick(MOD_TARGETS));
-      v[amt(s)] = (rnd() * 2 - 1) * (0.2 + amount * 0.3);
+      v[amt(s)] = safeAmount(v[pi(`mod${s}.dst`)], (rnd() * 2 - 1) * (0.2 + amount * 0.3));
       break;
     }
   }
@@ -305,9 +311,10 @@ function rollSequence(
   chance: (p: number) => boolean,
   amount: number,
 ): void {
-  set('arp.steps', pick([8, 12, 16, 16]));
+  const steps = pick([8, 12, 16, 16, 24, 32]);
+  set('arp.steps', steps);
   let on = 0;
-  for (let s = 1; s <= ARP_STEPS; s++) {
+  for (let s = 1; s <= steps; s++) {
     const play = s === 1 || chance(0.7);
     set(`arp.s${s}.on`, play ? 1 : 0);
     if (play) on++;

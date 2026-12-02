@@ -99,10 +99,12 @@ describe('randomizer', () => {
       s.setAll(out);
       loadTables(s);
       s.noteOn(52, 0.9);
-      const { L } = render(s, 1.5);
+      const { L } = render(s, 2);
       expect(allFinite(L)).toBe(true);
-      expect(rms(L), `roll ${n} audible`).toBeGreaterThan(0.001);
+      // Slow attacks make the first moments quiet, so judge by the loudest part.
+      expect(peak(L), `roll ${n} audible`).toBeGreaterThan(0.01);
       expect(peak(L)).toBeLessThan(3);
+      expect(rms(L), `roll ${n} sustained`).toBeGreaterThan(0.0005);
     }
   });
 
