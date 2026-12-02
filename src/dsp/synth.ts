@@ -71,8 +71,8 @@ export class Synth implements VoiceHost {
     stepTie: new Float32Array(ARP_STEPS),
     onCycle: (first) => this.onArpCycle(first),
   };
-  // The arp's note-offs match by note alone: whichever channel its note came from, it ends.
-  private arpOut: ArpOutput = { on: (n, v, ch = 0) => this.play(n, v, 'arp', ch), off: (n) => this.stop(n) };
+  // The arp ends only the notes it started, on the channel they came from.
+  private arpOut: ArpOutput = { on: (n, v, ch = 0) => this.play(n, v, 'arp', ch), off: (n, ch = 0) => this.stop(n, ch, 'arp') };
   private loadedTables = new Set<number>();
 
   constructor(
@@ -243,7 +243,7 @@ export class Synth implements VoiceHost {
       for (let i = 0; i < count; i++) {
         const v = this.voices[i];
         // Another MIDI channel's note on the same key is a different note.
-        if (v.active && v.note === note && v.channel === channel) {
+        if (v.active && v.note === note && v.channel === channel && v.source === source) {
           voice = v;
           break;
         }
@@ -252,6 +252,7 @@ export class Synth implements VoiceHost {
       if (!voice) voice = this.steal(count);
       voice.start(this, note, velocity, this.lastNote, true, ++this.order, this.alternate, mask);
       voice.channel = channel;
+      voice.source = source;
     } else {
       this.stack = this.stack.filter((h) => !(h.note === note && h.channel === channel));
       this.stack.push({ note, velocity, partMask: mask, channel });
@@ -277,11 +278,11 @@ export class Synth implements VoiceHost {
   }
 
   /** Ends a note; `channel` -1 ends it whichever MIDI channel it came from. */
-  private stop(note: number, channel = -1): void {
+  private stop(note: number, channel = -1, source?: 'direct' | 'arp'): void {
     const mode = this.params[P.voiceMode];
     const same = (h: { note: number; channel: number }) => h.note === note && (channel < 0 || h.channel === channel);
     if (mode === 0) {
-      for (const v of this.voices) if (v.gate && same(v)) v.release();
+      for (const v of this.voices) if (v.gate && same(v) && (!source || v.source === source)) v.release();
       return;
     }
     const top = this.stack[this.stack.length - 1];

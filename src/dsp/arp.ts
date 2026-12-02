@@ -36,7 +36,7 @@ export interface ArpSettings {
 export interface ArpOutput {
   /** `channel` is the MIDI channel the key came from (0 when it didn't come from MIDI). */
   on(note: number, velocity: number, channel?: number): void;
-  off(note: number): void;
+  off(note: number, channel?: number): void;
 }
 
 interface Held {
@@ -59,7 +59,7 @@ export class Arp {
   private held: Held[] = [];
   /** Keys physically down right now (differs from held when latched). */
   private down = new Set<number>();
-  private sounding: number[] = [];
+  private sounding: { note: number; channel: number }[] = [];
   /** Pattern position (drives swing and the step pattern). */
   private step = 0;
   /** Position within the pattern (restarts at 0 on each pass, whatever the pattern's length). */
@@ -118,7 +118,7 @@ export class Arp {
   }
 
   private silence(out: ArpOutput): void {
-    for (const n of this.sounding) out.off(n);
+    for (const n of this.sounding) out.off(n.note, n.channel);
     this.sounding = [];
     this.toOff = -1;
     this.tied = false;
@@ -183,11 +183,11 @@ export class Arp {
       if (this.repeats > 0) {
         // The next repeat of a ratcheted step: same notes again.
         this.repeats--;
-        for (const n of this.sounding) out.off(n);
+        for (const n of this.sounding) out.off(n.note, n.channel);
         this.sounding = [];
         for (const h of this.repeatNotes) {
           out.on(h.note, h.velocity, h.channel);
-          this.sounding.push(h.note);
+          this.sounding.push({ note: h.note, channel: h.channel });
         }
         this.toNext = this.repeatLen;
         // The last repeat of a tied step stays open across the step boundary.
@@ -222,8 +222,8 @@ export class Arp {
   /** Releases the sounding notes, except any the next step keeps going because of a tie. */
   private release(out: ArpOutput, keep: ReadonlySet<number> = new Set()): void {
     this.sounding = this.sounding.filter((n) => {
-      if (keep.has(n)) return true;
-      out.off(n);
+      if (keep.has(keyId(n.note, n.channel))) return true;
+      out.off(n.note, n.channel);
       return false;
     });
   }
@@ -265,12 +265,12 @@ export class Arp {
     }
     const tie = Boolean(s.stepTie?.[ps]) && notes.length > 0;
     // Tied notes carry over when the next step plays the same pitch; anything else is released.
-    const keep = wasTied ? new Set(notes.map((n) => n.note)) : new Set<number>();
+    const keep = wasTied ? new Set(notes.map((n) => keyId(n.note, n.channel))) : new Set<number>();
     this.release(out, keep);
     for (const n of notes) {
-      if (!this.sounding.includes(n.note)) {
+      if (!this.sounding.some((s) => s.note === n.note && s.channel === n.channel)) {
         out.on(n.note, n.velocity, n.channel);
-        this.sounding.push(n.note);
+        this.sounding.push({ note: n.note, channel: n.channel });
       }
     }
     this.repeatNotes = notes;

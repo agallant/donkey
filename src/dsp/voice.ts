@@ -121,6 +121,8 @@ export class Voice {
   partMask = 1;
   /** The MIDI channel this note came from (0 when it didn't come from MIDI). */
   channel = 0;
+  /** Whether the note was played directly or by the arpeggiator. */
+  source: 'direct' | 'arp' = 'direct';
 
   start(host: VoiceHost, note: number, velocity: number, from: number, retrigger: boolean, order: number, alternate: number, partMask = 1): void {
     const p = host.params;

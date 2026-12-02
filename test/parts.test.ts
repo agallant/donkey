@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ArpMode } from '../src/dsp/arp';
+import { Arp, ArpMode } from '../src/dsp/arp';
 import { FT, OSC_TYPE, PARAMS } from '../src/dsp/params';
 import { allFinite, makeSynth, peak, render, rms } from './helpers';
 
@@ -99,6 +99,31 @@ describe('parts', () => {
       render(s, 0.5);
       expect(channels.length).toBeGreaterThan(0);
       expect(new Set(channels)).toEqual(new Set([1]));
+    });
+
+    it('an arpeggiated chord keeps the same pitch on two channels as two notes', () => {
+      const arp = new Arp();
+      arp.keyDown(60, 1, false, 1);
+      arp.keyDown(60, 1, false, 2);
+      const events: string[] = [];
+      const out = { on: (n: number, _v: number, ch = 0) => void events.push(`on${n}/${ch}`), off: (n: number, ch = 0) => void events.push(`off${n}/${ch}`) };
+      const settings = {
+        mode: ArpMode.chord, beats: 0.25, octaves: 1, gate: 0.5, swing: 0, latch: false, tempo: 120, steps: 1,
+        stepOn: [1], stepTranspose: [0], stepVelocity: [1],
+      };
+      arp.process(100, 48000, settings, out);
+      expect(events).toEqual(['on60/1', 'on60/2']);
+      arp.process(48000, 48000, settings, out);
+      expect(events).toContain('off60/1');
+      expect(events).toContain('off60/2');
+    });
+
+    it('an arp note-off leaves a directly played note on the same pitch alone', () => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'arp.mode': ArpMode.up, 'global.tempo': 240 });
+      s.noteOn(60, 1, 1);
+      render(s, 1);
+      const direct = s.voices.filter((v) => v.gate && v.source === 'direct');
+      expect(direct.length).toBe(1);
     });
 
     it('the same note on two channels is two notes, released one by one', () => {
