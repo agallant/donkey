@@ -1,7 +1,7 @@
 // Background worker: builds wavetables and reverb impulse responses without blocking the UI.
 
-import { CLASSIC_INDEX } from '../dsp/params';
-import { buildTable } from '../dsp/wavetables';
+import { CLASSIC_INDEX, HARMONICS } from '../dsp/params';
+import { buildAdditive, buildTable } from '../dsp/wavetables';
 import { impulseResponse } from '../dsp/reverb';
 import type { FromCompute, ToCompute } from './messages';
 
@@ -21,6 +21,11 @@ scope.onmessage = (e) => {
       if (!Number.isInteger(m.index) || m.index < 0 || m.index > CLASSIC_INDEX) throw new Error(`No wavetable ${m.index}`);
       const data = buildTable(m.index);
       scope.postMessage({ t: 'table', id: m.id, index: m.index, data }, [data.buffer]);
+    } else if (m.t === 'additive') {
+      const ok = (x: unknown) => Array.isArray(x) && x.length === HARMONICS && x.every((n) => typeof n === 'number' && Number.isFinite(n));
+      if (!ok(m.a) || !ok(m.b) || !Number.isFinite(m.tilt) || !Number.isFinite(m.oddEven)) throw new Error('Bad additive job');
+      const data = buildAdditive({ a: m.a, b: m.b, tilt: m.tilt, oddEven: m.oddEven });
+      scope.postMessage({ t: 'additive', id: m.id, data }, [data.buffer]);
     } else if (m.t === 'ir') {
       const { left, right } = impulseResponse(m.seconds, m.damp, m.sampleRate);
       scope.postMessage({ t: 'ir', id: m.id, left, right }, [left.buffer, right.buffer]);

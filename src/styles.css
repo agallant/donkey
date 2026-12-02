@@ -149,6 +149,57 @@ input {
   font-size: 13px;
 }
 
+/* Additive harmonic bars */
+.additive {
+  display: grid;
+  gap: 8px;
+}
+
+.bars {
+  display: flex;
+  gap: 2px;
+  height: 120px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.bar {
+  position: relative;
+  flex: 1;
+  border-radius: 3px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+
+.bar-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: var(--accent);
+}
+
+.bar-ghost {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--muted);
+}
+
+.bar-labels {
+  display: flex;
+  gap: 2px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.bar-labels span {
+  flex: 1;
+  text-align: center;
+}
+
 /* Segmented choice (oscillator type, basic shape) */
 .seg {
   display: flex;
@@ -1100,4 +1151,9 @@ input {
     animation: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* A row whose controls are all hidden (e.g. FM-only controls on a Table oscillator) takes no space. */
+.row:not(:has(> :not([hidden]))) {
+  display: none;
 }

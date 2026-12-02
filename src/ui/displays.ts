@@ -1,9 +1,9 @@
 // Canvas displays: the wavetable view on each oscillator and the envelope shape view.
 
 import { Envelope, type EnvParams } from '../dsp/envelope';
-import { BASIC_SHAPES, CLASSIC_INDEX, FM_MAX_INDEX, FM_RATIOS, OSC_TYPE, SHAPE, WARP, paramDef, pi, tableCaption, toNorm } from '../dsp/params';
+import { BASIC_SHAPES, CLASSIC_INDEX, FM_MAX_INDEX, FM_RATIOS, HARMONICS, OSC_TYPE, SHAPE, WARP, paramDef, pi, tableCaption, toNorm } from '../dsp/params';
 import { combine, filterResponse, magnitude } from '../dsp/response';
-import { FRAMES, FRAME_STRIDE, TABLE_SIZE } from '../dsp/wavetables';
+import { FRAMES, FRAME_STRIDE, TABLE_SIZE, additiveAmps, additiveSpec } from '../dsp/wavetables';
 import type { Compute } from '../audio/engine';
 import { cssVar, fitCanvas, h } from './dom';
 import type { Store } from './store';
@@ -58,9 +58,37 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
     ctx.clearRect(0, 0, w, hh);
     const basic = store.values[ids[5]] === OSC_TYPE.basic;
     const isFm = store.values[ids[5]] === OSC_TYPE.fm;
+    const isAdd = store.values[ids[5]] === OSC_TYPE.additive;
     const tableIndex = basic || isFm ? CLASSIC_INDEX : store.values[ids[0]];
     const data = compute.peekTable(tableIndex);
     const on = store.values[ids[4]] > 0.5;
+    if (isAdd) {
+      // The real spectrum, summed as sines: drawn here so it follows the bars instantly.
+      const amps = additiveAmps(additiveSpec(store.values, osc - 1), store.values[ids[1]], new Float64Array(HARMONICS));
+      const mid = hh / 2;
+      const ys: number[] = [];
+      let peak = 1e-9;
+      // Warp shapes the phase as in playback (FM / Ring read another oscillator, so they draw unwarped).
+      const addWarp = store.values[ids[2]];
+      const addMode = store.values[ids[3]];
+      for (let i = 0; i <= POINTS; i++) {
+        let y = 0;
+        const ph = warpPhase(addMode, addWarp, (i / POINTS) % 1) * 2 * Math.PI;
+        for (let n = 1; n <= HARMONICS; n++) y += amps[n - 1] * Math.sin(n * ph);
+        ys.push(y);
+        peak = Math.max(peak, Math.abs(y));
+      }
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = on ? cssVar('--accent') : cssVar('--muted');
+      ctx.beginPath();
+      ys.forEach((y, i) => {
+        const x = 2 + (i / POINTS) * (w - 4);
+        if (i === 0) ctx.moveTo(x, mid - (y / peak) * mid * 0.7);
+        else ctx.lineTo(x, mid - (y / peak) * mid * 0.7);
+      });
+      ctx.stroke();
+      return;
+    }
     if (!data) return;
     const pos = store.values[ids[1]];
     const warp = store.values[ids[2]];
@@ -151,10 +179,15 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
     ctx.stroke();
   });
   for (const i of ids) store.watch(i, redraw);
+  for (const name of ['addTilt', 'addOdd']) store.watch(pi(`${k}.${name}`), redraw);
+  for (let n = 1; n <= HARMONICS; n++) for (const snap of ['A', 'B']) store.watch(pi(`${k}.add${snap}${n}`), redraw);
   compute.onTable(() => redraw());
   const caption = h('span', { class: 'wave-caption' });
   const setCaption = () => {
-    if (store.values[ids[5]] === OSC_TYPE.fm) {
+    if (store.values[ids[5]] === OSC_TYPE.additive) {
+      const pos = store.values[ids[1]];
+      caption.textContent = pos < 0.035 ? 'Spectrum A' : pos > 0.965 ? 'Spectrum B' : `A → B ${Math.round(pos * 100)}%`;
+    } else if (store.values[ids[5]] === OSC_TYPE.fm) {
       caption.textContent = `FM ${FM_RATIOS[store.values[ids[8]]] ?? 1}× · index ${Math.round(store.values[ids[9]] * 100)}%`;
     } else if (store.values[ids[5]] === OSC_TYPE.basic) {
       const shape = store.values[ids[6]];

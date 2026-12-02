@@ -30,8 +30,19 @@ export const MAX_UNISON = 8;
 export const ARP_STEPS = 16;
 
 /** How an oscillator makes its sound. Table is the default so older patches are unchanged. */
-export const OSC_TYPES = ['Basic', 'Table', 'FM'] as const;
-export const OSC_TYPE = { basic: 0, table: 1, fm: 2 } as const;
+export const OSC_TYPES = ['Basic', 'Table', 'FM', 'Additive'] as const;
+export const OSC_TYPE = { basic: 0, table: 1, fm: 2, additive: 3 } as const;
+/** Harmonics an additive oscillator can shape, in each of its two snapshots (A and B). */
+export const HARMONICS = 16;
+/** Spectra for the shape chips (index 0 = fundamental). */
+export const ADDITIVE_SHAPES: Record<string, (h: number) => number> = {
+  Sine: (h) => (h === 1 ? 1 : 0),
+  Saw: (h) => 1 / h,
+  Square: (h) => (h & 1 ? 1 / h : 0),
+  Triangle: (h) => (h & 1 ? 1 / (h * h) : 0),
+  Organ: (h) => ({ 1: 1, 2: 0.8, 3: 0.55, 4: 0.5, 6: 0.35, 8: 0.3 })[h as 1] ?? 0,
+  Hollow: (h) => (h & 1 ? 1 / Math.sqrt(h) : 0),
+};
 /** Modulator-to-carrier frequency ratios for FM oscillators (whole numbers sound harmonic, the rest clangy). */
 export const FM_RATIOS = [0.5, 1, 1.41, 2, 3, 3.5, 4, 5, 6, 7, 8, 10, 12] as const;
 /** Index at full travel, in radians of phase deviation. The knob is squared so the low end is fine-grained. */
@@ -263,6 +274,8 @@ function buildDests(): DestDef[] {
 }
 /** Table slot holding the plain sine / triangle / saw frames used by Basic oscillators. */
 export const CLASSIC_INDEX = TABLE_NAMES.length;
+/** Table slot holding an additive oscillator's own (rebuilt on edit) wavetable; `osc` is 0-based. */
+export const additiveIndex = (osc: number): number => CLASSIC_INDEX + 1 + osc;
 export const DESTS: readonly DestDef[] = buildDests();
 export const DEST_NAMES = DESTS.map((d) => d.label);
 
@@ -298,6 +311,13 @@ function buildParams(): ParamDef[] {
     out.push(choice(`${k}.fmRatio`, 'Ratio', FM_RATIOS.map((r) => `×${r}`), 1));
     out.push(p(`${k}.fmIndex`, 'FM Index', 'lin', 0, 1, 0));
     out.push(p(`${k}.fmFeedback`, 'Feedback', 'lin', 0, 1, 0));
+    // Additive: two spectra (A and B) that Position morphs between. A starts as a sine, B as a saw.
+    for (let h = 1; h <= HARMONICS; h++) {
+      out.push(p(`${k}.addA${h}`, `A${h}`, 'lin', 0, 1, ADDITIVE_SHAPES.Sine(h)));
+      out.push(p(`${k}.addB${h}`, `B${h}`, 'lin', 0, 1, ADDITIVE_SHAPES.Saw(h)));
+    }
+    out.push(p(`${k}.addTilt`, 'Tilt', 'lin', -1, 1, 0, { bipolar: true }));
+    out.push(p(`${k}.addOdd`, 'Even ↔ Odd', 'lin', -1, 1, 0, { bipolar: true }));
     out.push(choice(`${k}.table`, 'Wavetable', TABLE_NAMES, 0));
     out.push(p(`${k}.pos`, 'Position', 'lin', 0, 1, 0.5));
     out.push(choice(`${k}.warpMode`, 'Warp Mode', WARP_MODES, 0));

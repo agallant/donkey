@@ -18,6 +18,7 @@ import {
 import { knob, panel, row, segmented, select, toggle } from './controls';
 import { envView, responseView, waveView } from './displays';
 import { h } from './dom';
+import { harmonicBars } from './additive';
 import { stepsEditor } from './steps';
 import type { Store } from './store';
 
@@ -72,10 +73,19 @@ export function oscView(store: Store, compute: Compute): HTMLElement {
       ),
     );
     // Only show what the chosen type uses: shape (+ width for a square), wavetable + position, or FM.
+    const bars = harmonicBars(store, k, g);
+    const morphKnob = knob(store, `${k}.pos`, { group: g, label: 'A ↔ B' });
+    const tiltKnob = knob(store, `${k}.addTilt`, { group: g });
+    const oddKnob = knob(store, `${k}.addOdd`, { group: g });
     const showFor = () => {
       const type = store.values[pi(`${k}.type`)];
       const basic = type === OSC_TYPE.basic;
       const fm = type === OSC_TYPE.fm;
+      const additive = type === OSC_TYPE.additive;
+      bars.hidden = !additive;
+      morphKnob.hidden = !additive;
+      tiltKnob.hidden = !additive;
+      oddKnob.hidden = !additive;
       tableSelect.hidden = type !== OSC_TYPE.table;
       posKnob.hidden = type !== OSC_TYPE.table;
       shapeSeg.hidden = !basic;
@@ -92,13 +102,26 @@ export function oscView(store: Store, compute: Compute): HTMLElement {
     const body = h(
       'div',
       { class: 'panel-body' },
-      row(segmented(store, `${k}.type`, { group: g })),
+      row(
+        segmented(store, `${k}.type`, {
+          group: g,
+          // A new type starts at a sensible Position: spectrum A for additive, the table's own home otherwise.
+          onPick: (i) => {
+            if (i === OSC_TYPE.additive) store.set(pi(`${k}.pos`), 0);
+            else if (i === OSC_TYPE.table) store.set(pi(`${k}.pos`), TABLE_HOME[store.values[pi(`${k}.table`)]] ?? 0.5);
+          },
+        }),
+      ),
       row(shapeSeg),
       row(flavours),
+      bars,
       row(tableSelect, warpSelect, ratioSelect),
       waveView(store, compute, o),
       row(
         posKnob,
+        morphKnob,
+        tiltKnob,
+        oddKnob,
         pwKnob,
         indexKnob,
         feedbackKnob,

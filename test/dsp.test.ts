@@ -6,7 +6,9 @@ import { Filter } from '../src/dsp/filter';
 import { type Complex, filterResponse, magnitude } from '../src/dsp/response';
 import {
   CLASSIC_INDEX,
+  defaultValues,
   FT,
+  HARMONICS,
   OSC_TYPE,
   PARAMS,
   SHAPE,
@@ -19,7 +21,16 @@ import {
   tableCaption,
   toNorm,
 } from '../src/dsp/params';
-import { FRAMES, FRAME_STRIDE, TABLE_SIZE, levelFor, levelHarmonics } from '../src/dsp/wavetables';
+import {
+  FRAMES,
+  FRAME_STRIDE,
+  TABLE_SIZE,
+  additiveAmps,
+  additiveSpec,
+  buildAdditive,
+  levelFor,
+  levelHarmonics,
+} from '../src/dsp/wavetables';
 import { INIT } from '../src/presets/factory';
 import { patchToValues } from '../src/presets/patch';
 import { allFinite, loadTables, makeSynth, peak, render, rms, table } from './helpers';
@@ -476,5 +487,93 @@ describe('FM oscillator type', () => {
     const x = voice({ 'osc1.fmIndex': 1, 'osc1.fmFeedback': 1, 'osc1.unison': 8, 'osc1.fmRatio': 12 }, 36);
     expect(allFinite(x)).toBe(true);
     expect(peak(x)).toBeLessThan(2);
+  });
+});
+
+describe('additive oscillator type', () => {
+  const frameHarmonics = (data: Float32Array, frame: number) => {
+    const re = new Float64Array(TABLE_SIZE);
+    const im = new Float64Array(TABLE_SIZE);
+    for (let i = 0; i < TABLE_SIZE; i++) re[i] = data[frame * FRAME_STRIDE + i];
+    fft(re, im);
+    const out: number[] = [];
+    for (let n = 1; n <= HARMONICS + 2; n++) out.push(Math.hypot(re[n], im[n]) / (TABLE_SIZE / 2));
+    return out;
+  };
+  const flat = (f: (h: number) => number) => Array.from({ length: HARMONICS }, (_, i) => f(i + 1));
+
+  it('A starts as a sine and B as a saw', () => {
+    const spec = additiveSpec(defaultValues(), 0);
+    expect(spec.a[0]).toBe(1);
+    expect(Array.from(spec.a).slice(1).every((x) => x === 0)).toBe(true);
+    expect(spec.b[1] / spec.b[0]).toBeCloseTo(0.5, 6);
+  });
+
+  it('renders exactly the harmonics asked for, and nothing above them', () => {
+    const data = buildAdditive({ a: flat((h) => (h === 3 ? 1 : h === 5 ? 0.5 : 0)), b: flat(() => 0), tilt: 0, oddEven: 0 });
+    const hs = frameHarmonics(data, 0);
+    expect(hs[2]).toBeGreaterThan(0.5);
+    expect(hs[4] / hs[2]).toBeCloseTo(0.5, 3);
+    expect(hs[0] + hs[1] + hs[3]).toBeLessThan(1e-3);
+    expect(hs[HARMONICS] + hs[HARMONICS + 1]).toBeLessThan(1e-3);
+  });
+
+  it('Position morphs between the two spectra', () => {
+    const data = buildAdditive({ a: flat((h) => (h === 1 ? 1 : 0)), b: flat((h) => (h === 2 ? 1 : 0)), tilt: 0, oddEven: 0 });
+    const start = frameHarmonics(data, 0);
+    const end = frameHarmonics(data, FRAMES - 1);
+    expect(start[1]).toBeLessThan(1e-3);
+    expect(end[0]).toBeLessThan(1e-3);
+    const mid = frameHarmonics(data, 7);
+    expect(mid[0]).toBeGreaterThan(0.2);
+    expect(mid[1]).toBeGreaterThan(0.2);
+  });
+
+  it('tilt and odd/even reshape the spectrum', () => {
+    const a = flat(() => 1);
+    const dark = additiveAmps({ a, b: a, tilt: -1, oddEven: 0 }, 0, new Float64Array(HARMONICS));
+    expect(dark[3] / dark[0]).toBeCloseTo(1 / 4, 6);
+    const odd = additiveAmps({ a, b: a, tilt: 0, oddEven: 1 }, 0, new Float64Array(HARMONICS));
+    expect(odd[1]).toBe(0);
+    expect(odd[2]).toBe(1);
+    const even = additiveAmps({ a, b: a, tilt: 0, oddEven: -1 }, 0, new Float64Array(HARMONICS));
+    expect(even[0]).toBe(0);
+    expect(even[1]).toBe(1);
+  });
+
+  it('Position 1 plays spectrum B exactly, with nothing left over from A', () => {
+    const spec = (a: number[], b: number[]) => {
+      const vals: Record<string, number> = { 'osc1.type': OSC_TYPE.additive, 'osc1.pos': 1, 'f1.type': FT.off, 'amp.vel': 0 };
+      for (let h = 1; h <= HARMONICS; h++) {
+        vals[`osc1.addA${h}`] = a[h - 1] ?? 0;
+        vals[`osc1.addB${h}`] = b[h - 1] ?? 0;
+      }
+      return vals;
+    };
+    const s = makeSynth(spec([1], [0, 1]));
+    loadTables(s);
+    s.noteOn(57, 1);
+    const { L } = render(s, 0.4);
+    const x = L.subarray(9600);
+    const bin = (f: number) => {
+      let re = 0;
+      let im = 0;
+      for (let i = 0; i < x.length; i++) {
+        re += x[i] * Math.cos((2 * Math.PI * f * i) / 48000);
+        im -= x[i] * Math.sin((2 * Math.PI * f * i) / 48000);
+      }
+      return Math.hypot(re, im) / x.length;
+    };
+    expect(bin(440)).toBeGreaterThan(0.01); // B's second harmonic (note 57 is 220 Hz)
+    expect(bin(220)).toBeLessThan(bin(440) * 0.02); // none of A's fundamental
+  });
+
+  it('plays through the synth as a clean tone', () => {
+    const s = makeSynth({ 'osc1.type': OSC_TYPE.additive, 'osc1.pos': 1, 'f1.type': FT.off });
+    loadTables(s);
+    s.noteOn(48, 1);
+    const { L } = render(s, 0.4);
+    expect(allFinite(L)).toBe(true);
+    expect(rms(L)).toBeGreaterThan(0.02);
   });
 });

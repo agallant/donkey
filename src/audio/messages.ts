@@ -25,9 +25,11 @@ export type FromWorklet = WorkletStats;
 /** Jobs for the compute worker that keeps heavy table and impulse-response maths off the UI thread. */
 export type ToCompute =
   | { t: 'table'; id: number; index: number }
+  | { t: 'additive'; id: number; a: number[]; b: number[]; tilt: number; oddEven: number }
   | { t: 'ir'; id: number; seconds: number; damp: number; sampleRate: number };
 
 export type FromCompute =
   | { t: 'table'; id: number; index: number; data: Float32Array }
+  | { t: 'additive'; id: number; data: Float32Array }
   | { t: 'ir'; id: number; left: Float32Array; right: Float32Array }
   | { t: 'error'; id: number; message: string };

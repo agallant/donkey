@@ -4,7 +4,7 @@
 // which keeps high notes free of aliasing.
 
 import { fft } from './fft';
-import { CLASSIC_INDEX, TABLE_NAMES } from './params';
+import { CLASSIC_INDEX, HARMONICS, TABLE_NAMES, pi } from './params';
 
 export const TABLE_SIZE = 2048;
 /** Samples per stored frame: one extra guard sample (a copy of sample 0) for interpolation. */
@@ -251,6 +251,54 @@ export function buildTable(index: number): Float32Array {
   const name = TABLE_NAMES[index];
   const def = index === CLASSIC_INDEX ? CLASSIC : DEFS[name];
   if (!def) throw new Error(`No wavetable ${index}`);
+  return buildFromDef(def);
+}
+
+/** What an additive oscillator needs to know to make its table. */
+export interface AdditiveSpec {
+  a: ArrayLike<number>;
+  b: ArrayLike<number>;
+  tilt: number;
+  oddEven: number;
+}
+
+/** Harmonic amplitudes (index 0 = fundamental) at morph position t, after tilt and odd/even. */
+export function additiveAmps(s: AdditiveSpec, t: number, out: Float64Array): Float64Array {
+  for (let i = 0; i < HARMONICS; i++) {
+    const h = i + 1;
+    const base = s.a[i] + (s.b[i] - s.a[i]) * t;
+    // Tilt: ±1 swings the spectrum one full slope (×h up, ÷h down). Odd/even fades out one family.
+    const tilt = Math.pow(h, s.tilt);
+    const family = h & 1 ? 1 - Math.max(0, -s.oddEven) : 1 - Math.max(0, s.oddEven);
+    out[i] = base * tilt * family;
+  }
+  return out;
+}
+
+/** Reads an oscillator's additive settings out of a full parameter array (`osc` is 0-based). */
+export function additiveSpec(values: ArrayLike<number>, osc: number): AdditiveSpec {
+  const k = `osc${osc + 1}`;
+  const a: number[] = [];
+  const b: number[] = [];
+  for (let h = 1; h <= HARMONICS; h++) {
+    a.push(values[pi(`${k}.addA${h}`)]);
+    b.push(values[pi(`${k}.addB${h}`)]);
+  }
+  return { a, b, tilt: values[pi(`${k}.addTilt`)], oddEven: values[pi(`${k}.addOdd`)] };
+}
+
+/** An additive oscillator's table: 16 frames morphing from spectrum A to spectrum B. */
+export function buildAdditive(s: AdditiveSpec): Float32Array {
+  const amps = new Float64Array(HARMONICS);
+  return buildFromDef({
+    spectrum(t, _cos, sin) {
+      additiveAmps(s, t, amps);
+      for (let h = 1; h <= HARMONICS; h++) sin[h] = amps[h - 1];
+    },
+  });
+}
+
+function buildFromDef(def: TableDef): Float32Array {
   const out = new Float32Array(TABLE_LENGTH);
   const cos = new Float64Array(HALF);
   const sin = new Float64Array(HALF);
