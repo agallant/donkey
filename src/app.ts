@@ -4,8 +4,8 @@ import { Compute, Engine } from './audio/engine';
 import { CLASSIC_INDEX } from './dsp/params';
 import { Library } from './presets/library';
 import type { Patch } from './presets/patch';
-import { randomize } from './presets/random';
 import { PresetBrowser } from './ui/browser';
+import { RandomizerDialog } from './ui/randomizer';
 import { knob } from './ui/controls';
 import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
@@ -145,9 +145,19 @@ export function startApp(root: HTMLElement): void {
   // ---- Presets ------------------------------------------------------------------------------
   const loadPatch = (p: Patch) => store.load(p);
   // Only presets picked in the browser (or imported) count as "recent"; stepping with ‹ › doesn't.
-  const browser: PresetBrowser = new PresetBrowser(store, library, (p) => {
-    loadPatch(p);
-    browser.favourites.touch(p.name);
+  const browser: PresetBrowser = new PresetBrowser(
+    store,
+    library,
+    (p) => {
+      loadPatch(p);
+      browser.favourites.touch(p.name);
+    },
+    () => randomizer.open(),
+  );
+  const randomizer = new RandomizerDialog(store);
+  // A long press suppresses the click that follows it; if that click never arrives, don't let the flag outlive the dialog.
+  randomizer.dialog.addEventListener('close', () => {
+    diceHeld = false;
   });
   const nameEl = h('span', { class: 'preset-name-text' });
   const catEl = h('span', { class: 'preset-cat' });
@@ -156,6 +166,8 @@ export function startApp(root: HTMLElement): void {
     catEl.textContent = store.category === 'Init' ? 'Init · blank slate, plain saw' : store.category;
   };
   renderName();
+  let diceHeld = false;
+  let diceTimer = 0;
   const step = (d: number) => {
     const all = browser.all();
     const i = all.findIndex((p) => p.name === store.name);
@@ -214,7 +226,26 @@ export function startApp(root: HTMLElement): void {
         class: 'btn btn-icon',
         'aria-label': 'Randomize sound',
         title: 'Randomize sound',
-        onclick: () => store.loadValues(randomize(store.values), 'Random', 'User'),
+        onclick: () => {
+          // A long press opens the settings instead (the click that follows it is ignored).
+          if (diceHeld) diceHeld = false;
+          else randomizer.run();
+        },
+        onpointerdown: () => {
+          diceHeld = false;
+          clearTimeout(diceTimer);
+          diceTimer = window.setTimeout(() => {
+            diceHeld = true;
+            randomizer.open();
+          }, 500);
+        },
+        onpointerup: () => clearTimeout(diceTimer),
+        onpointerleave: () => clearTimeout(diceTimer),
+        onpointercancel: () => clearTimeout(diceTimer),
+        oncontextmenu: (e) => {
+          e.preventDefault();
+          randomizer.open();
+        },
       },
       '🎲',
     ),
@@ -342,7 +373,7 @@ export function startApp(root: HTMLElement): void {
 
   const releaseKeys = computerKeyboard(sink, () => keyboard.octave, setOctave, (n, on) => keyboard.light(n, on));
 
-  root.replaceChildren(header, tablist, pages, perform, browser.dialog, aboutDialog);
+  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, aboutDialog);
   const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
   select(start);
 
