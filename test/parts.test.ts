@@ -168,6 +168,19 @@ describe('parts', () => {
       expect(s.voices[0].gate).toBe(true);
     });
 
+    it.each([1, 2])('in mono and legato (mode %i), a direct part keeps sounding while the arp plays the same key', (mode) => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'arp.mode': ArpMode.up, 'voice.mode': mode, 'global.tempo': 240 });
+      s.noteOn(60, 1, 1);
+      let direct = 0;
+      let checks = 0;
+      render(s, 1.5, () => {
+        checks++;
+        if (s.voices[0].gate && s.voices[0].partMask & 1) direct++;
+      });
+      expect(checks).toBeGreaterThan(0);
+      expect(direct).toBe(checks);
+    });
+
     it('the same note on two channels is two notes, released one by one', () => {
       const s = makeSynth(routed);
       s.noteOn(60, 1, 1);

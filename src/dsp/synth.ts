@@ -267,7 +267,11 @@ export class Synth implements VoiceHost {
       this.stack.push({ note, velocity, partMask: mask, channel, source });
       const v = this.voices[0];
       const legato = mode === 2 && v.active && v.gate;
-      v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate, mask);
+      // One voice plays the key for every source: while the arp plays a key that is also held
+      // directly, the voice keeps the direct parts sounding too.
+      let voiceMask = mask;
+      for (const h of this.stack) if (h.note === note && h.channel === channel) voiceMask |= h.partMask;
+      v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate, voiceMask);
       v.channel = channel;
     }
     this.lastNote = note;
