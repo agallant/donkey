@@ -3,7 +3,7 @@ import { OSC_TYPE, PARAMS, pi, toNorm } from '../src/dsp/params';
 import { INIT } from '../src/presets/factory';
 import { patchToValues } from '../src/presets/patch';
 import { DEFAULT_RANDOM, SECTIONS, type Section, randomize, sectionOf } from '../src/presets/random';
-import { allFinite, loadTables, makeSynth, peak, render, seededRandom } from './helpers';
+import { allFinite, loadTables, makeSynth, peak, render, rms, seededRandom } from './helpers';
 
 const base = () => patchToValues(INIT);
 const changed = (a: Float32Array, b: Float32Array) => PARAMS.filter((_, i) => Math.abs(a[i] - b[i]) > 1e-6).map((d) => d.id);
@@ -104,6 +104,7 @@ describe('randomizer', () => {
       // Slow attacks make the first moments quiet, so judge by the loudest part.
       expect(peak(L), `roll ${n} audible`).toBeGreaterThan(0.01);
       expect(peak(L)).toBeLessThan(3);
+      expect(rms(L), `roll ${n} sustained`).toBeGreaterThan(0.0005);
     }
   });
 

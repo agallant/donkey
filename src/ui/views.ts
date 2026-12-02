@@ -46,15 +46,24 @@ function tapTempo(store: Store): HTMLElement {
       store.set(pi('global.tempo'), Math.max(40, Math.min(240, Math.round(bpm))));
     }
   };
-  btn.addEventListener('pointerdown', tap);
-  // Keyboard users: Enter or Space (a pointer press also fires a click, which is ignored here).
+  // Pointer and keyboard presses tap at once (low latency); the click they also cause is skipped,
+  // while a click on its own (assistive technology) still counts.
+  let handledAt = -Infinity;
+  const handled = () => {
+    handledAt = performance.now();
+    tap();
+  };
+  btn.addEventListener('pointerdown', handled);
   btn.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      tap();
+      if (!e.repeat) handled();
     }
   });
-  btn.addEventListener('click', (e) => e.preventDefault());
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (performance.now() - handledAt > 600) tap();
+  });
   return btn;
 }
 

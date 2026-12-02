@@ -138,7 +138,7 @@ export class Arp {
   /** Advances the clock by n samples, emitting note events that fall in this span. */
   process(n: number, sr: number, s: ArpSettings, out: ArpOutput): void {
     if (s.mode === ArpMode.off || this.held.length === 0) {
-      if (this.sounding.length) this.silence(out);
+      this.silence(out);
       this.running = false;
       return;
     }
@@ -176,7 +176,11 @@ export class Arp {
           this.sounding.push(h.note);
         }
         this.toNext = this.repeatLen;
-        this.toOff = Math.min(this.repeatLen - 1, Math.max(MIN_GATE, this.repeatLen * this.repeatGate - 1));
+        // The last repeat of a tied step stays open across the step boundary.
+        this.toOff =
+          this.repeats === 0 && this.tied
+            ? -1
+            : Math.min(this.repeatLen - 1, Math.max(MIN_GATE, this.repeatLen * this.repeatGate - 1));
         continue;
       }
       const ps = this.step % Math.max(1, s.steps);
