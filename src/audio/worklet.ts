@@ -40,7 +40,7 @@ class DonkeyProcessor extends Base {
         s.noteOn(m.note, m.vel, m.ch ?? 0);
         break;
       case 'off':
-        s.noteOff(m.note);
+        s.noteOff(m.note, m.ch ?? 0);
         break;
       case 'bend':
         s.bend = m.v;

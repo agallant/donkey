@@ -48,9 +48,10 @@ export class Synth implements VoiceHost {
   private lastNote = 60;
   private alternate = 1;
   private sustain = false;
+  /** Keys let go while the sustain pedal is down (channel * 128 + note). */
   private sustained = new Set<number>();
   /** Mono / legato held notes, most recent last, with their velocities. */
-  private stack: { note: number; velocity: number }[] = [];
+  private stack: { note: number; velocity: number; partMask: number; channel: number }[] = [];
   private arp: Arp;
   private arpSettings: ArpSettings = {
     mode: 0,
@@ -70,7 +71,8 @@ export class Synth implements VoiceHost {
     stepTie: new Float32Array(ARP_STEPS),
     onCycle: (first) => this.onArpCycle(first),
   };
-  private arpOut: ArpOutput = { on: (n, v) => this.play(n, v, 'arp'), off: (n) => this.stop(n) };
+  // The arp's note-offs match by note alone: whichever channel its note came from, it ends.
+  private arpOut: ArpOutput = { on: (n, v, ch = 0) => this.play(n, v, 'arp', ch), off: (n) => this.stop(n) };
   private loadedTables = new Set<number>();
 
   constructor(
@@ -150,12 +152,12 @@ export class Synth implements VoiceHost {
   /** `channel` is the MIDI channel (1–16); 0 means it didn't come from MIDI and matches every part. */
   noteOn(note: number, velocity: number, channel = 0): void {
     if (velocity <= 0) {
-      this.noteOff(note);
+      this.noteOff(note, channel);
       return;
     }
-    this.sustained.delete(note);
+    this.sustained.delete(channel * 128 + note);
     if (this.params[P.arp.mode] !== ArpMode.off) {
-      this.arp.keyDown(note, velocity, this.params[P.arp.latch] > 0.5);
+      this.arp.keyDown(note, velocity, this.params[P.arp.latch] > 0.5, channel);
       // Parts that aren't arpeggiated play the key as it's pressed.
       this.play(note, velocity, 'direct', channel);
     } else {
@@ -186,23 +188,24 @@ export class Synth implements VoiceHost {
     return mask;
   }
 
-  noteOff(note: number): void {
+  /** `channel` is the one the note-on came in on (0 for keys that didn't come from MIDI). */
+  noteOff(note: number, channel = 0): void {
     if (this.sustain) {
-      this.sustained.add(note);
+      this.sustained.add(channel * 128 + note);
       return;
     }
-    this.release(note);
+    this.release(note, channel);
   }
 
-  private release(note: number): void {
-    if (this.params[P.arp.mode] !== ArpMode.off) this.arp.keyUp(note, this.params[P.arp.latch] > 0.5);
-    this.stop(note);
+  private release(note: number, channel: number): void {
+    if (this.params[P.arp.mode] !== ArpMode.off) this.arp.keyUp(note, this.params[P.arp.latch] > 0.5, channel);
+    this.stop(note, channel);
   }
 
   setSustain(on: boolean): void {
     this.sustain = on;
     if (!on) {
-      for (const n of this.sustained) this.release(n);
+      for (const k of this.sustained) this.release(k % 128, Math.floor(k / 128));
       this.sustained.clear();
     }
   }
@@ -239,7 +242,8 @@ export class Synth implements VoiceHost {
       let voice: Voice | undefined;
       for (let i = 0; i < count; i++) {
         const v = this.voices[i];
-        if (v.active && v.note === note) {
+        // Another MIDI channel's note on the same key is a different note.
+        if (v.active && v.note === note && v.channel === channel) {
           voice = v;
           break;
         }
@@ -247,12 +251,14 @@ export class Synth implements VoiceHost {
       if (!voice) voice = this.voices.slice(0, count).find((v) => !v.active);
       if (!voice) voice = this.steal(count);
       voice.start(this, note, velocity, this.lastNote, true, ++this.order, this.alternate, mask);
+      voice.channel = channel;
     } else {
-      this.stack = this.stack.filter((h) => h.note !== note);
-      this.stack.push({ note, velocity });
+      this.stack = this.stack.filter((h) => !(h.note === note && h.channel === channel));
+      this.stack.push({ note, velocity, partMask: mask, channel });
       const v = this.voices[0];
       const legato = mode === 2 && v.active && v.gate;
       v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate, mask);
+      v.channel = channel;
     }
     this.lastNote = note;
   }
@@ -270,19 +276,22 @@ export class Synth implements VoiceHost {
     return best;
   }
 
-  private stop(note: number): void {
+  /** Ends a note; `channel` -1 ends it whichever MIDI channel it came from. */
+  private stop(note: number, channel = -1): void {
     const mode = this.params[P.voiceMode];
+    const same = (h: { note: number; channel: number }) => h.note === note && (channel < 0 || h.channel === channel);
     if (mode === 0) {
-      for (const v of this.voices) if (v.gate && v.note === note) v.release();
+      for (const v of this.voices) if (v.gate && same(v)) v.release();
       return;
     }
-    const wasTop = this.stack[this.stack.length - 1]?.note === note;
-    this.stack = this.stack.filter((h) => h.note !== note);
+    const top = this.stack[this.stack.length - 1];
+    const wasTop = top !== undefined && same(top);
+    this.stack = this.stack.filter((h) => !same(h));
     const v = this.voices[0];
     if (!wasTop || !v.gate) return;
     if (this.stack.length) {
       const back = this.stack[this.stack.length - 1];
-      v.retarget(back.note, back.velocity);
+      v.retarget(back.note, back.velocity, back.partMask, back.channel);
       this.lastNote = back.note;
     } else {
       v.release();

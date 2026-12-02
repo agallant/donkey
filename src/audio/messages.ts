@@ -5,7 +5,7 @@ export type ToWorklet =
   | { t: 'patch'; values: Float32Array }
   | { t: 'table'; i: number; data: Float32Array }
   | { t: 'on'; note: number; vel: number; ch?: number }
-  | { t: 'off'; note: number }
+  | { t: 'off'; note: number; ch?: number }
   | { t: 'bend'; v: number }
   | { t: 'wheel'; v: number }
   | { t: 'pressure'; v: number }

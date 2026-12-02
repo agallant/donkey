@@ -115,7 +115,7 @@ export function startApp(root: HTMLElement): void {
   const sink: InputSink = {
     noteOn: (n, v, ch) => withEngine((e) => e.noteOn(n, v, ch)),
     // Before the engine is up, releases queue behind their note-ons so nothing sticks.
-    noteOff: (n) => (engine ? engine.noteOff(n) : starting && queue.push((e) => e.noteOff(n))),
+    noteOff: (n, ch) => (engine ? engine.noteOff(n, ch) : starting && queue.push((e) => e.noteOff(n, ch))),
     bend: (v) => {
       perf.bend = v;
       engine?.bend(v);

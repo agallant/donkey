@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ArpMode } from '../src/dsp/arp';
-import { FT, OSC_TYPE } from '../src/dsp/params';
+import { FT, OSC_TYPE, PARAMS } from '../src/dsp/params';
 import { allFinite, makeSynth, peak, render, rms } from './helpers';
 
 const BASIC = { 'osc1.type': OSC_TYPE.basic, 'osc2.type': OSC_TYPE.basic, 'f1.type': FT.off, 'amp.vel': 0 };
@@ -84,5 +84,66 @@ describe('parts', () => {
     const t = makeSynth({ ...BASIC, 'osc1.on': 0, 'noise.level': 1, 'noise.part': 1 });
     expect(t.partMask(60, 'direct', 0)).toBe(0b10);
     expect(loud(t, 60).rms).toBeGreaterThan(0.005);
+  });
+
+  describe('review follow-ups', () => {
+    const routed = { ...two, 'part1.chan': 1, 'part2.chan': 2 };
+
+    it('keeps the MIDI channel through the arpeggiator', () => {
+      const s = makeSynth({ ...routed, 'arp.mode': ArpMode.up, 'part1.arp': 1, 'part2.arp': 1 });
+      const channels: number[] = [];
+      (s as unknown as { play: (n: number, v: number, src: string, ch: number) => void }).play = (_n, _v, src, ch) => {
+        if (src === 'arp') channels.push(ch);
+      };
+      s.noteOn(60, 1, 1);
+      render(s, 0.5);
+      expect(channels.length).toBeGreaterThan(0);
+      expect(new Set(channels)).toEqual(new Set([1]));
+    });
+
+    it('the same note on two channels is two notes, released one by one', () => {
+      const s = makeSynth(routed);
+      s.noteOn(60, 1, 1);
+      s.noteOn(60, 1, 2);
+      render(s, 0.1);
+      expect(s.voices.filter((v) => v.gate).length).toBe(2);
+      s.noteOff(60, 1);
+      render(s, 0.05);
+      const held = s.voices.filter((v) => v.gate);
+      expect(held.length).toBe(1);
+      expect(held[0].channel).toBe(2);
+      s.noteOff(60, 2);
+      render(s, 0.05);
+      expect(s.voices.filter((v) => v.gate).length).toBe(0);
+    });
+
+    it('restoring a held note in mono follows that note\'s own parts', () => {
+      const s = makeSynth({ ...two, 'part1.hi': 59, 'part2.lo': 60, 'voice.mode': 1 });
+      s.noteOn(48, 1);
+      s.noteOn(72, 1);
+      render(s, 0.05);
+      expect(s.voices[0].partMask).toBe(0b10);
+      s.noteOff(72);
+      render(s, 0.05);
+      expect(s.voices[0].note).toBe(48);
+      expect(s.voices[0].partMask).toBe(0b01);
+    });
+
+    it('muting a part silences a note that is already held', () => {
+      const s = makeSynth({ ...BASIC, 'env1.sustain': 1 });
+      s.noteOn(60, 1);
+      expect(rms(render(s, 0.2).L)).toBeGreaterThan(0.02);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'part1.mute'), 1);
+      render(s, 0.05);
+      expect(peak(render(s, 0.2).L)).toBe(0);
+    });
+
+    it('a part\'s pan places the noise', () => {
+      const s = makeSynth({ ...BASIC, 'osc1.on': 0, 'noise.level': 1, 'noise.part': 1, 'part2.pan': -1 });
+      s.noteOn(60, 1);
+      const { L, R } = render(s, 0.3);
+      expect(rms(L)).toBeGreaterThan(0.005);
+      expect(rms(L)).toBeGreaterThan(rms(R) * 5);
+    });
   });
 });
