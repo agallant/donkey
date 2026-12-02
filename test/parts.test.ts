@@ -146,6 +146,28 @@ describe('parts', () => {
       expect(s.voices.filter((v) => v.gate && v.source === 'arp').length).toBe(1);
     });
 
+    it('switching the arp on hands held keys to the arpeggiated parts only', () => {
+      const s = makeSynth({ ...two, 'part1.arp': 0, 'part2.arp': 1 });
+      s.noteOn(60, 1);
+      render(s, 0.1);
+      expect(s.voices.filter((v) => v.gate).length).toBe(1);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'arp.mode'), ArpMode.up);
+      render(s, 0.05);
+      // The voice stays (Part A isn't arpeggiated) but no longer plays Part B.
+      const held = s.voices.filter((v) => v.gate && v.source === 'direct');
+      expect(held.length).toBe(1);
+      expect(held[0].partMask).toBe(0b01);
+    });
+
+    it('in mono, a key release does not take a tied arp note off the stack', () => {
+      const s = makeSynth({ ...BASIC, 'voice.mode': 1, 'arp.mode': ArpMode.up, 'arp.latch': 1, 'arp.s1.tie': 1, 'arp.steps': 1, 'global.tempo': 240 });
+      s.noteOn(60, 1);
+      render(s, 0.3);
+      s.noteOff(60);
+      render(s, 0.3);
+      expect(s.voices[0].gate).toBe(true);
+    });
+
     it('the same note on two channels is two notes, released one by one', () => {
       const s = makeSynth(routed);
       s.noteOn(60, 1, 1);

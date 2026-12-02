@@ -51,7 +51,7 @@ export class Synth implements VoiceHost {
   /** Keys let go while the sustain pedal is down (channel * 128 + note). */
   private sustained = new Set<number>();
   /** Mono / legato held notes, most recent last, with their velocities. */
-  private stack: { note: number; velocity: number; partMask: number; channel: number }[] = [];
+  private stack: { note: number; velocity: number; partMask: number; channel: number; source: 'direct' | 'arp' }[] = [];
   private arp: Arp;
   private arpSettings: ArpSettings = {
     mode: 0,
@@ -109,8 +109,8 @@ export class Synth implements VoiceHost {
     if (def.id.startsWith('mod')) this.updateSlots();
     if (index === P.arp.mode && prev !== v) {
       if (v === ArpMode.off) this.arp.clear(this.arpOut);
-      // Turning the arp on: notes played directly would never get their key-up (that now goes
-      // to the arp), so release them.
+      // Turning the arp on: the arpeggiated parts hand their held keys over to the arp, so they
+      // stop playing them directly. Parts that aren't arpeggiated keep sounding the held keys.
       else if (prev === ArpMode.off) this.releaseDirect();
     }
     if (index === P.voiceCount && v < prev) {
@@ -214,8 +214,14 @@ export class Synth implements VoiceHost {
   }
 
   private releaseDirect(): void {
-    this.stack = [];
-    for (const v of this.voices) if (v.gate) v.release();
+    let arpMask = 0;
+    for (let q = 0; q < PART_COUNT; q++) if (this.params[P.part[q].arp] > 0.5) arpMask |= 1 << q;
+    this.stack = this.stack.map((h) => ({ ...h, partMask: h.partMask & ~arpMask })).filter((h) => h.partMask !== 0);
+    for (const v of this.voices) {
+      if (!v.gate || v.source !== 'direct') continue;
+      v.partMask &= ~arpMask;
+      if (v.partMask === 0) v.release();
+    }
   }
 
   allNotesOff(hard = false): void {
@@ -257,8 +263,8 @@ export class Synth implements VoiceHost {
       voice.channel = channel;
       voice.source = source;
     } else {
-      this.stack = this.stack.filter((h) => !(h.note === note && h.channel === channel));
-      this.stack.push({ note, velocity, partMask: mask, channel });
+      this.stack = this.stack.filter((h) => !(h.note === note && h.channel === channel && h.source === source));
+      this.stack.push({ note, velocity, partMask: mask, channel, source });
       const v = this.voices[0];
       const legato = mode === 2 && v.active && v.gate;
       v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate, mask);
@@ -289,8 +295,9 @@ export class Synth implements VoiceHost {
       return;
     }
     const top = this.stack[this.stack.length - 1];
-    const wasTop = top !== undefined && same(top);
-    this.stack = this.stack.filter((h) => !same(h));
+    const fromSource = (h: { source: 'direct' | 'arp' }) => !source || h.source === source;
+    const wasTop = top !== undefined && same(top) && fromSource(top);
+    this.stack = this.stack.filter((h) => !(same(h) && fromSource(h)));
     const v = this.voices[0];
     if (!wasTop || !v.gate) return;
     if (this.stack.length) {
