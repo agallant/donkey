@@ -39,7 +39,8 @@ that ties them together. No server, no account: everything runs and stays on you
   envelope and its own arp on/off, so one patch can be a small band.
 - **Effects**: distortion (5 types), chorus, phaser, tempo-synced ping-pong delay, reverb, 3-band
   EQ, compressor and an output limiter.
-- **25 factory presets**, tagged by character (Warm, Wide, Plucky…) with search, tag filters,
+- **45 factory presets** (and growing: packs of basses, leads, pads and keys, plucks and drums, and
+  multi-part "band" patches), tagged by character (Warm, Wide, Plucky…) with search, tag filters,
   favourites and a recent list, each trimmed to the same loudness (`npm run levels` re-trims after
   edits); presets can name their macros; user presets saved on the device, import/export as JSON, and a
   "surprise me" randomizer that stays musical: it can mutate the current sound by an amount you

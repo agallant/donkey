@@ -2,21 +2,9 @@
 // Pitch modulation is scaled to ±48 semitones at full amount, so 1 semitone = 1/48.
 
 import { FACTORY_LEVELS, FACTORY_META } from './meta';
-import type { Patch, PatchValues } from './patch';
-
-const ST = 1 / 48;
-
-/** Mod-matrix slot shorthand. */
-function mod(slot: number, src: string, dst: string, amt: number, via = 'None'): PatchValues {
-  return { [`mod${slot}.src`]: src, [`mod${slot}.dst`]: dst, [`mod${slot}.amt`]: amt, [`mod${slot}.via`]: via };
-}
-
-/** Mod wheel vibrato via LFO 4 and pressure-to-brightness: on most presets. */
-const expressive = (first: number): PatchValues => ({
-  'lfo4.rate': 5.5,
-  ...mod(first, 'LFO 4', 'Pitch (all)', 0.5 * ST, 'Mod Wheel'),
-  ...mod(first + 1, 'Pressure', 'F1 Cutoff', 0.2),
-});
+import { ST, expressive, mod } from './helpers';
+import { BASS_PACK } from './packs/bass';
+import type { Patch } from './patch';
 
 export const INIT: Patch = {
   name: 'Init',
@@ -765,6 +753,8 @@ export const FACTORY: Patch[] = [
     },
   },
 ];
+
+FACTORY.push(...BASS_PACK);
 
 /** The presets as written, before loudness trims (what tools/levels measures to compute them). */
 export const FACTORY_BASE: Patch[] = FACTORY.map((p) => ({ ...p, values: { ...p.values } }));

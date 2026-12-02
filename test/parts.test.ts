@@ -181,13 +181,19 @@ describe('parts', () => {
       expect(direct).toBe(checks);
     });
 
-    it('in mono, when the direct entry on a key ends the voice takes the arp entry\'s velocity', () => {
-      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1, 'arp.mode': ArpMode.up, 'arp.latch': 1, 'arp.s1.tie': 1, 'arp.steps': 1, 'arp.s1.vel': 0.5, 'global.tempo': 240 });
-      s.noteOn(60, 1, 1);
-      render(s, 0.3);
-      s.noteOff(60, 1);
-      render(s, 0.3);
-      expect(s.voices[0].velocity).toBeCloseTo(0.5, 1);
+    it('in mono, when an entry on a key ends the voice takes the surviving entry\'s velocity at once', () => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1 });
+      const synth = s as unknown as { play: (n: number, v: number, src: 'direct' | 'arp', ch: number) => void; stop: (n: number, ch: number, src?: 'direct' | 'arp') => void };
+      synth.play(60, 1, 'direct', 1);
+      synth.play(60, 0.5, 'arp', 1); // the voice now plays the arp entry at 0.5
+      expect(s.voices[0].velocity).toBeCloseTo(0.5);
+      synth.stop(60, 1, 'arp'); // the arp entry ends: the direct entry (velocity 1) survives
+      expect(s.voices[0].velocity).toBeCloseTo(1);
+      // ...and the other way round: the direct entry ends under a surviving arp entry.
+      synth.play(60, 0.5, 'arp', 1);
+      synth.play(60, 1, 'direct', 1);
+      synth.stop(60, 1, 'direct');
+      expect(s.voices[0].velocity).toBeCloseTo(0.5);
     });
 
     it('a key no arpeggiated part accepts does not take a step of the arp', () => {
