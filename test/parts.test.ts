@@ -181,6 +181,42 @@ describe('parts', () => {
       expect(direct).toBe(checks);
     });
 
+    it('a key no arpeggiated part accepts does not take a step of the arp', () => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part1.arp': 0, 'part2.chan': 2, 'part2.arp': 1, 'arp.mode': ArpMode.up, 'global.tempo': 240 });
+      const notes: number[] = [];
+      (s as unknown as { play: (n: number, v: number, src: string) => void }).play = (n, _v, src) => {
+        if (src === 'arp') notes.push(n);
+      };
+      s.noteOn(60, 1, 1);
+      s.noteOn(64, 1, 2);
+      render(s, 1);
+      expect(notes.length).toBeGreaterThan(2);
+      expect(new Set(notes)).toEqual(new Set([64]));
+    });
+
+    it('in mono, switching the arp on brings back the direct key that is still held', () => {
+      const s = makeSynth({ ...two, 'part1.hi': 59, 'part2.lo': 60, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1 });
+      s.noteOn(48, 1);
+      s.noteOn(72, 1);
+      render(s, 0.05);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'arp.mode'), ArpMode.up);
+      render(s, 0.05);
+      expect(s.voices[0].gate).toBe(true);
+      expect(s.voices[0].note).toBe(48);
+      expect(s.voices[0].partMask).toBe(0b01);
+    });
+
+    it('in mono, releasing the physical key drops the direct part from a shared voice', () => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1, 'arp.mode': ArpMode.up, 'arp.latch': 1, 'arp.s1.tie': 1, 'arp.steps': 1, 'global.tempo': 240 });
+      s.noteOn(60, 1, 1);
+      render(s, 0.3);
+      expect(s.voices[0].partMask & 0b01).toBe(0b01);
+      s.noteOff(60, 1);
+      render(s, 0.3);
+      expect(s.voices[0].gate).toBe(true);
+      expect(s.voices[0].partMask).toBe(0b10);
+    });
+
     it('the same note on two channels is two notes, released one by one', () => {
       const s = makeSynth(routed);
       s.noteOn(60, 1, 1);

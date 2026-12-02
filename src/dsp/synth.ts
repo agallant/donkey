@@ -157,7 +157,9 @@ export class Synth implements VoiceHost {
     }
     this.sustained.delete(channel * 128 + note);
     if (this.params[P.arp.mode] !== ArpMode.off) {
-      this.arp.keyDown(note, velocity, this.params[P.arp.latch] > 0.5, channel);
+      // Only keys an arpeggiated part accepts go to the arp (a direct-only key would take a step
+      // of the sequence and play nothing).
+      if (this.partMask(note, 'arp', channel) !== 0) this.arp.keyDown(note, velocity, this.params[P.arp.latch] > 0.5, channel);
       // Parts that aren't arpeggiated play the key as it's pressed.
       this.play(note, velocity, 'direct', channel);
     } else {
@@ -217,10 +219,36 @@ export class Synth implements VoiceHost {
     let arpMask = 0;
     for (let q = 0; q < PART_COUNT; q++) if (this.params[P.part[q].arp] > 0.5) arpMask |= 1 << q;
     this.stack = this.stack.map((h) => ({ ...h, partMask: h.partMask & ~arpMask })).filter((h) => h.partMask !== 0);
+    if (this.params[P.voiceMode] !== 0) {
+      this.syncMono();
+      return;
+    }
     for (const v of this.voices) {
       if (!v.gate || v.source !== 'direct') continue;
       v.partMask &= ~arpMask;
       if (v.partMask === 0) v.release();
+    }
+  }
+
+  /**
+   * Makes the mono/legato voice match the note stack: it plays the top key, with the parts of
+   * every entry held on that key; an empty stack releases it.
+   */
+  private syncMono(): void {
+    const v = this.voices[0];
+    if (!v.gate) return;
+    const top = this.stack[this.stack.length - 1];
+    if (!top) {
+      v.release();
+      return;
+    }
+    let mask = 0;
+    for (const h of this.stack) if (h.note === top.note && h.channel === top.channel) mask |= h.partMask;
+    if (v.note !== top.note || v.channel !== top.channel) {
+      v.retarget(top.note, top.velocity, mask, top.channel);
+      this.lastNote = top.note;
+    } else {
+      v.partMask = mask;
     }
   }
 
@@ -298,19 +326,9 @@ export class Synth implements VoiceHost {
       for (const v of this.voices) if (v.gate && same(v) && (!source || v.source === source)) v.release();
       return;
     }
-    const top = this.stack[this.stack.length - 1];
     const fromSource = (h: { source: 'direct' | 'arp' }) => !source || h.source === source;
-    const wasTop = top !== undefined && same(top) && fromSource(top);
     this.stack = this.stack.filter((h) => !(same(h) && fromSource(h)));
-    const v = this.voices[0];
-    if (!wasTop || !v.gate) return;
-    if (this.stack.length) {
-      const back = this.stack[this.stack.length - 1];
-      v.retarget(back.note, back.velocity, back.partMask, back.channel);
-      this.lastNote = back.note;
-    } else {
-      v.release();
-    }
+    this.syncMono();
   }
 
   // ---- Pattern chain ----------------------------------------------------------------------
