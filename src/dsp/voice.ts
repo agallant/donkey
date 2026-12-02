@@ -49,6 +49,8 @@ export interface VoiceHost {
   readonly modWheel: number;
   readonly bend: number;
   readonly pressure: number;
+  /** A mappable MIDI controller (0..1), the Aux source. */
+  readonly aux: number;
   readonly xy: Float32Array;
   /** Output of each LFO's shared instance, used in Free mode (bipolar, before fade). */
   readonly freeLfo: Float32Array;
@@ -121,6 +123,10 @@ export class Voice {
   partMask = 1;
   /** The MIDI channel this note came from (0 when it didn't come from MIDI). */
   channel = 0;
+  /** Per-note expression (MPE and polyphonic aftertouch): pitch offset in semitones, pressure and slide, 0..1. */
+  exprBend = 0;
+  exprPressure = 0;
+  exprSlide = 0;
   /** Whether the note was played directly or by the arpeggiator. */
   source: 'direct' | 'arp' = 'direct';
 
@@ -241,7 +247,9 @@ export class Voice {
     src[SRC.key] = Math.max(-1, Math.min(1, (this.pitch - 60) / 60));
     src[SRC.modWheel] = host.modWheel;
     src[SRC.bend] = host.bend;
-    src[SRC.pressure] = host.pressure;
+    src[SRC.pressure] = Math.max(host.pressure, this.exprPressure);
+    src[SRC.slide] = this.exprSlide;
+    src[SRC.aux] = host.aux;
     src[SRC.x1] = host.xy[0];
     src[SRC.y1] = host.xy[1];
     src[SRC.x2] = host.xy[2];
@@ -278,7 +286,7 @@ export class Voice {
     zero(sc.dR, n);
 
     const basePitch =
-      this.pitch + p[P.transpose] + p[P.tune] / 100 + this.drift + host.bend * p[P.bend] + mod[D.pitch] * PITCH_MOD_RANGE;
+      this.pitch + p[P.transpose] + p[P.tune] / 100 + this.drift + host.bend * p[P.bend] + this.exprBend + mod[D.pitch] * PITCH_MOD_RANGE;
 
     for (let o = 0; o < OSC_COUNT; o++) {
       const op = P.osc[o];

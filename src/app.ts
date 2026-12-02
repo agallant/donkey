@@ -12,6 +12,7 @@ import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
 import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
+import { loadMidiSettings, midiSettingsPanel } from './ui/midi';
 import { storage } from './ui/storage';
 import { ModMap, setModMap } from './ui/modmap';
 import { Store } from './ui/store';
@@ -39,7 +40,7 @@ export function startApp(root: HTMLElement): void {
   const queue: ((e: Engine) => void)[] = [];
   /** Pedal state the engine last received (it starts released). */
   let sentSustain = false;
-  const perf = { bend: 0, wheel: 0, pressure: 0, xy: [0.5, 0.5, 0.5, 0.5], sustain: false };
+  const perf = { bend: 0, wheel: 0, pressure: 0, aux: 0, xy: [0.5, 0.5, 0.5, 0.5], sustain: false };
   const statusEl = h('span', { class: 'status', role: 'status' }, 'Tap to start sound');
   const voicesEl = h('span', { class: 'voices', 'aria-label': 'Active voices' }, '0');
 
@@ -58,6 +59,7 @@ export function startApp(root: HTMLElement): void {
         e.bend(perf.bend);
         e.wheel(perf.wheel);
         e.pressure(perf.pressure);
+        e.aux(perf.aux);
         perf.xy.forEach((v, i) => e.xy(i, v));
         // Start from the pedal as it was when this attempt began, replay notes and pedal changes
         // in the order they happened, then make sure the pedal ends up where the player left it.
@@ -127,6 +129,13 @@ export function startApp(root: HTMLElement): void {
     pressure: (v) => {
       perf.pressure = v;
       engine?.pressure(v);
+    },
+    // Per-note expression is momentary: it only matters while the engine is running.
+    expression: (kind, ch, v, note) => engine?.expression(kind, ch, v, note),
+    resetExpression: () => engine?.resetExpression(),
+    aux: (v) => {
+      perf.aux = v;
+      engine?.aux(v);
     },
     sustain: (on) => {
       perf.sustain = on;
@@ -402,6 +411,7 @@ export function startApp(root: HTMLElement): void {
 }
 
 function buildAbout(sink: InputSink, light: (n: number, on: boolean) => void, panic: () => void): HTMLDialogElement {
+  const midiSettings = loadMidiSettings();
   const midiStatus = h('p', { class: 'hint', role: 'status' }, 'Connect a USB or Bluetooth MIDI keyboard, then press Connect.');
   const showMidi = (s: MidiStatus) => {
     if (s.state === 'unsupported') midiStatus.textContent = 'This browser has no Web MIDI (iPhone and iPad Safari don’t). Use the on-screen keys.';
@@ -417,8 +427,9 @@ function buildAbout(sink: InputSink, light: (n: number, on: boolean) => void, pa
       { class: 'sheet-body prose' },
       h('p', {}, 'A polyphonic wavetable synthesizer: four morphing oscillators with unison and warp, two multimode filters, four envelopes, four LFOs, a 16-slot modulation matrix, XY pads, an arpeggiator and an effects rack.'),
       h('h3', { class: 'sheet-sub' }, 'MIDI'),
-      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: () => void connectMidi(sink, light, showMidi) }, 'Connect MIDI'), h('button', { type: 'button', class: 'btn', onclick: panic }, 'All notes off')),
+      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: () => void connectMidi(sink, light, showMidi, () => midiSettings) }, 'Connect MIDI'), h('button', { type: 'button', class: 'btn', onclick: panic }, 'All notes off')),
       midiStatus,
+      midiSettingsPanel(midiSettings),
       h('h3', { class: 'sheet-sub' }, 'Playing'),
       h(
         'ul',

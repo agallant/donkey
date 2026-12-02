@@ -51,6 +51,15 @@ class DonkeyProcessor extends Base {
       case 'pressure':
         s.pressure = m.v;
         break;
+      case 'expr':
+        s.expression(m.k === 0 ? 'bend' : m.k === 1 ? 'pressure' : 'slide', m.ch, m.v, m.note);
+        break;
+      case 'exprReset':
+        s.resetExpression();
+        break;
+      case 'aux':
+        s.aux = m.v;
+        break;
       case 'xy':
         s.xy[m.i] = m.v;
         break;

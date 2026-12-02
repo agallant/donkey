@@ -10,6 +10,10 @@ export type ToWorklet =
   | { t: 'wheel'; v: number }
   | { t: 'pressure'; v: number }
   | { t: 'xy'; i: number; v: number }
+  /** Expressive MIDI: k 0 = pitch offset (semitones), 1 = pressure, 2 = slide; `note` -1 for a whole channel. */
+  | { t: 'expr'; k: 0 | 1 | 2; ch: number; v: number; note: number }
+  | { t: 'exprReset' }
+  | { t: 'aux'; v: number }
   | { t: 'sustain'; on: boolean }
   | { t: 'panic' };
 

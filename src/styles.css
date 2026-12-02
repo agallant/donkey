@@ -1260,3 +1260,19 @@ input {
 .row:not(:has(> :not([hidden]))) {
   display: none;
 }
+
+.midi-settings {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+  margin-top: 0.75rem;
+}
+.midi-settings .hint {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.midi-settings .select,
+.midi-settings .input {
+  min-height: 44px;
+}

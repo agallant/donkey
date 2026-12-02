@@ -1,0 +1,261 @@
+import { describe, expect, it } from 'vitest';
+import type { InputSink } from '../src/ui/input';
+import { DEFAULT_MIDI_SETTINGS, MidiParser, type MidiSettings, sanitizeMidiSettings, validAuxCc } from '../src/ui/midi';
+import { D } from '../src/dsp/layout';
+import { SRC } from '../src/dsp/params';
+import { allFinite, makeSynth, render, rms, zeroCrossFreq } from './helpers';
+
+/** A sink that records every call, to check what a stream of MIDI bytes turns into. */
+function recorder() {
+  const calls: string[] = [];
+  const sink: InputSink = {
+    noteOn: (n, v, ch) => void calls.push(`on ${n} ${v.toFixed(2)} ch${ch}`),
+    noteOff: (n, ch) => void calls.push(`off ${n} ch${ch}`),
+    bend: (v) => void calls.push(`bend ${v.toFixed(3)}`),
+    wheel: (v) => void calls.push(`wheel ${v.toFixed(2)}`),
+    pressure: (v) => void calls.push(`pressure ${v.toFixed(2)}`),
+    sustain: (on) => void calls.push(`sustain ${on}`),
+    expression: (k, ch, v, note) => void calls.push(`${k} ch${ch} ${v.toFixed(2)}${note === undefined ? '' : ` note${note}`}`),
+    resetExpression: () => void calls.push('reset'),
+    aux: (v) => void calls.push(`aux ${v.toFixed(2)}`),
+  };
+  return { calls, sink };
+}
+
+function parser(settings: Partial<MidiSettings> = {}) {
+  const r = recorder();
+  const s: MidiSettings = { ...DEFAULT_MIDI_SETTINGS, ...settings };
+  const lit: string[] = [];
+  const p = new MidiParser(r.sink, (n, on) => void lit.push(`${n}${on ? '+' : '-'}`), () => s);
+  return { ...r, p, s, lit };
+}
+
+/** The MPE configuration message for a zone: RPN 6 on its master channel (0 = channel 1, 15 = channel 16). */
+const mpeConfig = (p: MidiParser, masterChannel: number, members: number) => {
+  p.handle([0xb0 | masterChannel, 101, 0]);
+  p.handle([0xb0 | masterChannel, 100, 6]);
+  p.handle([0xb0 | masterChannel, 6, members]);
+};
+
+describe('MIDI input', () => {
+  it('plays notes with their channel and treats velocity 0 as a note-off', () => {
+    const { p, calls, lit } = parser();
+    p.handle([0x92, 60, 127]);
+    p.handle([0x92, 60, 0]);
+    p.handle([0x82, 64, 0]); // a note-off for a note that was never on: ignored
+    expect(calls).toEqual(['on 60 1.00 ch3', 'off 60 ch3']);
+    expect(lit).toEqual(['60+', '60-']);
+  });
+
+  it('routes mod wheel, sustain, bend and channel aftertouch to the global controls without MPE', () => {
+    const { p, calls } = parser();
+    p.handle([0xb0, 1, 127]);
+    p.handle([0xb0, 64, 127]);
+    p.handle([0xe0, 0x7f, 0x7f]);
+    p.handle([0xd0, 64]);
+    expect(calls).toEqual(['wheel 1.00', 'sustain true', 'bend 1.000', 'pressure 0.50']);
+  });
+
+  it('gives polyphonic aftertouch to its own note, not to everything', () => {
+    const { p, calls } = parser();
+    p.handle([0xa1, 60, 127]);
+    expect(calls).toEqual(['pressure ch2 1.00 note60']);
+  });
+
+  it('sends slide (CC 74) per channel', () => {
+    const { p, calls } = parser();
+    p.handle([0xb4, 74, 64]);
+    expect(calls).toEqual([`slide ch5 ${(64 / 127).toFixed(2)}`]);
+  });
+
+  it('feeds the chosen controller to Aux, but never steals a controller with a job', () => {
+    const { p, calls, s } = parser({ auxCc: 16 });
+    p.handle([0xb0, 16, 127]);
+    p.handle([0xb0, 17, 127]); // not the Aux controller
+    s.auxCc = 1; // the mod wheel can't be Aux: it stays the wheel
+    p.handle([0xb0, 1, 127]);
+    expect(calls).toEqual(['aux 1.00', 'wheel 1.00']);
+    expect(validAuxCc(1)).toBe(false);
+    expect(validAuxCc(74)).toBe(false);
+    expect(validAuxCc(16)).toBe(true);
+    expect(validAuxCc(0)).toBe(false);
+    expect(validAuxCc(300)).toBe(false);
+  });
+
+  it('All Notes Off releases held notes and the pedal and rests the expression', () => {
+    const { p, calls } = parser();
+    p.handle([0x90, 60, 100]);
+    p.handle([0xb0, 64, 127]);
+    calls.length = 0;
+    p.handle([0xb0, 123, 0]);
+    expect(calls).toEqual(['sustain false', 'off 60 ch1', 'reset']);
+  });
+
+  it('ignores system messages, malformed input and out-of-range data', () => {
+    const { p, calls } = parser();
+    p.handle(null);
+    p.handle([]);
+    p.handle([0xf8]);
+    p.handle([0xf0, 1, 2, 0xf7]);
+    p.handle([0x40, 1, 2]); // a data byte with no status
+    p.handle([0x90]); // a note-on that lost its data
+    p.handle([0xe0, 0xff, 0xff]); // data bytes above 127 are masked
+    expect(calls).toEqual(['bend 1.000']);
+  });
+});
+
+describe('MPE', () => {
+  it('is off until the controller configures it (Auto), so a plain bend stays global', () => {
+    const { p, calls } = parser();
+    expect(p.mpe).toBe(false);
+    p.handle([0xe1, 0x7f, 0x7f]);
+    expect(calls).toEqual(['bend 1.000']);
+  });
+
+  it('follows the controller\'s configuration message and bends the member channel in its own range', () => {
+    const { p, calls } = parser();
+    mpeConfig(p, 0, 7); // lower zone: master 1, members 2-8
+    expect(p.mpe).toBe(true);
+    calls.length = 0;
+    p.handle([0xe1, 0x7f, 0x7f]); // member channel 2, full bend up: +48 semitones
+    p.handle([0xe0, 0x7f, 0x7f]); // master channel: global bend
+    p.handle([0xe9, 0x7f, 0x7f]); // channel 10 is outside the zone: global bend
+    p.handle([0xd2, 127]); // member channel pressure: per channel
+    p.handle([0xd0, 127]); // master channel pressure: global
+    expect(calls).toEqual(['bend ch2 48.00', 'bend 1.000', 'bend 1.000', 'pressure ch3 1.00', 'pressure 1.00']);
+  });
+
+  it('honours the pitch bend range (RPN 0) a member channel is given', () => {
+    const { p, calls } = parser({ mpe: 'on' });
+    p.handle([0xb1, 101, 0]);
+    p.handle([0xb1, 100, 0]);
+    p.handle([0xb1, 6, 24]);
+    p.handle([0xb1, 38, 50]); // 24.5 semitones
+    p.handle([0xe1, 0x7f, 0x7f]);
+    expect(calls).toEqual(['bend ch2 24.50']);
+  });
+
+  it('can be forced On (channels 2-16) or Off whatever the controller says', () => {
+    const on = parser({ mpe: 'on' });
+    on.p.handle([0xef, 0x7f, 0x7f]); // channel 16 is a member of the default lower zone
+    expect(on.calls).toEqual(['bend ch16 48.00']);
+    const off = parser({ mpe: 'off' });
+    mpeConfig(off.p, 0, 15);
+    off.calls.length = 0;
+    off.p.handle([0xe1, 0x7f, 0x7f]);
+    expect(off.calls).toEqual(['bend 1.000']);
+  });
+
+  it('supports an upper zone, and a configuration of 0 members switches a zone off', () => {
+    const { p, calls } = parser();
+    mpeConfig(p, 15, 3); // upper zone: master 16, members 13-15
+    calls.length = 0;
+    p.handle([0xe0 | 14, 0x7f, 0x7f]); // channel 15: member
+    p.handle([0xe0 | 11, 0x7f, 0x7f]); // channel 12: not a member
+    expect(calls).toEqual(['bend ch15 48.00', 'bend 1.000']);
+    mpeConfig(p, 15, 0);
+    expect(p.mpe).toBe(false);
+  });
+
+  it('ignores NRPN data entry and an RPN sent on a non-master channel for the MPE configuration', () => {
+    const { p } = parser();
+    p.handle([0xb2, 101, 0]);
+    p.handle([0xb2, 100, 6]);
+    p.handle([0xb2, 6, 5]); // channel 3 isn't a master channel
+    p.handle([0xb0, 99, 0]); // NRPN select...
+    p.handle([0xb0, 6, 5]); // ...so this data entry isn't the MPE configuration
+    expect(p.mpe).toBe(false);
+  });
+});
+
+describe('settings', () => {
+  it('sanitises whatever was stored', () => {
+    expect(sanitizeMidiSettings({})).toEqual(DEFAULT_MIDI_SETTINGS);
+    expect(sanitizeMidiSettings({ mpe: 'sideways' as never, auxCc: 74 })).toEqual(DEFAULT_MIDI_SETTINGS);
+    expect(sanitizeMidiSettings({ mpe: 'on', auxCc: 17 })).toEqual({ mpe: 'on', auxCc: 17 });
+    expect(sanitizeMidiSettings({ auxCc: Number.NaN })).toEqual(DEFAULT_MIDI_SETTINGS);
+  });
+});
+
+describe('expression in the synth', () => {
+  const BASIC = { 'osc1.type': 0, 'f1.type': 0, 'amp.vel': 0, 'env1.sustain': 1 };
+
+  it('bends one note and leaves the others alone', () => {
+    const s = makeSynth(BASIC);
+    s.noteOn(60, 1, 2);
+    s.noteOn(67, 1, 3);
+    render(s, 0.05);
+    s.expression('bend', 2, 12);
+    const [a, b] = s.voices.filter((v) => v.active);
+    expect(a.exprBend).toBe(12);
+    expect(b.exprBend).toBe(0);
+  });
+
+  it('gives a note that starts on a channel the channel\'s current expression', () => {
+    const s = makeSynth(BASIC);
+    s.expression('bend', 4, 3);
+    s.expression('slide', 4, 0.5);
+    s.noteOn(60, 1, 4);
+    const v = s.voices.find((x) => x.active)!;
+    expect(v.exprBend).toBe(3);
+    expect(v.exprSlide).toBe(0.5);
+    s.resetExpression();
+    expect(v.exprBend).toBe(0);
+    s.noteOn(62, 1, 4);
+    expect(s.voices.filter((x) => x.active).every((x) => x.exprBend === 0)).toBe(true);
+  });
+
+  it('polyphonic aftertouch reaches only its note', () => {
+    const s = makeSynth(BASIC);
+    s.noteOn(60, 1, 1);
+    s.noteOn(64, 1, 1);
+    render(s, 0.05);
+    s.expression('pressure', 1, 0.8, 64);
+    const byNote = new Map(s.voices.filter((v) => v.active).map((v) => [v.note, v.exprPressure]));
+    expect(byNote.get(64)).toBeCloseTo(0.8);
+    expect(byNote.get(60)).toBe(0);
+  });
+
+  it('ignores nonsense: bad channels, NaN, wild values', () => {
+    const s = makeSynth(BASIC);
+    s.noteOn(60, 1, 1);
+    s.expression('bend', 0, 5);
+    s.expression('bend', 17, 5);
+    s.expression('bend', 1, Number.NaN);
+    s.expression('pressure', 1, 9);
+    s.expression('bend', 1, 1e9);
+    const v = s.voices.find((x) => x.active)!;
+    expect(v.exprPressure).toBe(1);
+    expect(v.exprBend).toBe(96);
+    expect(allFinite(render(s, 0.1).L)).toBe(true);
+  });
+
+  it('a per-note pitch offset really moves the pitch (an octave doubles the frequency)', () => {
+    const play = (bend: number) => {
+      const s = makeSynth({ ...BASIC, 'osc1.shape': 0 });
+      s.noteOn(60, 1, 2);
+      s.expression('bend', 2, bend);
+      return zeroCrossFreq(render(s, 0.5).L, 48000, 4800);
+    };
+    expect(play(12) / play(0)).toBeCloseTo(2, 1);
+  });
+
+  it('Slide, Pressure and Aux drive the mod matrix, and a patch that uses them still plays without them', () => {
+    // Slide opens the filter; with no slide at all the note is just darker, not silent.
+    const settings = { ...BASIC, 'f1.type': 1, 'f1.cutoff': 400, 'mod1.src': SRC.slide, 'mod1.dst': D.filter[0].cutoff, 'mod1.amt': 0.8 };
+    const dark = makeSynth(settings);
+    dark.noteOn(60, 1, 1);
+    const darkRms = rms(render(dark, 0.3).L);
+    const open = makeSynth(settings);
+    open.expression('slide', 1, 1);
+    open.noteOn(60, 1, 1);
+    const openRms = rms(render(open, 0.3).L);
+    expect(darkRms).toBeGreaterThan(0.0005);
+    expect(openRms).toBeGreaterThan(darkRms);
+    // The Aux controller reaches every voice.
+    const aux = makeSynth({ ...settings, 'mod1.src': SRC.aux });
+    aux.aux = 1;
+    aux.noteOn(60, 1, 1);
+    expect(rms(render(aux, 0.3).L)).toBeGreaterThan(darkRms);
+  });
+});
