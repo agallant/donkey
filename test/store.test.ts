@@ -89,3 +89,24 @@ describe('Store undo / redo', () => {
     expect(s.canRedo).toBe(false);
   });
 });
+
+describe('Store.editParams', () => {
+  it('changes only what differs, reports each as a parameter change (not a new patch), and undoes', () => {
+    const s = new Store();
+    const next = Float32Array.from(s.values);
+    const cutoff = pi('f1.cutoff');
+    next[cutoff] = 1234;
+    const changed: number[] = [];
+    let patches = 0;
+    s.onParam((i) => changed.push(i));
+    s.onPatch(() => patches++);
+    s.editParams(next);
+    expect(changed).toEqual([cutoff]);
+    expect(patches).toBe(0);
+    expect(s.values[cutoff]).toBe(1234);
+    s.editParams(next); // nothing differs: no change, no undo step
+    expect(changed).toHaveLength(1);
+    s.undo();
+    expect(s.values[cutoff]).not.toBe(1234);
+  });
+});

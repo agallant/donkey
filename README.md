@@ -31,7 +31,9 @@ that ties them together. No server, no account: everything runs and stays on you
 - **Up to 16 voices**, poly / mono / legato with glide, analog-style drift, an **arpeggiator**
   (up, down, up-down, random, as played, chord; swing, gate, octaves, latch) and a **step
   sequencer** (Seq mode plays the key you hold, transposed per step): up to 32 steps, each with
-  transpose, velocity, gate, chance to play, 1–4 repeats and ties; tap tempo.
+  transpose, velocity, gate, chance to play, 1–4 repeats and ties; tap tempo. 41 **factory
+  patterns** (basslines, riffs, arps, chord stabs, odd meters, Euclidean rhythms) apply to any
+  sound, and a **pattern chain** plays up to eight of them in turn.
 - **Effects**: distortion (5 types), chorus, phaser, tempo-synced ping-pong delay, reverb, 3-band
   EQ, compressor and an output limiter.
 - **25 factory presets**, tagged by character (Warm, Wide, Plucky…) with search, tag filters,

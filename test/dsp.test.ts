@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Arp, ArpMode } from '../src/dsp/arp';
+import { FACTORY_PATTERNS, PATTERN_NAMES, PATTERN_RATES, PATTERN_TAGS, parseSteps, patternData } from '../src/dsp/patterns';
 import { Envelope, Stage } from '../src/dsp/envelope';
 import { fft } from '../src/dsp/fft';
 import { Filter } from '../src/dsp/filter';
 import { type Complex, filterResponse, magnitude } from '../src/dsp/response';
 import {
+  CHAIN_PATTERNS,
   CLASSIC_INDEX,
   defaultValues,
   FT,
@@ -653,5 +655,101 @@ describe('sequencer steps', () => {
     const long = run({ steps: 1, stepOn: [1], stepTranspose: [0], stepVelocity: [1], stepGate: [1] }, STEP - 100);
     const offAt = (ev: string[]) => Number(ev.find((e) => e.startsWith('off'))?.split(' ')[2]);
     expect(offAt(short)).toBeLessThan(offAt(long) * 0.5);
+  });
+});
+
+describe('step patterns', () => {
+  it('parses the step notation', () => {
+    expect(parseSteps('X x+12 . g*2 x?_')).toEqual([
+      { on: true, tr: 0, vel: 1, gate: 1, prob: 1, rat: 1, tie: false },
+      { on: true, tr: 12, vel: 0.8, gate: 1, prob: 1, rat: 1, tie: false },
+      { on: false, tr: 0, vel: 1, gate: 1, prob: 1, rat: 1, tie: false },
+      { on: true, tr: 0, vel: 0.4, gate: 1, prob: 1, rat: 2, tie: false },
+      { on: true, tr: 0, vel: 0.8, gate: 1, prob: 0.5, rat: 1, tie: true },
+    ]);
+    expect(parseSteps("x-5' X?25~").map((s) => [s.tr, s.gate, s.prob])).toEqual([
+      [-5, 0.4, 1],
+      [0, 1, 0.25],
+    ]);
+    for (const bad of ['', 'q', 'x*9', 'x+', '..', 'X!']) expect(() => parseSteps(bad), bad).toThrow();
+  });
+
+  it('has 40 or more valid factory patterns with unique names and known tags', () => {
+    expect(FACTORY_PATTERNS.length).toBeGreaterThanOrEqual(40);
+    expect(new Set(PATTERN_NAMES).size).toBe(PATTERN_NAMES.length);
+    const tags = new Set<string>(PATTERN_TAGS);
+    for (const p of FACTORY_PATTERNS) {
+      expect(() => parseSteps(p.steps), p.name).not.toThrow();
+      expect(PATTERN_RATES[p.rate], `${p.name} rate`).toBeGreaterThan(0);
+      expect(p.tags.length, `${p.name} tags`).toBeGreaterThan(0);
+      for (const t of p.tags) expect(tags.has(t), `${p.name}: ${t}`).toBe(true);
+      expect(patternData(p.name)?.steps).toBe(parseSteps(p.steps).length);
+    }
+  });
+
+  it('chains patterns, switching at the end of each pass', () => {
+    const s = makeSynth({
+      'arp.mode': ArpMode.seq,
+      'arp.chain.on': 1,
+      'arp.chain.len': 2,
+      'arp.chain.s1.pat': CHAIN_PATTERNS.indexOf('Four on the Floor'),
+      'arp.chain.s2.pat': CHAIN_PATTERNS.indexOf('Waltz Time'),
+      'arp.chain.s1.rep': 1,
+      'arp.chain.s2.rep': 2,
+      'global.tempo': 120,
+    });
+    const velocities: number[] = [];
+    (s as unknown as { play: (n: number, v: number) => void }).play = (_n, v) => void velocities.push(Math.round(v * 100) / 100);
+    s.noteOn(48, 1);
+    // Four on the Floor: 16 × 125 ms = 2 s (4 notes). Waltz Time: 3 × 500 ms = 1.5 s (3 notes), twice.
+    render(s, 2 + 3 + 0.2);
+    // ...and then it loops back to the first pattern (the last note, at 5 s).
+    expect(velocities).toEqual([1, 1, 1, 1, 1, 0.8, 0.8, 1, 0.8, 0.8, 1]);
+  });
+
+  it('a chain slot plays in its own pattern mode', () => {
+    const s = makeSynth({
+      'arp.mode': ArpMode.seq,
+      'arp.chain.on': 1,
+      'arp.chain.len': 1,
+      'arp.chain.s1.pat': CHAIN_PATTERNS.indexOf('Chord Chops'),
+      'arp.chain.s1.rep': 1,
+      'global.tempo': 120,
+    });
+    const notes: number[] = [];
+    (s as unknown as { play: (n: number, v: number) => void }).play = (n) => void notes.push(n);
+    s.noteOn(48, 1);
+    s.noteOn(55, 1);
+    render(s, 1);
+    // Chord Chops is a Chord pattern: both held notes sound, not just the lowest.
+    expect(notes).toContain(48);
+    expect(notes).toContain(55);
+  });
+
+  it('turning the chain on mid-pass starts slot A at the next pass boundary and counts it in full', () => {
+    const s = makeSynth({
+      'arp.mode': ArpMode.seq,
+      'arp.chain.len': 2,
+      'arp.chain.s1.pat': CHAIN_PATTERNS.indexOf('Four on the Floor'),
+      'arp.chain.s2.pat': CHAIN_PATTERNS.indexOf('Waltz Time'),
+      'arp.chain.s1.rep': 1,
+      'arp.chain.s2.rep': 1,
+      'global.tempo': 120,
+    });
+    const chain = s as unknown as { chainWaiting: boolean; chainSlot: number };
+    s.noteOn(48, 1);
+    render(s, 0.5); // part-way through the arpeggiator's own pattern
+    s.setParam(pi('arp.chain.on'), 1);
+    let boundary = -1;
+    let slotB = -1;
+    for (let t = 0; t < 8; t += 0.05) {
+      render(s, 0.05);
+      if (boundary < 0 && !chain.chainWaiting && t > 0) boundary = t;
+      if (boundary >= 0 && slotB < 0 && chain.chainSlot === 1) slotB = t;
+    }
+    expect(boundary).toBeGreaterThan(0);
+    // Slot A (Four on the Floor, 16 × 125 ms) plays its full pass before slot B.
+    expect(slotB - boundary).toBeGreaterThan(1.8);
+    expect(slotB - boundary).toBeLessThan(2.3);
   });
 });

@@ -19,6 +19,7 @@ import { knob, panel, row, segmented, select, toggle } from './controls';
 import { envView, responseView, waveView } from './displays';
 import { h } from './dom';
 import { harmonicBars } from './additive';
+import { chainPanel } from './patterns';
 import { stepsEditor } from './steps';
 import type { Store } from './store';
 
@@ -433,7 +434,7 @@ export function fxView(store: Store): HTMLElement {
   return wrap;
 }
 
-export function playView(store: Store, xyPads: HTMLElement): HTMLElement {
+export function playView(store: Store, xyPads: HTMLElement, openPatterns: () => void = () => undefined): HTMLElement {
   const wrap = h('div', { class: 'panels' });
   const g = 'Voice';
   wrap.append(
@@ -462,7 +463,14 @@ export function playView(store: Store, xyPads: HTMLElement): HTMLElement {
       ),
     ),
   );
-  wrap.append(panel('Pattern', {}, stepsEditor(store)));
+  wrap.append(
+    panel(
+      'Pattern',
+      { headerExtra: [h('button', { type: 'button', class: 'btn', onclick: openPatterns }, 'Patterns…')] },
+      stepsEditor(store),
+    ),
+  );
+  wrap.append(chainPanel(store));
   // A patch can name its macros ("Brightness", "Movement"…): show those names on the knobs.
   const macroKnobs = [1, 2, 3, 4].map((m) => knob(store, `macro${m}`, { group: 'Macros' }));
   const showMacroNames = () =>

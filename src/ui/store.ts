@@ -109,6 +109,26 @@ export class Store {
     this.apply({ values: Float32Array.from(values), name, category, tags: this.tags, macros: this.macroNames, dirty: true });
   }
 
+  /**
+   * Like edit(), but only the values that differ are changed and sent to the engine one by one,
+   * so held notes keep sounding. Use it for changes that aren't a whole new sound.
+   */
+  editParams(values: ArrayLike<number>): void {
+    const changed: number[] = [];
+    for (let i = 0; i < PARAM_COUNT; i++) if (sanitize(PARAMS[i], values[i]) !== this.values[i]) changed.push(i);
+    if (!changed.length) return;
+    this.checkpoint(false);
+    this.heldCaptured = false;
+    for (const i of changed) this.values[i] = sanitize(PARAMS[i], values[i]);
+    this.dirty = true;
+    this.historyHooks.forEach((h) => h());
+    for (const i of changed) {
+      this.subs.get(i)?.forEach((l) => l(this.values[i]));
+      this.paramHooks.forEach((h) => h(i));
+    }
+    this.scheduleSave();
+  }
+
   // ---- Undo / redo ----------------------------------------------------------------------------
 
   get canUndo(): boolean {
