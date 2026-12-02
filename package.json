@@ -10,7 +10,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "levels": "rolldown tools/levels.ts --file node_modules/.cache/levels.mjs --format esm --platform node && node node_modules/.cache/levels.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

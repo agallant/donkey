@@ -409,6 +409,15 @@ export function playView(store: Store, xyPads: HTMLElement): HTMLElement {
     ),
   );
   wrap.append(panel('Arp pattern', {}, stepsEditor(store)));
+  // A patch can name its macros ("Brightness", "Movement"…): show those names on the knobs.
+  const macroKnobs = [1, 2, 3, 4].map((m) => knob(store, `macro${m}`, { group: 'Macros' }));
+  const showMacroNames = () =>
+    macroKnobs.forEach((el, i) => {
+      const label = el.querySelector('.knob-label');
+      if (label?.lastChild) label.lastChild.textContent = store.macroNames[i] || `Macro ${i + 1}`;
+    });
+  store.onPatch(showMacroNames);
+  showMacroNames();
   wrap.append(
     panel(
       'Macros',
@@ -416,7 +425,7 @@ export function playView(store: Store, xyPads: HTMLElement): HTMLElement {
       h(
         'div',
         { class: 'panel-body' },
-        row(...[1, 2, 3, 4].map((m) => knob(store, `macro${m}`, { group: 'Macros' }))),
+        row(...macroKnobs),
         h('p', { class: 'hint' }, 'Saved with the patch. Route Macro 1–4 to anything in the Matrix to make one-knob tweaks.'),
       ),
     ),
