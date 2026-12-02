@@ -49,20 +49,23 @@ function tapTempo(store: Store): HTMLElement {
   // Pointer and keyboard presses tap at once (low latency). The click such a press causes is
   // skipped (however long the press was held); a click on its own (assistive technology) counts.
   let pressed = false;
-  const settle = () => setTimeout(() => (pressed = false), 50); // after the click that follows
-  btn.addEventListener('pointerdown', () => {
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  const begin = () => {
+    clearTimeout(settleTimer); // a release from an earlier press must not clear this one
     pressed = true;
     tap();
-  });
+  };
+  const settle = () => {
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => (pressed = false), 50); // after the click that follows
+  };
+  btn.addEventListener('pointerdown', begin);
   btn.addEventListener('pointerup', settle);
   btn.addEventListener('pointercancel', settle);
   btn.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      if (!e.repeat) {
-        pressed = true;
-        tap();
-      }
+      if (!e.repeat) begin();
     }
   });
   btn.addEventListener('keyup', settle);
