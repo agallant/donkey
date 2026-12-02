@@ -143,11 +143,12 @@ export function startApp(root: HTMLElement): void {
   };
 
   // ---- Presets ------------------------------------------------------------------------------
-  const loadPatch = (p: Patch) => {
-    store.load(p);
+  const loadPatch = (p: Patch) => store.load(p);
+  // Only presets picked in the browser (or imported) count as "recent"; stepping with ‹ › doesn't.
+  const browser: PresetBrowser = new PresetBrowser(store, library, (p) => {
+    loadPatch(p);
     browser.favourites.touch(p.name);
-  };
-  const browser: PresetBrowser = new PresetBrowser(store, library, loadPatch);
+  });
   const nameEl = h('span', { class: 'preset-name-text' });
   const catEl = h('span', { class: 'preset-cat' });
   const renderName = () => {

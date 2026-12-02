@@ -9,6 +9,8 @@ describe('tags', () => {
   it('cleans untrusted tags', () => {
     expect(cleanTags(['  Warm ', 'warm', 7, '', 'x'.repeat(40)])).toEqual(['Warm', 'x'.repeat(20)]);
     expect(cleanTags('nope')).toEqual([]);
+    // Known tags take their canonical spelling so filters match; custom ones stay as written.
+    expect(cleanTags(['warm', 'WIDE', 'my own'])).toEqual(['Warm', 'Wide', 'my own']);
     expect(cleanTags(TAGS.slice(0, 10))).toHaveLength(MAX_TAGS);
     expect(cleanMacros(['A', 3, 'B'.repeat(30), 'D', 'E'])).toEqual(['A', '', 'B'.repeat(14), 'D']);
   });

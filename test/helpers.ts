@@ -38,7 +38,11 @@ export function loadTables(s: Synth): void {
   }
 }
 
-/** Loudest 100 ms window (dB re full scale, mean of both channels) of a two-note chord played with a patch. */
+/**
+ * Loudest 100 ms window (dB re full scale, mean of both channels) of a two-note chord played with a
+ * patch. The factory loudness trims (src/presets/meta.ts) are computed with this exact function by
+ * tools/levels.ts: if you change it (chord, length, render path), re-run `npm run levels`.
+ */
 export function loudness(values: Float32Array): number {
   const s = makeSynth();
   s.setAll(values);

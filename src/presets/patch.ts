@@ -30,7 +30,9 @@ export function cleanTags(x: unknown): string[] {
   if (!Array.isArray(x)) return [];
   const out: string[] = [];
   for (const t of x) {
-    const s = typeof t === 'string' ? t.trim().slice(0, 20) : '';
+    const raw = typeof t === 'string' ? t.trim().slice(0, 20) : '';
+    // A known tag takes its canonical spelling, so "warm" matches the Warm filter; others stay as written.
+    const s = TAGS.find((k) => k.toLowerCase() === raw.toLowerCase()) ?? raw;
     if (s && !out.some((o) => o.toLowerCase() === s.toLowerCase())) out.push(s);
     if (out.length >= MAX_TAGS) break;
   }

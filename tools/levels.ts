@@ -33,6 +33,8 @@ for (const base of FACTORY_BASE) {
     trim = { [AMP]: Math.round(amp * 1000) / 1000 };
     if (extra > 1.001) for (const o of oscs) trim[`osc${o}.level`] = Math.round(Math.min(1, baseOf(base, `osc${o}.level`) * extra) * 1000) / 1000;
   }
+  // The last pass may have computed a new trim without measuring it: measure what is actually written.
+  db = loudness(patchToValues({ values: { ...base.values, ...trim } }));
   levels[base.name] = trim;
   if (Math.abs(db - TARGET_DB) > 1) short.push(`${base.name}: ${db.toFixed(1)} dB`);
 }
@@ -43,6 +45,8 @@ const body = Object.entries(levels)
   .filter(([, t]) => Object.keys(t).length)
   .map(([name, t]) => `  ${JSON.stringify(name)}: ${JSON.stringify(t)},`)
   .join('\n');
-const out = text.replace(/export const FACTORY_LEVELS[^=]*=\s*\{[\s\S]*?\n\};\n/, `export const FACTORY_LEVELS: Record<string, Record<string, number>> = {\n${body}\n};\n`);
+const pattern = /export const FACTORY_LEVELS[^=]*=\s*\{[\s\S]*?\n\};\n/;
+if (!pattern.test(text)) throw new Error('Could not find FACTORY_LEVELS in src/presets/meta.ts: nothing was written.');
+const out = text.replace(pattern, `export const FACTORY_LEVELS: Record<string, Record<string, number>> = {\n${body}\n};\n`);
 writeFileSync(path, out);
 console.log(short.length ? `Not within 1 dB of the target:\n${short.join('\n')}` : 'All presets within 1 dB of the target.');
