@@ -126,6 +126,26 @@ describe('parts', () => {
       expect(direct.length).toBe(1);
     });
 
+    it('a direct part and an arp part on the same key and channel keep separate voices', () => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'arp.mode': ArpMode.up, 'global.tempo': 240 });
+      s.noteOn(60, 1, 1);
+      render(s, 1);
+      const direct = s.voices.filter((v) => v.gate && v.source === 'direct');
+      expect(direct.length).toBe(1);
+      expect(direct[0].partMask).toBe(0b01);
+      // ...and it keeps sounding.
+      expect(rms(render(s, 0.2).L)).toBeGreaterThan(0.02);
+    });
+
+    it('releasing a key does not cut a latched, tied arp note', () => {
+      const s = makeSynth({ ...BASIC, 'arp.mode': ArpMode.up, 'arp.latch': 1, 'arp.s1.tie': 1, 'arp.steps': 1, 'global.tempo': 240 });
+      s.noteOn(60, 1);
+      render(s, 0.3);
+      s.noteOff(60);
+      render(s, 0.3);
+      expect(s.voices.filter((v) => v.gate && v.source === 'arp').length).toBe(1);
+    });
+
     it('the same note on two channels is two notes, released one by one', () => {
       const s = makeSynth(routed);
       s.noteOn(60, 1, 1);

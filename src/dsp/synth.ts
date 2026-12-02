@@ -198,8 +198,11 @@ export class Synth implements VoiceHost {
   }
 
   private release(note: number, channel: number): void {
-    if (this.params[P.arp.mode] !== ArpMode.off) this.arp.keyUp(note, this.params[P.arp.latch] > 0.5, channel);
-    this.stop(note, channel);
+    const arpOn = this.params[P.arp.mode] !== ArpMode.off;
+    if (arpOn) this.arp.keyUp(note, this.params[P.arp.latch] > 0.5, channel);
+    // With the arp on, a key only ends the notes it played itself: the arp's own notes end on its
+    // gate, tie and clear events (a latched, tied note must outlive the key).
+    this.stop(note, channel, arpOn ? 'direct' : undefined);
   }
 
   setSustain(on: boolean): void {
