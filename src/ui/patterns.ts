@@ -55,11 +55,12 @@ export class PatternDialog {
     this.dialog.showModal();
   }
 
-  private render(): void {
+  private render(focusName?: string): void {
     const current = currentPatternName(this.store.values);
     this.list.replaceChildren();
     const shown = FACTORY_PATTERNS.filter((p) => [...this.filters].every((t) => p.tags.includes(t)));
     const ul = h('ul', { class: 'preset-group' });
+    let refocus: HTMLElement | undefined;
     for (const p of shown) {
       const btn = h(
         'button',
@@ -68,12 +69,15 @@ export class PatternDialog {
         h('span', { class: 'preset-tags' }, `${p.mode} · ${p.rate} · ${p.tags.join(' · ')}`),
       );
       btn.addEventListener('click', () => {
-        this.store.edit(applyPattern(this.store.values, p.name));
-        this.render();
+        this.store.editParams(applyPattern(this.store.values, p.name));
+        this.render(p.name);
       });
       ul.append(h('li', {}, btn));
+      if (p.name === focusName) refocus = btn;
     }
     this.list.append(shown.length ? ul : h('p', { class: 'hint' }, 'No patterns match.'));
+    // Rebuilding the list drops the focused button: put focus back for keyboard users.
+    refocus?.focus();
   }
 }
 
@@ -97,7 +101,7 @@ export function chainPanel(store: Store): HTMLElement {
       { class: 'panel-body' },
       row(knob(store, 'arp.chain.len', { group: g })),
       ...rows,
-      h('p', { class: 'hint' }, 'Plays the slots in order, each for its number of passes, then loops. "Current" is the pattern you edited above. Needs the arpeggiator mode on.'),
+      h('p', { class: 'hint' }, 'Plays the slots in order, each for its number of passes, then loops. Each slot plays in its own pattern\'s mode, speed and swing; "Current" uses the arpeggiator settings above. Needs the arpeggiator mode on.'),
     ),
   );
 }

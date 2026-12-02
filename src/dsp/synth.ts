@@ -6,6 +6,7 @@ import { Arp, ArpMode, type ArpOutput, type ArpSettings } from './arp';
 import { P } from './layout';
 import { Lfo } from './lfo';
 import {
+  ARP_MODES,
   ARP_STEPS,
   CHAIN_PATTERNS,
   DIVISIONS,
@@ -253,11 +254,14 @@ export class Synth implements VoiceHost {
 
   private chainSlot = 0;
   private chainPlays = 0;
+  /** Whether the chain is on, and whether it is waiting for the next pass boundary to start. */
+  private chainActive = false;
+  private chainWaiting = false;
 
   /** The pattern the chain is playing right now, or undefined to use the arp's own settings. */
   private chainPattern(): PatternData | undefined {
     const p = this.params;
-    if (p[P.arp.chainOn] < 0.5) return undefined;
+    if (p[P.arp.chainOn] < 0.5 || this.chainWaiting) return undefined;
     const slot = this.chainSlot % Math.max(1, p[P.arp.chainLen]);
     return patternData(CHAIN_PATTERNS[p[P.arp.chain[slot].pat]]);
   }
@@ -270,8 +274,19 @@ export class Synth implements VoiceHost {
     a.octaves = p[P.arp.octaves];
     a.latch = p[P.arp.latch] > 0.5;
     a.tempo = p[P.tempo];
+    // Turning the chain on halfway through a pass: keep playing the current settings until
+    // the pass ends, then start at slot A. Turning it off forgets where it was.
+    if (p[P.arp.chainOn] >= 0.5) {
+      if (!this.chainActive) this.chainWaiting = true;
+      this.chainActive = true;
+    } else {
+      this.chainActive = false;
+      this.chainWaiting = false;
+    }
     const pat = this.chainPattern();
     if (pat) {
+      // A slot plays in its pattern's own mode (the arpeggiator staying off keeps it off).
+      if (a.mode !== ArpMode.off) a.mode = ARP_MODES.indexOf(pat.mode);
       a.beats = pat.beats;
       a.gate = pat.gate;
       a.swing = pat.swing;
@@ -311,7 +326,8 @@ export class Synth implements VoiceHost {
     const p = this.params;
     if (p[P.arp.chainOn] < 0.5) return;
     const len = Math.max(1, p[P.arp.chainLen]);
-    if (first) {
+    if (first || this.chainWaiting) {
+      this.chainWaiting = false;
       this.chainSlot = 0;
       this.chainPlays = 0;
     } else if (++this.chainPlays >= p[P.arp.chain[this.chainSlot % len].rep]) {

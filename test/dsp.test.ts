@@ -706,4 +706,50 @@ describe('step patterns', () => {
     // ...and then it loops back to the first pattern (the last note, at 5 s).
     expect(velocities).toEqual([1, 1, 1, 1, 1, 0.8, 0.8, 1, 0.8, 0.8, 1]);
   });
+
+  it('a chain slot plays in its own pattern mode', () => {
+    const s = makeSynth({
+      'arp.mode': ArpMode.seq,
+      'arp.chain.on': 1,
+      'arp.chain.len': 1,
+      'arp.chain.s1.pat': CHAIN_PATTERNS.indexOf('Chord Chops'),
+      'arp.chain.s1.rep': 1,
+      'global.tempo': 120,
+    });
+    const notes: number[] = [];
+    (s as unknown as { play: (n: number, v: number) => void }).play = (n) => void notes.push(n);
+    s.noteOn(48, 1);
+    s.noteOn(55, 1);
+    render(s, 1);
+    // Chord Chops is a Chord pattern: both held notes sound, not just the lowest.
+    expect(notes).toContain(48);
+    expect(notes).toContain(55);
+  });
+
+  it('turning the chain on mid-pass starts slot A at the next pass boundary and counts it in full', () => {
+    const s = makeSynth({
+      'arp.mode': ArpMode.seq,
+      'arp.chain.len': 2,
+      'arp.chain.s1.pat': CHAIN_PATTERNS.indexOf('Four on the Floor'),
+      'arp.chain.s2.pat': CHAIN_PATTERNS.indexOf('Waltz Time'),
+      'arp.chain.s1.rep': 1,
+      'arp.chain.s2.rep': 1,
+      'global.tempo': 120,
+    });
+    const chain = s as unknown as { chainWaiting: boolean; chainSlot: number };
+    s.noteOn(48, 1);
+    render(s, 0.5); // part-way through the arpeggiator's own pattern
+    s.setParam(pi('arp.chain.on'), 1);
+    let boundary = -1;
+    let slotB = -1;
+    for (let t = 0; t < 8; t += 0.05) {
+      render(s, 0.05);
+      if (boundary < 0 && !chain.chainWaiting && t > 0) boundary = t;
+      if (boundary >= 0 && slotB < 0 && chain.chainSlot === 1) slotB = t;
+    }
+    expect(boundary).toBeGreaterThan(0);
+    // Slot A (Four on the Floor, 16 × 125 ms) plays its full pass before slot B.
+    expect(slotB - boundary).toBeGreaterThan(1.8);
+    expect(slotB - boundary).toBeLessThan(2.3);
+  });
 });

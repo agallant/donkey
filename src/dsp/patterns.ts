@@ -145,6 +145,8 @@ export const FACTORY_PATTERNS: PatternDef[] = [
 
 /** One pattern ready for the engine: parallel arrays, as the sequencer reads them. */
 export interface PatternData {
+  /** How it's played (as in the picker). */
+  mode: PatternDef['mode'];
   steps: number;
   beats: number;
   gate: number;
@@ -170,6 +172,7 @@ export function patternData(name: string): PatternData | undefined {
   if (!def) return undefined;
   const steps = parseSteps(def.steps);
   const data: PatternData = {
+    mode: def.mode,
     steps: steps.length,
     beats: PATTERN_RATES[def.rate],
     gate: def.gate ?? 0.6,
