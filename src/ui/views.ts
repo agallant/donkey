@@ -59,9 +59,18 @@ function tapTempo(store: Store): HTMLElement {
     clearTimeout(settleTimer);
     settleTimer = setTimeout(() => (pressed = false), 50); // after the click that follows
   };
-  btn.addEventListener('pointerdown', begin);
+  btn.addEventListener('pointerdown', (e) => {
+    // Capture the pointer so its release always reaches the button, even if it ends outside it.
+    try {
+      btn.setPointerCapture(e.pointerId);
+    } catch {
+      /* not every pointer can be captured */
+    }
+    begin();
+  });
   btn.addEventListener('pointerup', settle);
   btn.addEventListener('pointercancel', settle);
+  btn.addEventListener('lostpointercapture', settle);
   btn.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
