@@ -249,6 +249,7 @@ export class Synth implements VoiceHost {
       this.lastNote = top.note;
     } else {
       v.partMask = mask;
+      v.velocity = top.velocity; // the surviving entry's velocity, if another source's entry ended
     }
   }
 

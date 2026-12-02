@@ -181,6 +181,15 @@ describe('parts', () => {
       expect(direct).toBe(checks);
     });
 
+    it('in mono, when the direct entry on a key ends the voice takes the arp entry\'s velocity', () => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1, 'arp.mode': ArpMode.up, 'arp.latch': 1, 'arp.s1.tie': 1, 'arp.steps': 1, 'arp.s1.vel': 0.5, 'global.tempo': 240 });
+      s.noteOn(60, 1, 1);
+      render(s, 0.3);
+      s.noteOff(60, 1);
+      render(s, 0.3);
+      expect(s.voices[0].velocity).toBeCloseTo(0.5, 1);
+    });
+
     it('a key no arpeggiated part accepts does not take a step of the arp', () => {
       const s = makeSynth({ ...two, 'part1.chan': 1, 'part1.arp': 0, 'part2.chan': 2, 'part2.arp': 1, 'arp.mode': ArpMode.up, 'global.tempo': 240 });
       const notes: number[] = [];
