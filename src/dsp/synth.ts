@@ -3,7 +3,7 @@
 // dependencies, so tests can drive it directly.
 
 import { Arp, ArpMode, type ArpOutput, type ArpSettings } from './arp';
-import { P } from './layout';
+import { D, P } from './layout';
 import { Lfo } from './lfo';
 import {
   ARP_MODES,
@@ -14,6 +14,7 @@ import {
   MAX_VOICES,
   MOD_SLOTS,
   OSC_COUNT,
+  PART_COUNT,
   PARAMS,
   PARAM_COUNT,
   additiveIndex,
@@ -47,9 +48,10 @@ export class Synth implements VoiceHost {
   private lastNote = 60;
   private alternate = 1;
   private sustain = false;
+  /** Keys let go while the sustain pedal is down (channel * 128 + note). */
   private sustained = new Set<number>();
   /** Mono / legato held notes, most recent last, with their velocities. */
-  private stack: { note: number; velocity: number }[] = [];
+  private stack: { note: number; velocity: number; partMask: number; channel: number; source: 'direct' | 'arp' }[] = [];
   private arp: Arp;
   private arpSettings: ArpSettings = {
     mode: 0,
@@ -69,7 +71,8 @@ export class Synth implements VoiceHost {
     stepTie: new Float32Array(ARP_STEPS),
     onCycle: (first) => this.onArpCycle(first),
   };
-  private arpOut: ArpOutput = { on: (n, v) => this.play(n, v), off: (n) => this.stop(n) };
+  // The arp ends only the notes it started, on the channel they came from.
+  private arpOut: ArpOutput = { on: (n, v, ch = 0) => this.play(n, v, 'arp', ch), off: (n, ch = 0) => this.stop(n, ch, 'arp') };
   private loadedTables = new Set<number>();
 
   constructor(
@@ -106,8 +109,8 @@ export class Synth implements VoiceHost {
     if (def.id.startsWith('mod')) this.updateSlots();
     if (index === P.arp.mode && prev !== v) {
       if (v === ArpMode.off) this.arp.clear(this.arpOut);
-      // Turning the arp on: notes played directly would never get their key-up (that now goes
-      // to the arp), so release them.
+      // Turning the arp on: the arpeggiated parts hand their held keys over to the arp, so they
+      // stop playing them directly. Parts that aren't arpeggiated keep sounding the held keys.
       else if (prev === ArpMode.off) this.releaseDirect();
     }
     if (index === P.voiceCount && v < prev) {
@@ -128,51 +131,126 @@ export class Synth implements VoiceHost {
     this.updateSlots();
   }
 
+  /** Some active routing moves the noise level, so noise can sound even with its knob at zero. */
+  private noiseModulated = false;
+
   private updateSlots(): void {
     let n = 0;
+    this.noiseModulated = false;
     for (let s = 0; s < MOD_SLOTS; s++) {
       const m = P.mod[s];
-      if (this.params[m.src] > 0 && this.params[m.dst] > 0 && this.params[m.amt] !== 0) this.slots[n++] = s;
+      if (this.params[m.src] > 0 && this.params[m.dst] > 0 && this.params[m.amt] !== 0) {
+        this.slots[n++] = s;
+        if (this.params[m.dst] === D.noise) this.noiseModulated = true;
+      }
     }
     this.slotCount = n;
   }
 
   // ---- Note input -------------------------------------------------------------------------
 
-  noteOn(note: number, velocity: number): void {
+  /** `channel` is the MIDI channel (1–16); 0 means it didn't come from MIDI and matches every part. */
+  noteOn(note: number, velocity: number, channel = 0): void {
     if (velocity <= 0) {
-      this.noteOff(note);
+      this.noteOff(note, channel);
       return;
     }
-    this.sustained.delete(note);
-    if (this.params[P.arp.mode] !== ArpMode.off) this.arp.keyDown(note, velocity, this.params[P.arp.latch] > 0.5);
-    else this.play(note, velocity);
+    this.sustained.delete(channel * 128 + note);
+    if (this.params[P.arp.mode] !== ArpMode.off) {
+      // Only keys an arpeggiated part accepts go to the arp (a direct-only key would take a step
+      // of the sequence and play nothing).
+      if (this.partMask(note, 'arp', channel) !== 0) this.arp.keyDown(note, velocity, this.params[P.arp.latch] > 0.5, channel);
+      // Parts that aren't arpeggiated play the key as it's pressed.
+      this.play(note, velocity, 'direct', channel);
+    } else {
+      this.play(note, velocity, 'direct', channel);
+    }
   }
 
-  noteOff(note: number): void {
+  /**
+   * Which parts a note plays on: parts with something to play, whose key range and MIDI channel
+   * match, and (with the arp on) that are, or aren't, arpeggiated depending on where the note
+   * comes from. Bit q is part q.
+   */
+  partMask(note: number, source: 'direct' | 'arp', channel: number): number {
+    const p = this.params;
+    const arpOn = p[P.arp.mode] !== ArpMode.off;
+    let used = 0;
+    for (let o = 0; o < OSC_COUNT; o++) if (p[P.osc[o].on] > 0.5) used |= 1 << p[P.osc[o].part];
+    if (p[P.noiseLevel] > 0 || this.noiseModulated) used |= 1 << p[P.noisePart];
+    let mask = 0;
+    for (let q = 0; q < PART_COUNT; q++) {
+      const pp = P.part[q];
+      if (!(used & (1 << q)) || p[pp.mute] > 0.5) continue;
+      if (note < p[pp.lo] || note > p[pp.hi]) continue;
+      if (p[pp.chan] > 0 && channel > 0 && p[pp.chan] !== channel) continue;
+      if (arpOn && (p[pp.arp] > 0.5) !== (source === 'arp')) continue;
+      mask |= 1 << q;
+    }
+    return mask;
+  }
+
+  /** `channel` is the one the note-on came in on (0 for keys that didn't come from MIDI). */
+  noteOff(note: number, channel = 0): void {
     if (this.sustain) {
-      this.sustained.add(note);
+      this.sustained.add(channel * 128 + note);
       return;
     }
-    this.release(note);
+    this.release(note, channel);
   }
 
-  private release(note: number): void {
-    if (this.params[P.arp.mode] !== ArpMode.off) this.arp.keyUp(note, this.params[P.arp.latch] > 0.5);
-    else this.stop(note);
+  private release(note: number, channel: number): void {
+    const arpOn = this.params[P.arp.mode] !== ArpMode.off;
+    if (arpOn) this.arp.keyUp(note, this.params[P.arp.latch] > 0.5, channel);
+    // With the arp on, a key only ends the notes it played itself: the arp's own notes end on its
+    // gate, tie and clear events (a latched, tied note must outlive the key).
+    this.stop(note, channel, arpOn ? 'direct' : undefined);
   }
 
   setSustain(on: boolean): void {
     this.sustain = on;
     if (!on) {
-      for (const n of this.sustained) this.release(n);
+      for (const k of this.sustained) this.release(k % 128, Math.floor(k / 128));
       this.sustained.clear();
     }
   }
 
   private releaseDirect(): void {
-    this.stack = [];
-    for (const v of this.voices) if (v.gate) v.release();
+    let arpMask = 0;
+    for (let q = 0; q < PART_COUNT; q++) if (this.params[P.part[q].arp] > 0.5) arpMask |= 1 << q;
+    this.stack = this.stack.map((h) => ({ ...h, partMask: h.partMask & ~arpMask })).filter((h) => h.partMask !== 0);
+    if (this.params[P.voiceMode] !== 0) {
+      this.syncMono();
+      return;
+    }
+    for (const v of this.voices) {
+      if (!v.gate || v.source !== 'direct') continue;
+      v.partMask &= ~arpMask;
+      if (v.partMask === 0) v.release();
+    }
+  }
+
+  /**
+   * Makes the mono/legato voice match the note stack: it plays the top key, with the parts of
+   * every entry held on that key; an empty stack releases it.
+   */
+  private syncMono(): void {
+    const v = this.voices[0];
+    if (!v.gate) return;
+    const top = this.stack[this.stack.length - 1];
+    if (!top) {
+      v.release();
+      return;
+    }
+    let mask = 0;
+    for (const h of this.stack) if (h.note === top.note && h.channel === top.channel) mask |= h.partMask;
+    if (v.note !== top.note || v.channel !== top.channel) {
+      v.retarget(top.note, top.velocity, mask, top.channel);
+      this.lastNote = top.note;
+    } else {
+      v.partMask = mask;
+      v.velocity = top.velocity; // the surviving entry's velocity, if another source's entry ended
+    }
   }
 
   allNotesOff(hard = false): void {
@@ -192,7 +270,9 @@ export class Synth implements VoiceHost {
   }
 
   /** Starts a note on the voice layer (after the arpeggiator). */
-  private play(note: number, velocity: number): void {
+  private play(note: number, velocity: number, source: 'direct' | 'arp' = 'arp', channel = 0): void {
+    const mask = this.partMask(note, source, channel);
+    if (mask === 0) return;
     const mode = this.params[P.voiceMode];
     this.alternate = -this.alternate;
     if (mode === 0) {
@@ -200,20 +280,28 @@ export class Synth implements VoiceHost {
       let voice: Voice | undefined;
       for (let i = 0; i < count; i++) {
         const v = this.voices[i];
-        if (v.active && v.note === note) {
+        // Another MIDI channel's note on the same key is a different note.
+        if (v.active && v.note === note && v.channel === channel && v.source === source) {
           voice = v;
           break;
         }
       }
       if (!voice) voice = this.voices.slice(0, count).find((v) => !v.active);
       if (!voice) voice = this.steal(count);
-      voice.start(this, note, velocity, this.lastNote, true, ++this.order, this.alternate);
+      voice.start(this, note, velocity, this.lastNote, true, ++this.order, this.alternate, mask);
+      voice.channel = channel;
+      voice.source = source;
     } else {
-      this.stack = this.stack.filter((h) => h.note !== note);
-      this.stack.push({ note, velocity });
+      this.stack = this.stack.filter((h) => !(h.note === note && h.channel === channel && h.source === source));
+      this.stack.push({ note, velocity, partMask: mask, channel, source });
       const v = this.voices[0];
       const legato = mode === 2 && v.active && v.gate;
-      v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate);
+      // One voice plays the key for every source: while the arp plays a key that is also held
+      // directly, the voice keeps the direct parts sounding too.
+      let voiceMask = mask;
+      for (const h of this.stack) if (h.note === note && h.channel === channel) voiceMask |= h.partMask;
+      v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate, voiceMask);
+      v.channel = channel;
     }
     this.lastNote = note;
   }
@@ -231,23 +319,17 @@ export class Synth implements VoiceHost {
     return best;
   }
 
-  private stop(note: number): void {
+  /** Ends a note; `channel` -1 ends it whichever MIDI channel it came from. */
+  private stop(note: number, channel = -1, source?: 'direct' | 'arp'): void {
     const mode = this.params[P.voiceMode];
+    const same = (h: { note: number; channel: number }) => h.note === note && (channel < 0 || h.channel === channel);
     if (mode === 0) {
-      for (const v of this.voices) if (v.gate && v.note === note) v.release();
+      for (const v of this.voices) if (v.gate && same(v) && (!source || v.source === source)) v.release();
       return;
     }
-    const wasTop = this.stack[this.stack.length - 1]?.note === note;
-    this.stack = this.stack.filter((h) => h.note !== note);
-    const v = this.voices[0];
-    if (!wasTop || !v.gate) return;
-    if (this.stack.length) {
-      const back = this.stack[this.stack.length - 1];
-      v.retarget(back.note, back.velocity);
-      this.lastNote = back.note;
-    } else {
-      v.release();
-    }
+    const fromSource = (h: { source: 'direct' | 'arp' }) => !source || h.source === source;
+    this.stack = this.stack.filter((h) => !(same(h) && fromSource(h)));
+    this.syncMono();
   }
 
   // ---- Pattern chain ----------------------------------------------------------------------

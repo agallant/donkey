@@ -187,6 +187,12 @@ export function syncBeats(index: number): number {
 }
 
 export const VOICE_MODES = ['Poly', 'Mono', 'Legato'] as const;
+/** Parts: groups of oscillators with their own level, pan, key range, MIDI channel and arp on/off. */
+export const PART_COUNT = 4;
+export const PART_NAMES = ['A', 'B', 'C', 'D'] as const;
+export const PART_ENVS = ['Amp only', 'Env 2', 'Env 3', 'Env 4'] as const;
+export const MIDI_CHANNELS = ['Omni', ...Array.from({ length: 16 }, (_, i) => String(i + 1))] as const;
+
 export const ARP_MODES = ['Off', 'Up', 'Down', 'Up-Down', 'Random', 'As Played', 'Chord', 'Seq'] as const;
 
 export const DIST_TYPES = ['Soft', 'Hard', 'Fold', 'Tube', 'Crush'] as const;
@@ -339,10 +345,23 @@ function buildParams(): ParamDef[] {
     out.push(p(`${k}.spread`, 'Spread', 'lin', 0, 1, 0.5));
     out.push(choice(`${k}.retrig`, 'Phase', OSC_RETRIG, 1));
     out.push(choice(`${k}.route`, 'Route', OSC_ROUTES, 0));
+    out.push(choice(`${k}.part`, 'Part', PART_NAMES, 0));
   }
   out.push(p('noise.level', 'Noise', 'lin', 0, 1, 0));
   out.push(p('noise.color', 'Color', 'lin', 0, 1, 0));
   out.push(choice('noise.route', 'Route', OSC_ROUTES, 0));
+  out.push(choice('noise.part', 'Part', PART_NAMES, 0));
+  for (let q = 1; q <= PART_COUNT; q++) {
+    const k = `part${q}`;
+    out.push(p(`${k}.level`, 'Level', 'lin', 0, 1, 1));
+    out.push(p(`${k}.pan`, 'Pan', 'lin', -1, 1, 0, { bipolar: true }));
+    out.push(bool(`${k}.mute`, 'Mute', false));
+    out.push(choice(`${k}.env`, 'Envelope', PART_ENVS, 0));
+    out.push(p(`${k}.lo`, 'Low Key', 'int', 0, 127, 0));
+    out.push(p(`${k}.hi`, 'High Key', 'int', 0, 127, 127));
+    out.push(choice(`${k}.chan`, 'MIDI Ch', MIDI_CHANNELS, 0));
+    out.push(bool(`${k}.arp`, 'Arpeggiate', true));
+  }
 
   out.push(choice('filter.routing', 'Routing', FILTER_ROUTING, 0));
   for (let f = 1; f <= FILTER_COUNT; f++) {

@@ -1,7 +1,7 @@
 // Parameter and modulation-destination indices, resolved once so the audio loop reads values
 // from a flat array instead of looking names up.
 
-import { ARP_STEPS, CHAIN_SLOTS, DESTS, ENV_COUNT, FILTER_COUNT, LFO_COUNT, MACRO_COUNT, MOD_SLOTS, OSC_COUNT, pi } from './params';
+import { ARP_STEPS, CHAIN_SLOTS, DESTS, ENV_COUNT, FILTER_COUNT, LFO_COUNT, MACRO_COUNT, MOD_SLOTS, OSC_COUNT, PART_COUNT, pi } from './params';
 
 const range = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
 
@@ -36,10 +36,22 @@ export const P = {
     spread: pi(`osc${o}.spread`),
     retrig: pi(`osc${o}.retrig`),
     route: pi(`osc${o}.route`),
+    part: pi(`osc${o}.part`),
   })),
   noiseLevel: pi('noise.level'),
   noiseColor: pi('noise.color'),
   noiseRoute: pi('noise.route'),
+  noisePart: pi('noise.part'),
+  part: range(PART_COUNT).map((q) => ({
+    level: pi(`part${q}.level`),
+    pan: pi(`part${q}.pan`),
+    mute: pi(`part${q}.mute`),
+    env: pi(`part${q}.env`),
+    lo: pi(`part${q}.lo`),
+    hi: pi(`part${q}.hi`),
+    chan: pi(`part${q}.chan`),
+    arp: pi(`part${q}.arp`),
+  })),
   routing: pi('filter.routing'),
   filter: range(FILTER_COUNT).map((f) => ({
     type: pi(`f${f}.type`),

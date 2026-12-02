@@ -34,6 +34,9 @@ that ties them together. No server, no account: everything runs and stays on you
   transpose, velocity, gate, chance to play, 1–4 repeats and ties; tap tempo. 41 **factory
   patterns** (basslines, riffs, arps, chord stabs, odd meters, Euclidean rhythms) apply to any
   sound, and a **pattern chain** plays up to eight of them in turn.
+- **Parts** (a closed section at the bottom of the Osc tab): put oscillators in Parts A–D to layer
+  sounds or split the keyboard, each with level, pan, key range, MIDI channel, an optional own
+  envelope and its own arp on/off, so one patch can be a small band.
 - **Effects**: distortion (5 types), chorus, phaser, tempo-synced ping-pong delay, reverb, 3-band
   EQ, compressor and an output limiter.
 - **25 factory presets**, tagged by character (Warm, Wide, Plucky…) with search, tag filters,

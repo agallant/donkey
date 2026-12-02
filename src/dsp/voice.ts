@@ -117,8 +117,16 @@ export class Voice {
    * Starts a note. With retrigger false (legato) the envelopes carry on and only the pitch moves.
    * @param from pitch to glide from, or the note itself for no glide.
    */
-  start(host: VoiceHost, note: number, velocity: number, from: number, retrigger: boolean, order: number, alternate: number): void {
+  /** Parts this note sounds on (bit q = part q). Set when the note starts. */
+  partMask = 1;
+  /** The MIDI channel this note came from (0 when it didn't come from MIDI). */
+  channel = 0;
+  /** Whether the note was played directly or by the arpeggiator. */
+  source: 'direct' | 'arp' = 'direct';
+
+  start(host: VoiceHost, note: number, velocity: number, from: number, retrigger: boolean, order: number, alternate: number, partMask = 1): void {
     const p = host.params;
+    this.partMask = partMask;
     const wasActive = this.active;
     this.note = note;
     this.target = note;
@@ -153,7 +161,9 @@ export class Voice {
   }
 
   /** Glides to a new note without retriggering (mono legato). */
-  retarget(note: number, velocity: number): void {
+  retarget(note: number, velocity: number, partMask = this.partMask, channel = this.channel): void {
+    this.partMask = partMask;
+    this.channel = channel;
     this.note = note;
     this.target = note;
     this.velocity = velocity;
@@ -272,10 +282,15 @@ export class Voice {
 
     for (let o = 0; o < OSC_COUNT; o++) {
       const op = P.osc[o];
-      if (p[op.on] < 0.5) {
+      const part = p[op.part];
+      if (p[op.on] < 0.5 || !(this.partMask & (1 << part)) || p[P.part[part].mute] > 0.5) {
         zero(sc.osc[o], BLOCK);
         continue;
       }
+      // A part's level and pan follow its oscillators; a part envelope (other than the amp's own) shapes them.
+      const pp = P.part[part];
+      const partEnv = p[pp.env];
+      const partGain = p[pp.level] * (partEnv > 0 ? src[SRC.env1 + partEnv - 1] : 1);
       const dm = D.osc[o];
       const semis = basePitch + p[op.octave] * 12 + p[op.semi] + p[op.fine] / 100 + mod[dm.pitch] * PITCH_MOD_RANGE;
       const freq = 440 * Math.pow(2, (semis - 69) / 12);
@@ -303,8 +318,9 @@ export class Voice {
       warp = warp < 0 ? 0 : warp > 1 ? 1 : warp;
       const warpMode = p[op.warpMode];
       let gain = norm[op.level] + mod[dm.level];
-      gain = gain < 0 ? 0 : gain > 1 ? 1 : gain;
-      const pan = p[op.pan] + mod[dm.pan] * 2;
+      gain = (gain < 0 ? 0 : gain > 1 ? 1 : gain) * partGain;
+      let pan = p[op.pan] + mod[dm.pan] * 2 + p[pp.pan];
+      pan = pan < -1 ? -1 : pan > 1 ? 1 : pan;
       const uni = p[op.unison];
       let detune = norm[op.detune] + mod[dm.detune];
       detune = detune < 0 ? 0 : detune > 1 ? 1 : detune;
@@ -451,13 +467,23 @@ export class Voice {
     const o4 = sc.osc[OSC_COUNT - 1];
     for (let i = 0; i < BLOCK; i++) this.lastOsc4[i] = i < n ? o4[i] : 0;
 
-    // Noise (mono, centred)
+    // Noise (mono, placed by its part's pan)
     let noise = norm[P.noiseLevel] + mod[D.noise];
     noise = noise < 0 ? 0 : noise > 1 ? 1 : noise;
+    const noisePart = p[P.noisePart];
+    if ((this.partMask & (1 << noisePart)) && p[P.part[noisePart].mute] < 0.5) {
+      const np = P.part[noisePart];
+      noise *= p[np.level] * (p[np.env] > 0 ? src[SRC.env1 + p[np.env] - 1] : 1);
+    } else {
+      noise = 0;
+    }
     if (noise > 0) {
       const route = p[P.noiseRoute];
       const nl = route === 1 ? sc.f2L : route === 3 ? sc.dL : sc.f1L;
       const nr = route === 1 ? sc.f2R : route === 3 ? sc.dR : sc.f1R;
+      const nPan = Math.max(-1, Math.min(1, p[P.part[noisePart].pan]));
+      const gl = Math.min(1, 1 - nPan);
+      const gr = Math.min(1, 1 + nPan);
       const color = p[P.noiseColor];
       const a = 1 - color * 0.97;
       const g = noise * 0.5 * (1 + color * 2);
@@ -465,11 +491,11 @@ export class Voice {
       for (let i = 0; i < n; i++) {
         lp += (this.rnd() * 2 - 1 - lp) * a;
         const v = lp * g;
-        nl[i] += v;
-        nr[i] += v;
+        nl[i] += v * gl;
+        nr[i] += v * gr;
         if (route === 2) {
-          sc.f2L[i] += v;
-          sc.f2R[i] += v;
+          sc.f2L[i] += v * gl;
+          sc.f2R[i] += v * gr;
         }
       }
       this.noiseLp = lp;

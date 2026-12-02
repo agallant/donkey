@@ -1,0 +1,274 @@
+import { describe, expect, it } from 'vitest';
+import { Arp, ArpMode } from '../src/dsp/arp';
+import { FT, OSC_TYPE, PARAMS } from '../src/dsp/params';
+import { allFinite, makeSynth, peak, render, rms } from './helpers';
+
+const BASIC = { 'osc1.type': OSC_TYPE.basic, 'osc2.type': OSC_TYPE.basic, 'f1.type': FT.off, 'amp.vel': 0 };
+const two = { ...BASIC, 'osc2.on': 1, 'osc2.part': 1 }; // osc 1 in part A, osc 2 in part B
+const loud = (s: ReturnType<typeof makeSynth>, note: number, ch = 0) => {
+  s.noteOn(note, 1, ch);
+  const { L } = render(s, 0.3);
+  s.allNotesOff(true);
+  return { peak: peak(L), rms: rms(L), ok: allFinite(L) };
+};
+
+describe('parts', () => {
+  it('a patch with everything in Part A plays as before', () => {
+    const s = makeSynth(BASIC);
+    expect(s.partMask(60, 'direct', 0)).toBe(1);
+    expect(loud(s, 60).peak).toBeGreaterThan(0.02);
+  });
+
+  it('parts can be layered: two parts sound together', () => {
+    const one = loud(makeSynth(BASIC), 60).rms;
+    const both = loud(makeSynth(two), 60).rms;
+    expect(both).toBeGreaterThan(one * 1.2);
+  });
+
+  it('splits the keyboard by key range', () => {
+    const s = makeSynth({ ...two, 'part1.hi': 59, 'part2.lo': 60 });
+    expect(s.partMask(48, 'direct', 0)).toBe(0b01);
+    expect(s.partMask(72, 'direct', 0)).toBe(0b10);
+    expect(loud(s, 48).peak).toBeGreaterThan(0.02);
+    expect(loud(s, 72).peak).toBeGreaterThan(0.02);
+    // Outside every part's range nothing plays.
+    const gap = makeSynth({ ...two, 'part1.hi': 40, 'part2.lo': 80 });
+    expect(gap.partMask(60, 'direct', 0)).toBe(0);
+    expect(loud(gap, 60).peak).toBe(0);
+  });
+
+  it('routes MIDI channels to parts, and lets non-MIDI input play everything', () => {
+    const s = makeSynth({ ...two, 'part2.chan': 3 });
+    expect(s.partMask(60, 'direct', 1)).toBe(0b01);
+    expect(s.partMask(60, 'direct', 3)).toBe(0b11);
+    expect(s.partMask(60, 'direct', 0)).toBe(0b11);
+  });
+
+  it('keeps parts that are not arpeggiated on the keys while the arp plays the others', () => {
+    const s = makeSynth({ ...two, 'arp.mode': ArpMode.up, 'part2.arp': 0 });
+    expect(s.partMask(60, 'direct', 0)).toBe(0b10);
+    expect(s.partMask(60, 'arp', 0)).toBe(0b01);
+    // With the arp off, every part just plays the keys.
+    const off = makeSynth({ ...two, 'part2.arp': 0 });
+    expect(off.partMask(60, 'direct', 0)).toBe(0b11);
+  });
+
+  it('mute, level and pan apply per part', () => {
+    expect(loud(makeSynth({ ...two, 'part1.mute': 1, 'part2.mute': 1 }), 60).peak).toBe(0);
+    const quiet = loud(makeSynth({ ...two, 'part2.level': 0 }), 60).rms;
+    const full = loud(makeSynth(two), 60).rms;
+    expect(quiet).toBeLessThan(full * 0.9);
+    const s = makeSynth({ ...BASIC, 'part1.pan': -1 });
+    s.noteOn(60, 1);
+    const { L, R } = render(s, 0.2);
+    expect(rms(L)).toBeGreaterThan(rms(R) * 5);
+  });
+
+  it('a part envelope shapes only that part', () => {
+    const settings = { ...two, 'env1.sustain': 1, 'env3.attack': 0.001, 'env3.decay': 0.05, 'env3.sustain': 0, 'part1.env': 3 };
+    const s = makeSynth(settings);
+    s.noteOn(60, 1);
+    render(s, 0.1);
+    const late = render(s, 0.4).L;
+    // Part A has decayed away; part B (amp envelope only) keeps ringing.
+    const alone = makeSynth({ ...settings, 'part2.mute': 1 });
+    alone.noteOn(60, 1);
+    render(alone, 0.1);
+    expect(rms(render(alone, 0.4).L)).toBeLessThan(rms(late) * 0.3);
+    expect(rms(late)).toBeGreaterThan(0.02);
+  });
+
+  it('noise follows its part', () => {
+    const s = makeSynth({ ...BASIC, 'osc1.on': 0, 'noise.level': 1, 'noise.part': 1, 'part2.mute': 1 });
+    expect(s.partMask(60, 'direct', 0)).toBe(0);
+    const t = makeSynth({ ...BASIC, 'osc1.on': 0, 'noise.level': 1, 'noise.part': 1 });
+    expect(t.partMask(60, 'direct', 0)).toBe(0b10);
+    expect(loud(t, 60).rms).toBeGreaterThan(0.005);
+  });
+
+  describe('review follow-ups', () => {
+    const routed = { ...two, 'part1.chan': 1, 'part2.chan': 2 };
+
+    it('keeps the MIDI channel through the arpeggiator', () => {
+      const s = makeSynth({ ...routed, 'arp.mode': ArpMode.up, 'part1.arp': 1, 'part2.arp': 1 });
+      const channels: number[] = [];
+      (s as unknown as { play: (n: number, v: number, src: string, ch: number) => void }).play = (_n, _v, src, ch) => {
+        if (src === 'arp') channels.push(ch);
+      };
+      s.noteOn(60, 1, 1);
+      render(s, 0.5);
+      expect(channels.length).toBeGreaterThan(0);
+      expect(new Set(channels)).toEqual(new Set([1]));
+    });
+
+    it('an arpeggiated chord keeps the same pitch on two channels as two notes', () => {
+      const arp = new Arp();
+      arp.keyDown(60, 1, false, 1);
+      arp.keyDown(60, 1, false, 2);
+      const events: string[] = [];
+      const out = { on: (n: number, _v: number, ch = 0) => void events.push(`on${n}/${ch}`), off: (n: number, ch = 0) => void events.push(`off${n}/${ch}`) };
+      const settings = {
+        mode: ArpMode.chord, beats: 0.25, octaves: 1, gate: 0.5, swing: 0, latch: false, tempo: 120, steps: 1,
+        stepOn: [1], stepTranspose: [0], stepVelocity: [1],
+      };
+      arp.process(100, 48000, settings, out);
+      expect(events).toEqual(['on60/1', 'on60/2']);
+      arp.process(48000, 48000, settings, out);
+      expect(events).toContain('off60/1');
+      expect(events).toContain('off60/2');
+    });
+
+    it('an arp note-off leaves a directly played note on the same pitch alone', () => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'arp.mode': ArpMode.up, 'global.tempo': 240 });
+      s.noteOn(60, 1, 1);
+      render(s, 1);
+      const direct = s.voices.filter((v) => v.gate && v.source === 'direct');
+      expect(direct.length).toBe(1);
+    });
+
+    it('a direct part and an arp part on the same key and channel keep separate voices', () => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'arp.mode': ArpMode.up, 'global.tempo': 240 });
+      s.noteOn(60, 1, 1);
+      render(s, 1);
+      const direct = s.voices.filter((v) => v.gate && v.source === 'direct');
+      expect(direct.length).toBe(1);
+      expect(direct[0].partMask).toBe(0b01);
+      // ...and it keeps sounding.
+      expect(rms(render(s, 0.2).L)).toBeGreaterThan(0.02);
+    });
+
+    it('releasing a key does not cut a latched, tied arp note', () => {
+      const s = makeSynth({ ...BASIC, 'arp.mode': ArpMode.up, 'arp.latch': 1, 'arp.s1.tie': 1, 'arp.steps': 1, 'global.tempo': 240 });
+      s.noteOn(60, 1);
+      render(s, 0.3);
+      s.noteOff(60);
+      render(s, 0.3);
+      expect(s.voices.filter((v) => v.gate && v.source === 'arp').length).toBe(1);
+    });
+
+    it('switching the arp on hands held keys to the arpeggiated parts only', () => {
+      const s = makeSynth({ ...two, 'part1.arp': 0, 'part2.arp': 1 });
+      s.noteOn(60, 1);
+      render(s, 0.1);
+      expect(s.voices.filter((v) => v.gate).length).toBe(1);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'arp.mode'), ArpMode.up);
+      render(s, 0.05);
+      // The voice stays (Part A isn't arpeggiated) but no longer plays Part B.
+      const held = s.voices.filter((v) => v.gate && v.source === 'direct');
+      expect(held.length).toBe(1);
+      expect(held[0].partMask).toBe(0b01);
+    });
+
+    it('in mono, a key release does not take a tied arp note off the stack', () => {
+      const s = makeSynth({ ...BASIC, 'voice.mode': 1, 'arp.mode': ArpMode.up, 'arp.latch': 1, 'arp.s1.tie': 1, 'arp.steps': 1, 'global.tempo': 240 });
+      s.noteOn(60, 1);
+      render(s, 0.3);
+      s.noteOff(60);
+      render(s, 0.3);
+      expect(s.voices[0].gate).toBe(true);
+    });
+
+    it.each([1, 2])('in mono and legato (mode %i), a direct part keeps sounding while the arp plays the same key', (mode) => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'arp.mode': ArpMode.up, 'voice.mode': mode, 'global.tempo': 240 });
+      s.noteOn(60, 1, 1);
+      let direct = 0;
+      let checks = 0;
+      render(s, 1.5, () => {
+        checks++;
+        if (s.voices[0].gate && s.voices[0].partMask & 1) direct++;
+      });
+      expect(checks).toBeGreaterThan(0);
+      expect(direct).toBe(checks);
+    });
+
+    it('in mono, when the direct entry on a key ends the voice takes the arp entry\'s velocity', () => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1, 'arp.mode': ArpMode.up, 'arp.latch': 1, 'arp.s1.tie': 1, 'arp.steps': 1, 'arp.s1.vel': 0.5, 'global.tempo': 240 });
+      s.noteOn(60, 1, 1);
+      render(s, 0.3);
+      s.noteOff(60, 1);
+      render(s, 0.3);
+      expect(s.voices[0].velocity).toBeCloseTo(0.5, 1);
+    });
+
+    it('a key no arpeggiated part accepts does not take a step of the arp', () => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part1.arp': 0, 'part2.chan': 2, 'part2.arp': 1, 'arp.mode': ArpMode.up, 'global.tempo': 240 });
+      const notes: number[] = [];
+      (s as unknown as { play: (n: number, v: number, src: string) => void }).play = (n, _v, src) => {
+        if (src === 'arp') notes.push(n);
+      };
+      s.noteOn(60, 1, 1);
+      s.noteOn(64, 1, 2);
+      render(s, 1);
+      expect(notes.length).toBeGreaterThan(2);
+      expect(new Set(notes)).toEqual(new Set([64]));
+    });
+
+    it('in mono, switching the arp on brings back the direct key that is still held', () => {
+      const s = makeSynth({ ...two, 'part1.hi': 59, 'part2.lo': 60, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1 });
+      s.noteOn(48, 1);
+      s.noteOn(72, 1);
+      render(s, 0.05);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'arp.mode'), ArpMode.up);
+      render(s, 0.05);
+      expect(s.voices[0].gate).toBe(true);
+      expect(s.voices[0].note).toBe(48);
+      expect(s.voices[0].partMask).toBe(0b01);
+    });
+
+    it.each([1, 2])('in mono and legato (mode %i), releasing the physical key drops the direct part from a shared voice', (mode) => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': mode, 'arp.mode': ArpMode.up, 'arp.latch': 1, 'arp.s1.tie': 1, 'arp.steps': 1, 'global.tempo': 240 });
+      s.noteOn(60, 1, 1);
+      render(s, 0.3);
+      expect(s.voices[0].partMask & 0b01).toBe(0b01);
+      s.noteOff(60, 1);
+      render(s, 0.3);
+      expect(s.voices[0].gate).toBe(true);
+      expect(s.voices[0].partMask).toBe(0b10);
+    });
+
+    it('the same note on two channels is two notes, released one by one', () => {
+      const s = makeSynth(routed);
+      s.noteOn(60, 1, 1);
+      s.noteOn(60, 1, 2);
+      render(s, 0.1);
+      expect(s.voices.filter((v) => v.gate).length).toBe(2);
+      s.noteOff(60, 1);
+      render(s, 0.05);
+      const held = s.voices.filter((v) => v.gate);
+      expect(held.length).toBe(1);
+      expect(held[0].channel).toBe(2);
+      s.noteOff(60, 2);
+      render(s, 0.05);
+      expect(s.voices.filter((v) => v.gate).length).toBe(0);
+    });
+
+    it('restoring a held note in mono follows that note\'s own parts', () => {
+      const s = makeSynth({ ...two, 'part1.hi': 59, 'part2.lo': 60, 'voice.mode': 1 });
+      s.noteOn(48, 1);
+      s.noteOn(72, 1);
+      render(s, 0.05);
+      expect(s.voices[0].partMask).toBe(0b10);
+      s.noteOff(72);
+      render(s, 0.05);
+      expect(s.voices[0].note).toBe(48);
+      expect(s.voices[0].partMask).toBe(0b01);
+    });
+
+    it('muting a part silences a note that is already held', () => {
+      const s = makeSynth({ ...BASIC, 'env1.sustain': 1 });
+      s.noteOn(60, 1);
+      expect(rms(render(s, 0.2).L)).toBeGreaterThan(0.02);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'part1.mute'), 1);
+      render(s, 0.05);
+      expect(peak(render(s, 0.2).L)).toBe(0);
+    });
+
+    it('a part\'s pan places the noise', () => {
+      const s = makeSynth({ ...BASIC, 'osc1.on': 0, 'noise.level': 1, 'noise.part': 1, 'part2.pan': -1 });
+      s.noteOn(60, 1);
+      const { L, R } = render(s, 0.3);
+      expect(rms(L)).toBeGreaterThan(0.005);
+      expect(rms(L)).toBeGreaterThan(rms(R) * 5);
+    });
+  });
+});

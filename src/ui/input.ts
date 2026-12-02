@@ -1,8 +1,9 @@
 // Note input from a computer keyboard and from MIDI devices (Web MIDI, where the browser has it).
 
 export interface InputSink {
-  noteOn(note: number, velocity: number): void;
-  noteOff(note: number): void;
+  /** `channel` is the MIDI channel 1–16 (omitted for the on-screen and computer keyboards). */
+  noteOn(note: number, velocity: number, channel?: number): void;
+  noteOff(note: number, channel?: number): void;
   bend(v: number): void;
   wheel(v: number): void;
   pressure(v: number): void;
@@ -92,14 +93,15 @@ export async function connectMidi(sink: InputSink, light: (n: number, on: boolea
     onStatus({ state: 'denied', error: err instanceof Error ? err.message : String(err) });
     return;
   }
-  // Notes held via MIDI, so a panic message or an unplugged device can release them.
+  // Notes held via MIDI (channel * 128 + note: one note on two channels is two keys), so a panic
+  // message or an unplugged device can release them.
   const held = new Set<number>();
   /** Whether a MIDI sustain pedal is down (the on-screen Hold button is left alone otherwise). */
   let midiSustain = false;
   const releaseAll = () => {
-    for (const n of held) {
-      sink.noteOff(n);
-      light(n, false);
+    for (const k of held) {
+      sink.noteOff(k % 128, Math.floor(k / 128));
+      light(k % 128, false);
     }
     held.clear();
   };
@@ -109,22 +111,24 @@ export async function connectMidi(sink: InputSink, light: (n: number, on: boolea
     const type = d[0] & 0xf0;
     const a = d[1] ?? 0;
     const b = d[2] ?? 0;
+    const channel = (d[0] & 0x0f) + 1;
+    const key = channel * 128 + a;
     switch (type) {
       case 0x90:
         // A note-on with velocity 0 is a note-off.
         if (b > 0) {
-          if (held.has(a)) light(a, false); // retrigger without a note-off: keep the key count right
-          held.add(a);
-          sink.noteOn(a, b / 127);
+          if (held.has(key)) light(a, false); // retrigger without a note-off: keep the key count right
+          held.add(key);
+          sink.noteOn(a, b / 127, channel);
           light(a, true);
-        } else if (held.delete(a)) {
-          sink.noteOff(a);
+        } else if (held.delete(key)) {
+          sink.noteOff(a, channel);
           light(a, false);
         }
         break;
       case 0x80:
-        if (held.delete(a)) {
-          sink.noteOff(a);
+        if (held.delete(key)) {
+          sink.noteOff(a, channel);
           light(a, false);
         }
         break;

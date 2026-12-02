@@ -163,8 +163,8 @@ describe('arpeggiator', () => {
     a.keyUp(60, true);
     a.keyDown(60, 0.9, true);
     expect(a.sequence(ArpMode.played, 1)).toEqual([
-      { note: 60, velocity: 0.9 },
-      { note: 64, velocity: 0.5 },
+      { note: 60, velocity: 0.9, channel: 0 },
+      { note: 64, velocity: 0.5, channel: 0 },
     ]);
   });
 
@@ -699,7 +699,10 @@ describe('step patterns', () => {
       'global.tempo': 120,
     });
     const velocities: number[] = [];
-    (s as unknown as { play: (n: number, v: number) => void }).play = (_n, v) => void velocities.push(Math.round(v * 100) / 100);
+    // Record what the arpeggiator plays (the key press itself goes to un-arpeggiated parts only).
+    (s as unknown as { play: (n: number, v: number, src: string) => void }).play = (_n, v, src) => {
+      if (src === 'arp') velocities.push(Math.round(v * 100) / 100);
+    };
     s.noteOn(48, 1);
     // Four on the Floor: 16 × 125 ms = 2 s (4 notes). Waltz Time: 3 × 500 ms = 1.5 s (3 notes), twice.
     render(s, 2 + 3 + 0.2);
