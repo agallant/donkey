@@ -206,8 +206,8 @@ describe('parts', () => {
       expect(s.voices[0].partMask).toBe(0b01);
     });
 
-    it('in mono, releasing the physical key drops the direct part from a shared voice', () => {
-      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1, 'arp.mode': ArpMode.up, 'arp.latch': 1, 'arp.s1.tie': 1, 'arp.steps': 1, 'global.tempo': 240 });
+    it.each([1, 2])('in mono and legato (mode %i), releasing the physical key drops the direct part from a shared voice', (mode) => {
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': mode, 'arp.mode': ArpMode.up, 'arp.latch': 1, 'arp.s1.tie': 1, 'arp.steps': 1, 'global.tempo': 240 });
       s.noteOn(60, 1, 1);
       render(s, 0.3);
       expect(s.voices[0].partMask & 0b01).toBe(0b01);
