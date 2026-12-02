@@ -45,7 +45,13 @@ export function loadTables(s: Synth): void {
  */
 export function loudness(values: Float32Array): number {
   const s = makeSynth();
-  s.setAll(values);
+  // Judge a slow pad by how loud it is once it has opened, not by its first second.
+  const quick = values.slice();
+  for (let e = 1; e <= 4; e++) {
+    quick[pi(`env${e}.delay`)] = 0;
+    quick[pi(`env${e}.attack`)] = Math.min(quick[pi(`env${e}.attack`)], 0.02);
+  }
+  s.setAll(quick);
   loadTables(s);
   s.noteOn(55, 0.8);
   s.noteOn(62, 0.8);
