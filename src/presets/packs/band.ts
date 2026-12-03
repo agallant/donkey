@@ -15,7 +15,7 @@ const macroLevel = (slot: number, macro: number, osc: number, full: number) => (
 export const BAND_PACK: Patch[] = [
   {
     name: 'Band in a Barn',
-    category: 'Keys',
+    category: 'Multi',
     tags: ['Warm', 'Wide', 'Vintage'],
     macros: ['Bass', 'Pad'],
     values: {
@@ -50,7 +50,7 @@ export const BAND_PACK: Patch[] = [
   },
   {
     name: 'Hoedown Duet',
-    category: 'Sequence',
+    category: 'Multi',
     tags: ['Rhythmic', 'Warm', 'Plucky'],
     macros: ['Pad'],
     values: {
@@ -80,7 +80,7 @@ export const BAND_PACK: Patch[] = [
   },
   {
     name: 'Bass & Beats',
-    category: 'Sequence',
+    category: 'Multi',
     tags: ['Rhythmic', 'Punchy', 'Dark'],
     values: {
       // Part A (arpeggiated): a pattern of kicks from the lowest key. Part B (played): a sub bass.
@@ -105,7 +105,7 @@ export const BAND_PACK: Patch[] = [
   },
   {
     name: 'Piano Man & Mule',
-    category: 'Keys',
+    category: 'Multi',
     tags: ['Warm', 'Plucky', 'Mono'],
     values: {
       // Left of C4: a mono bass. C4 and up: an electric piano.
@@ -132,7 +132,7 @@ export const BAND_PACK: Patch[] = [
   },
   {
     name: 'Layer Cake',
-    category: 'Pad',
+    category: 'Multi',
     tags: ['Warm', 'Wide', 'Evolving'],
     macros: ['Pad', 'Pluck', 'Sub'],
     values: {
@@ -161,7 +161,7 @@ export const BAND_PACK: Patch[] = [
   },
   {
     name: 'Stable Mates',
-    category: 'Brass & Strings',
+    category: 'Multi',
     tags: ['Warm', 'Wide', 'Sustained'],
     macros: ['Strings', 'Brass'],
     values: {
@@ -189,7 +189,7 @@ export const BAND_PACK: Patch[] = [
   },
   {
     name: 'Pony Express',
-    category: 'Sequence',
+    category: 'Multi',
     tags: ['Rhythmic', 'Bright', 'Plucky'],
     values: {
       // Part A (arpeggiated): a plucky riff. Part B (played): a bass on the keys.
@@ -214,7 +214,7 @@ export const BAND_PACK: Patch[] = [
   },
   {
     name: 'Gallop & Glide',
-    category: 'Lead',
+    category: 'Multi',
     tags: ['Warm', 'Funky'],
     values: {
       // Left hand: bass. Right hand: a lead. Poly, because mono and legato share one voice, so the
@@ -240,7 +240,7 @@ export const BAND_PACK: Patch[] = [
   },
   {
     name: 'One Man Band',
-    category: 'Keys',
+    category: 'Multi',
     tags: ['Warm', 'Vintage', 'Funky'],
     values: {
       // Three zones: bass (below C3), keys (C3–B4), lead (C5 and up).
@@ -268,7 +268,7 @@ export const BAND_PACK: Patch[] = [
   },
   {
     name: 'Parade Float',
-    category: 'Keys',
+    category: 'Multi',
     tags: ['Bright', 'Bell', 'Wide'],
     values: {
       // Bells over brass, on every key.
@@ -292,7 +292,7 @@ export const BAND_PACK: Patch[] = [
   },
   {
     name: "Mare's Nest",
-    category: 'Pad',
+    category: 'Multi',
     tags: ['Ambient', 'Evolving', 'Wide'],
     values: {
       // A slow pad that a soft shimmer fades in over.
@@ -318,7 +318,7 @@ export const BAND_PACK: Patch[] = [
   },
   {
     name: 'Mule Team',
-    category: 'Lead',
+    category: 'Multi',
     tags: ['Aggressive', 'Wide', 'Gritty'],
     values: {
       // Two stacked leads, one panned each way.
