@@ -32,7 +32,7 @@ export function partsPanel(store: Store): HTMLElement {
         select(store, `${k}.chan`, { group: g }),
         select(store, `${k}.env`, { group: g }),
       ),
-      row(select(store, `${k}.arp`, { group: g })),
+      row(select(store, `${k}.voice`, { group: g }), knob(store, `${k}.tone`, { group: g }), select(store, `${k}.arp`, { group: g })),
       ownArp,
     );
     const arpId = pi(`${k}.arp`);
@@ -57,7 +57,7 @@ export function partsPanel(store: Store): HTMLElement {
     h(
       'div',
       { class: 'panel-body' },
-      h('p', { class: 'hint' }, 'Put oscillators in different parts to layer sounds or split the keyboard: give each part a key range, and a MIDI channel to play it from a controller. Each part can play the keys directly, follow the shared arp, or run its own arp pattern, so different parts can play different patterns from the same keys. Part envelopes shape that part on top of the amp envelope.'),
+      h('p', { class: 'hint' }, 'Put oscillators in different parts to layer sounds or split the keyboard: give each part a key range, and a MIDI channel to play it from a controller. A part can have its own voice mode (a mono bass under a poly pad) and a Tone control (darker below centre, thinner above). Each part can play the keys directly, follow the shared arp, or run its own arp pattern, so different parts can play different patterns from the same keys. Part envelopes shape that part on top of the amp envelope.'),
       row(...assigns.map((a) => a.el)),
       ...sections,
     ),

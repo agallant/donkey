@@ -130,7 +130,12 @@ export class Voice {
   exprBend = 0;
   exprPressure = 0;
   exprSlide = 0;
-  /** Whether the note was played directly or by the arpeggiator. */
+  /** Which voice group it belongs to: -1 the poly pool, 0..3 a part's own mono lane, 4 the patch's mono voice. */
+  group = -1;
+  /** Per-oscillator state of the part Tone filter (a one-pole low-pass), left and right. */
+  private toneL = new Float32Array(OSC_COUNT);
+  private toneR = new Float32Array(OSC_COUNT);
+  /** Where it came from: played directly, by the shared arp or by a part's own arp. */
   source: NoteSource = 'direct';
 
   start(host: VoiceHost, note: number, velocity: number, from: number, retrigger: boolean, order: number, alternate: number, partMask = 1): void {
@@ -462,6 +467,26 @@ export class Voice {
         ph[u] = phase;
         mph[u] = mphase;
         mlast[u] = mprev;
+      }
+      // Part Tone: below centre darkens the part (low-pass), above thins it (high-pass).
+      const tone = p[pp.tone];
+      if (tone !== 0) {
+        const hp = tone > 0;
+        const fc = hp ? 20 * Math.pow(10, tone * 2.3) : 20000 * Math.pow(10, tone * 2.2);
+        const k = 1 - Math.exp((-2 * Math.PI * fc) / sr);
+        let zl = this.toneL[o];
+        let zr = this.toneR[o];
+        for (let i = 0; i < n; i++) {
+          zl += (oL[i] - zl) * k;
+          zr += (oR[i] - zr) * k;
+          oL[i] = hp ? oL[i] - zl : zl;
+          oR[i] = hp ? oR[i] - zr : zr;
+        }
+        this.toneL[o] = zl;
+        this.toneR[o] = zr;
+      } else {
+        this.toneL[o] = 0;
+        this.toneR[o] = 0;
       }
       for (let i = 0; i < n; i++) {
         outAL[i] += oL[i];
