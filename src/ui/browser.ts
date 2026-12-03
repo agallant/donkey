@@ -231,7 +231,7 @@ export class PresetBrowser {
     ];
     let shown = entries.filter(
       ({ patch }) =>
-        matchesSearch(q, patch.name, patch.category, patch.tags) &&
+        matchesSearch(q, patch.name, patch.category === 'Multi' ? 'Multi Multis' : patch.category, patch.tags) &&
         (!this.favOnly || this.favourites.has(patch.name)) &&
         [...this.filterTags].every((t) => patch.tags?.includes(t)),
     );

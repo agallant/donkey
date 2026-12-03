@@ -42,7 +42,7 @@ that ties them together. No server, no account: everything runs and stays on you
 - **Effects**: distortion (5 types), chorus, phaser, tempo-synced ping-pong delay, reverb, 3-band
   EQ, compressor and an output limiter.
 - **119 factory presets** (and growing: packs of basses, leads, pads and keys, plucks and drums, and
-  and a **Multis** section of multi-part ensemble patches, marked with a parts badge), tagged by character (Warm, Wide, Plucky…) with search, tag filters,
+  a **Multis** section of multi-part ensemble patches, marked with a parts badge), tagged by character (Warm, Wide, Plucky…) with search, tag filters,
   favourites and a recent list, each trimmed to the same loudness (`npm run levels` re-trims after
   edits); presets can name their macros; user presets saved on the device, import/export as JSON, and a
   "surprise me" randomizer that stays musical: it can mutate the current sound by an amount you
