@@ -212,7 +212,10 @@ export class Synth implements VoiceHost {
     // With the arp on, a key only ends the notes it played itself: the arp's own notes end on its
     // gate, tie and clear events (a latched, tied note must outlive the key).
     this.stop(note, channel, arpOn ? 'direct' : undefined);
-    this.keyPressure.delete(channel * 128 + note);
+    // The key's pressure stays while something an arp started on it is still sounding or queued.
+    const stillSounding =
+      this.stack.some((h) => h.note === note && h.channel === channel) || this.voices.some((v) => v.gate && v.note === note && v.channel === channel);
+    if (!stillSounding) this.keyPressure.delete(channel * 128 + note);
   }
 
   setSustain(on: boolean): void {
@@ -312,6 +315,9 @@ export class Synth implements VoiceHost {
       voice.channel = channel;
       voice.source = source;
       this.takeExpression(voice, channel);
+      // An arp restarting a held key brings back that key's own pressure (poly aftertouch).
+      const kp = this.keyPressure.get(channel * 128 + note);
+      if (kp !== undefined) voice.exprPressure = kp;
     } else {
       this.stack = this.stack.filter((h) => !(h.note === note && h.channel === channel && h.source === source));
       this.stack.push({ note, velocity, partMask: mask, channel, source });

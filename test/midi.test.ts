@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { InputSink } from '../src/ui/input';
 import { DEFAULT_MIDI_SETTINGS, ExpressionMirror, MidiParser, type MidiSettings, sanitizeMidiSettings, validAuxCc } from '../src/ui/midi';
+import { ArpMode } from '../src/dsp/arp';
 import { D } from '../src/dsp/layout';
 import { SRC } from '../src/dsp/params';
 import { allFinite, makeSynth, render, rms, zeroCrossFreq } from './helpers';
@@ -321,6 +322,29 @@ describe('expression in the synth', () => {
     s.noteOff(60, 2);
     s.noteOn(60, 1, 2);
     expect(s.voices[0].exprPressure).toBeCloseTo(0.2); // the channel's pressure, not the old 0.7
+  });
+
+  it('poly: an arp restarting a held key keeps that key\'s own pressure', () => {
+    const s = makeSynth({ ...BASIC, 'arp.mode': ArpMode.up });
+    const synth = s as unknown as { play(n: number, v: number, src: 'direct' | 'arp', ch: number): void; stop(n: number, ch: number, src?: 'direct' | 'arp'): void };
+    s.noteOn(60, 1, 2);
+    s.expression('pressure', 2, 0.7, 60);
+    synth.play(60, 1, 'arp', 2);
+    const arpVoice = s.voices.find((v) => v.active && v.source === 'arp')!;
+    expect(arpVoice.exprPressure).toBeCloseTo(0.7);
+  });
+
+  it('mono: releasing a key keeps its pressure for an arp note still sounding on it', () => {
+    const s = makeSynth({ ...BASIC, 'voice.mode': 1, 'arp.mode': ArpMode.up });
+    const synth = s as unknown as { play(n: number, v: number, src: 'direct' | 'arp', ch: number): void };
+    s.noteOn(60, 1, 2);
+    s.expression('pressure', 2, 0.7, 60);
+    synth.play(60, 1, 'arp', 2); // the arp holds the key too (latched)
+    (s as unknown as { release(n: number, ch: number): void }).release(60, 2); // the finger lets go
+    s.noteOn(67, 1, 3); // another key takes priority...
+    s.noteOff(67, 3); // ...and gives the voice back to the arp note
+    expect(s.voices[0].note).toBe(60);
+    expect(s.voices[0].exprPressure).toBeCloseTo(0.7);
   });
 
   it('mono: a channel-wide reset clears the pressure saved on held keys of that channel', () => {
