@@ -303,6 +303,37 @@ describe('expression in the synth', () => {
     expect(s.voices[0].exprPressure).toBeCloseTo(0.7);
   });
 
+  it('mono: a key\'s pressure outlives an arp-only entry and follows channel pressure', () => {
+    const s = makeSynth({ ...BASIC, 'voice.mode': 1 });
+    const synth = s as unknown as { play(n: number, v: number, src: 'direct' | 'arp', ch: number): void; stop(n: number, ch: number, src?: 'direct' | 'arp'): void };
+    s.noteOn(60, 1, 2);
+    s.expression('pressure', 2, 0.7, 60);
+    synth.play(60, 1, 'arp', 2);
+    synth.stop(60, 2, 'arp'); // the arp's gate ends...
+    synth.play(60, 1, 'arp', 2); // ...and the next step starts on the still-held key
+    expect(s.voices[0].exprPressure).toBeCloseTo(0.7);
+    // Channel pressure moves every key on its channel, held ones included.
+    s.expression('pressure', 2, 0.2);
+    synth.stop(60, 2, 'arp');
+    synth.play(60, 1, 'arp', 2);
+    expect(s.voices[0].exprPressure).toBeCloseTo(0.2);
+    // Releasing the key forgets it: pressing it again starts without the old pressure.
+    s.noteOff(60, 2);
+    s.noteOn(60, 1, 2);
+    expect(s.voices[0].exprPressure).toBeCloseTo(0.2); // the channel's pressure, not the old 0.7
+  });
+
+  it('mono: a channel-wide reset clears the pressure saved on held keys of that channel', () => {
+    const s = makeSynth({ ...BASIC, 'voice.mode': 1 });
+    s.noteOn(60, 1, 2);
+    s.expression('pressure', 2, 0.7, 60);
+    s.noteOn(67, 1, 3);
+    s.expression('pressure', 2, 0); // what a scoped reset sends
+    s.noteOff(67, 3);
+    expect(s.voices[0].note).toBe(60);
+    expect(s.voices[0].exprPressure).toBe(0);
+  });
+
   it('ignores nonsense: bad channels, NaN, wild values', () => {
     const s = makeSynth(BASIC);
     s.noteOn(60, 1, 1);
