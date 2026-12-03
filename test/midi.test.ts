@@ -102,6 +102,7 @@ describe('MIDI input', () => {
     p.handle([0xe0, 0xff, 0xff]); // data bytes above 127 are damaged: dropped, not masked
     p.handle([0xe0, 0x7f]); // a bend that lost a data byte
     p.handle([0xe0, 0x7f, 0.5]); // not a byte
+    p.handle([0x90 + 0.5, 60, 100]); // a status byte that isn't an integer
     expect(calls).toEqual([]);
   });
 });

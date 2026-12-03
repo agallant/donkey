@@ -151,7 +151,7 @@ export class MidiParser {
   handle(d: ArrayLike<number> | null | undefined): void {
     if (!d || d.length < 1) return;
     const status = d[0];
-    if (!(status >= 0x80 && status < 0xf0)) return; // system messages (clock, sysex...) aren't used
+    if (!Number.isInteger(status) || !(status >= 0x80 && status < 0xf0)) return; // system messages (clock, sysex...) aren't used
     const type = status & 0xf0;
     // Program change and channel pressure carry one data byte; the rest carry two. Anything
     // shorter, or with a data byte outside 0..127, is damaged and dropped whole.
