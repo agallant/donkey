@@ -350,6 +350,18 @@ describe('parts', () => {
       expect(seen.has('direct')).toBe(false);
     });
 
+    it('a part joining the shared arp picks up the note it is already holding', () => {
+      const s = makeSynth({ ...two, 'part1.arp': 0, 'part2.arp': 1, 'arp.mode': ArpMode.up, 'arp.s1.tie': 1, 'arp.steps': 1, 'global.tempo': 240 });
+      s.noteOn(60, 1);
+      render(s, 0.3);
+      expect(s.voices.some((v) => v.gate && v.source === 'arp' && v.partMask === 0b10)).toBe(true);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'part1.arp'), 1); // Part A: direct -> shared arp
+      render(s, 0.1);
+      const sounding = s.voices.filter((v) => v.gate && v.note === 60);
+      expect(sounding.reduce((m, v) => m | v.partMask, 0)).toBe(0b11);
+      expect(sounding.every((v) => v.source === 'arp')).toBe(true);
+    });
+
     it('does not need the shared arp, and the shared arp can run another part at the same time', () => {
       const s = makeSynth({ ...own, 'part3.arp': 1, 'osc3.on': 1, 'osc3.type': OSC_TYPE.basic, 'osc3.part': 2, 'arp.mode': ArpMode.up });
       s.noteOn(60, 1);

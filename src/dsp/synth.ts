@@ -290,15 +290,27 @@ export class Synth implements VoiceHost {
     } else {
       for (const v of this.voices) if (v.gate && v.source === 'direct') held.push({ note: v.note, velocity: v.velocity, channel: v.channel, partMask: v.partMask });
     }
+    this.releaseDirect(mask);
     for (const h of held) {
       for (let q = 0; q < PART_COUNT; q++) {
         if ((mask & h.partMask & (1 << q)) === 0) continue;
         const src = this.partSource(q);
-        if (src === 'arp') this.arp.keyDown(h.note, h.velocity, this.params[P.arp.latch] > 0.5, h.channel);
-        else if (src !== 'direct') this.partArps[q].keyDown(h.note, h.velocity, this.params[P.part[q].latch] > 0.5, h.channel);
+        if (src === 'arp') {
+          this.arp.keyDown(h.note, h.velocity, this.params[P.arp.latch] > 0.5, h.channel);
+          this.joinSharedNote(h.note, h.channel, 1 << q);
+        } else if (src !== 'direct') this.partArps[q].keyDown(h.note, h.velocity, this.params[P.part[q].latch] > 0.5, h.channel);
       }
     }
-    this.releaseDirect(mask);
+    if (this.params[P.voiceMode] !== 0) this.syncMono();
+  }
+
+  /**
+   * A part joining the shared arp picks up the note of that key the arp is already sounding: a tied
+   * or held step wouldn't start it again, so the part would otherwise stay silent until the next one.
+   */
+  private joinSharedNote(note: number, channel: number, bit: number): void {
+    for (const h of this.stack) if (h.source === 'arp' && h.note === note && h.channel === channel) h.partMask |= bit;
+    for (const v of this.voices) if (v.gate && v.source === 'arp' && v.note === note && v.channel === channel) v.partMask |= bit;
   }
 
   /** Lets go of the keys held directly (or from the shared arp) on these parts, which now take their notes from elsewhere. */
