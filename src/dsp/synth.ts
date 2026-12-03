@@ -36,6 +36,10 @@ export class Synth implements VoiceHost {
   modWheel = 0;
   bend = 0;
   pressure = 0;
+  /** The Aux source: a mappable MIDI controller, 0..1. */
+  aux = 0;
+  /** The latest per-channel expression (MPE member channels), picked up by notes that start there. */
+  private chanExpr = Array.from({ length: 17 }, () => ({ bend: 0, pressure: 0, slide: 0 }));
   readonly xy = new Float32Array([0.5, 0.5, 0.5, 0.5]);
   readonly freeLfo = new Float32Array(LFO_COUNT);
   readonly slots = new Int32Array(MOD_SLOTS);
@@ -51,7 +55,9 @@ export class Synth implements VoiceHost {
   /** Keys let go while the sustain pedal is down (channel * 128 + note). */
   private sustained = new Set<number>();
   /** Mono / legato held notes, most recent last, with their velocities. */
-  private stack: { note: number; velocity: number; partMask: number; channel: number; source: 'direct' | 'arp' }[] = [];
+  /** Polyphonic pressure on held keys (channel * 128 + note), kept apart from the stack so it outlives any one source's entry. */
+  private keyPressure = new Map<number, number>();
+  private stack: { note: number; velocity: number; partMask: number; channel: number; source: 'direct' | 'arp'}[] = [];
   private arp: Arp;
   private arpSettings: ArpSettings = {
     mode: 0,
@@ -156,6 +162,7 @@ export class Synth implements VoiceHost {
       return;
     }
     this.sustained.delete(channel * 128 + note);
+    this.keyPressure.delete(channel * 128 + note); // a fresh press starts without the last one's pressure
     if (this.params[P.arp.mode] !== ArpMode.off) {
       // Only keys an arpeggiated part accepts go to the arp (a direct-only key would take a step
       // of the sequence and play nothing).
@@ -205,6 +212,10 @@ export class Synth implements VoiceHost {
     // With the arp on, a key only ends the notes it played itself: the arp's own notes end on its
     // gate, tie and clear events (a latched, tied note must outlive the key).
     this.stop(note, channel, arpOn ? 'direct' : undefined);
+    // The key's pressure stays while something an arp started on it is still sounding or queued.
+    const stillSounding =
+      this.stack.some((h) => h.note === note && h.channel === channel) || this.voices.some((v) => v.gate && v.note === note && v.channel === channel);
+    if (!stillSounding) this.keyPressure.delete(channel * 128 + note);
   }
 
   setSustain(on: boolean): void {
@@ -246,6 +257,10 @@ export class Synth implements VoiceHost {
     for (const h of this.stack) if (h.note === top.note && h.channel === top.channel) mask |= h.partMask;
     if (v.note !== top.note || v.channel !== top.channel) {
       v.retarget(top.note, top.velocity, mask, top.channel);
+      // The key now sounding brings its own channel's expression, and its own per-note pressure.
+      this.takeExpression(v, top.channel);
+      const kp = this.keyPressure.get(top.channel * 128 + top.note);
+      if (kp !== undefined) v.exprPressure = kp;
       this.lastNote = top.note;
     } else {
       v.partMask = mask;
@@ -267,6 +282,14 @@ export class Synth implements VoiceHost {
     let n = 0;
     for (const v of this.voices) if (v.active) n++;
     return n;
+  }
+
+  /** A note starting on a channel begins with that channel's current expression. */
+  private takeExpression(v: Voice, channel: number): void {
+    const e = this.chanExpr[channel >= 1 && channel <= 16 ? channel : 0];
+    v.exprBend = e.bend;
+    v.exprPressure = e.pressure;
+    v.exprSlide = e.slide;
   }
 
   /** Starts a note on the voice layer (after the arpeggiator). */
@@ -291,6 +314,10 @@ export class Synth implements VoiceHost {
       voice.start(this, note, velocity, this.lastNote, true, ++this.order, this.alternate, mask);
       voice.channel = channel;
       voice.source = source;
+      this.takeExpression(voice, channel);
+      // An arp restarting a held key brings back that key's own pressure (poly aftertouch).
+      const kp = this.keyPressure.get(channel * 128 + note);
+      if (kp !== undefined) voice.exprPressure = kp;
     } else {
       this.stack = this.stack.filter((h) => !(h.note === note && h.channel === channel && h.source === source));
       this.stack.push({ note, velocity, partMask: mask, channel, source });
@@ -302,6 +329,10 @@ export class Synth implements VoiceHost {
       for (const h of this.stack) if (h.note === note && h.channel === channel) voiceMask |= h.partMask;
       v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate, voiceMask);
       v.channel = channel;
+      this.takeExpression(v, channel);
+      // The same key may already be held from another source with its own pressure (poly aftertouch).
+      const kp = this.keyPressure.get(channel * 128 + note);
+      if (kp !== undefined) v.exprPressure = kp;
     }
     this.lastNote = note;
   }
@@ -317,6 +348,39 @@ export class Synth implements VoiceHost {
     best = this.voices[0];
     for (let i = 1; i < count; i++) if (this.voices[i].started < best.started) best = this.voices[i];
     return best;
+  }
+
+  /**
+   * Expressive MIDI. `kind` is the pitch offset in semitones, pressure (0..1) or slide (0..1).
+   * With a `note`, only that note on that channel moves (polyphonic aftertouch); without one, the
+   * whole channel does, including notes that start on it later (MPE member channels).
+   * Channel 0 and out-of-range values are ignored, and everything is clamped.
+   */
+  expression(kind: 'bend' | 'pressure' | 'slide', channel: number, value: number, note = -1): void {
+    if (!(channel >= 1 && channel <= 16) || !Number.isFinite(value)) return;
+    const v = kind === 'bend' ? Math.max(-96, Math.min(96, value)) : Math.max(0, Math.min(1, value));
+    if (note < 0) {
+      this.chanExpr[channel][kind] = v;
+      // Channel pressure replaces any per-note pressure on its channel (they drive the same value).
+      if (kind === 'pressure') for (const k of [...this.keyPressure.keys()]) if (Math.floor(k / 128) === channel) this.keyPressure.delete(k);
+    }
+    // Mono and legato keep one voice for the whole stack: remember a held key's own pressure so it
+    // comes back when that key is the top one again.
+    else if (kind === 'pressure') this.keyPressure.set(channel * 128 + note, v);
+    for (const voice of this.voices) {
+      if (!voice.active || voice.channel !== channel || (note >= 0 && voice.note !== note)) continue;
+      if (kind === 'bend') voice.exprBend = v;
+      else if (kind === 'pressure') voice.exprPressure = v;
+      else voice.exprSlide = v;
+    }
+  }
+
+  /** Forgets all per-channel and per-note expression (MPE switched off, panic). */
+  resetExpression(): void {
+    for (const c of this.chanExpr) c.bend = c.pressure = c.slide = 0;
+    for (const voice of this.voices) voice.exprBend = voice.exprPressure = voice.exprSlide = 0;
+    // A held mono key must not bring back a pressure that was just cleared.
+    this.keyPressure.clear();
   }
 
   /** Ends a note; `channel` -1 ends it whichever MIDI channel it came from. */

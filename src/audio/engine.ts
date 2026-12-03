@@ -243,6 +243,16 @@ export class Engine {
   pressure(v: number): void {
     this.post({ t: 'pressure', v });
   }
+  /** Per-channel or (with a note) per-note expression: see Synth.expression. */
+  expression(kind: 'bend' | 'pressure' | 'slide', ch: number, v: number, note = -1): void {
+    this.post({ t: 'expr', k: kind === 'bend' ? 0 : kind === 'pressure' ? 1 : 2, ch, v, note });
+  }
+  resetExpression(): void {
+    this.post({ t: 'exprReset' });
+  }
+  aux(v: number): void {
+    this.post({ t: 'aux', v });
+  }
   xy(i: number, v: number): void {
     this.post({ t: 'xy', i, v });
   }

@@ -224,6 +224,9 @@ export const SOURCES = [
   'Macro 2',
   'Macro 3',
   'Macro 4',
+  // Expressive MIDI: per-note slide (CC 74) and a mappable controller (a ribbon, say).
+  'Slide',
+  'Aux',
 ] as const;
 export const SRC = {
   none: 0,
@@ -243,6 +246,8 @@ export const SRC = {
   gate: 20,
   constant: 21,
   macro1: 22,
+  slide: 26,
+  aux: 27,
 } as const;
 export const MACRO_COUNT = 4;
 
