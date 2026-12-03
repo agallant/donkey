@@ -305,6 +305,22 @@ describe('parts', () => {
       expect(arped).toBeGreaterThan(0);
     });
 
+    it('a part leaving the shared arp stops sounding its notes while the other part keeps them', () => {
+      const s = makeSynth({ ...two, 'arp.mode': ArpMode.up, 'global.tempo': 240 });
+      s.noteOn(60, 1);
+      const shared = () => s.voices.filter((v) => v.gate && v.source === 'arp');
+      // Step block by block until a shared-arp note is sounding on both parts.
+      let found = false;
+      for (let i = 0; i < 400 && !found; i++) {
+        render(s, 128 / s.sr);
+        found = shared().some((v) => v.partMask === 0b11);
+      }
+      expect(found).toBe(true);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'part1.arp'), 2);
+      expect(shared().some((v) => v.partMask === 0b10)).toBe(true); // part B keeps the note
+      expect(shared().every((v) => (v.partMask & 0b01) === 0)).toBe(true);
+    });
+
     it('does not need the shared arp, and the shared arp can run another part at the same time', () => {
       const s = makeSynth({ ...own, 'part3.arp': 1, 'osc3.on': 1, 'osc3.type': OSC_TYPE.basic, 'osc3.part': 2, 'arp.mode': ArpMode.up });
       s.noteOn(60, 1);

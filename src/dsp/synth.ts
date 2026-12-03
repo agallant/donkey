@@ -275,7 +275,7 @@ export class Synth implements VoiceHost {
     }
   }
 
-  /** Lets go of the keys held directly on these parts (they now take their notes from an arp). */
+  /** Lets go of the keys held directly (or from the shared arp) on these parts, which now take their notes from elsewhere. */
   private releaseDirect(arpMask: number): void {
     this.stack = this.stack.map((h) => ({ ...h, partMask: h.partMask & ~arpMask })).filter((h) => h.partMask !== 0);
     if (this.params[P.voiceMode] !== 0) {
@@ -283,7 +283,8 @@ export class Synth implements VoiceHost {
       return;
     }
     for (const v of this.voices) {
-      if (!v.gate || v.source !== 'direct') continue;
+      // Direct voices, and shared-arp voices a part is leaving, give up these parts; a voice another part still uses keeps sounding.
+      if (!v.gate || (v.source !== 'direct' && v.source !== 'arp')) continue;
       v.partMask &= ~arpMask;
       if (v.partMask === 0) v.release();
     }
