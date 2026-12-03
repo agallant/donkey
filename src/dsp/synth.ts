@@ -352,8 +352,9 @@ export class Synth implements VoiceHost {
    * of every entry held on that key; an empty stack releases it.
    */
   private syncMono(group: number): void {
-    const v = this.groupVoice(group);
-    if (!v.gate || v.group !== group) return;
+    // A lane that was never made has nothing sounding; making it here would draw from the RNG.
+    const v = group === GLOBAL_MONO ? this.voices[0] : this.lanes[group];
+    if (!v || !v.gate || v.group !== group) return;
     const entries = this.stack.filter((h) => h.group === group);
     const top = entries[entries.length - 1];
     if (!top) {

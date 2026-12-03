@@ -100,6 +100,8 @@ export class Voice {
   private drift = 0;
   private ampPrev = 0;
   private noiseLp = 0;
+  /** Part Tone filter state for the noise source. */
+  private noiseTone = 0;
   private lastOsc4 = new Float32Array(BLOCK);
   private ampEnv = new Float32Array(AMP_STEPS);
   readonly envs = Array.from({ length: ENV_COUNT }, () => new Envelope());
@@ -142,6 +144,12 @@ export class Voice {
     const p = host.params;
     this.partMask = partMask;
     const wasActive = this.active;
+    if (!wasActive) {
+      // A fresh note starts the Tone filters from silence, as the other filters do.
+      this.toneL.fill(0);
+      this.toneR.fill(0);
+      this.noiseTone = 0;
+    }
     this.note = note;
     this.target = note;
     this.pitch = p[P.glide] > 0 ? from : note;
@@ -524,9 +532,19 @@ export class Voice {
       const a = 1 - color * 0.97;
       const g = noise * 0.5 * (1 + color * 2);
       let lp = this.noiseLp;
+      // The noise follows its part's Tone like the oscillators do.
+      const nTone = p[P.part[noisePart].tone];
+      const nHp = nTone > 0;
+      const nFc = nHp ? 20 * Math.pow(10, nTone * 2.3) : 20000 * Math.pow(10, nTone * 2.2);
+      const nk = nTone !== 0 ? 1 - Math.exp((-2 * Math.PI * nFc) / sr) : 0;
+      let tz = nTone !== 0 ? this.noiseTone : 0;
       for (let i = 0; i < n; i++) {
         lp += (this.rnd() * 2 - 1 - lp) * a;
-        const v = lp * g;
+        let v = lp * g;
+        if (nTone !== 0) {
+          tz += (v - tz) * nk;
+          v = nHp ? v - tz : tz;
+        }
         nl[i] += v * gl;
         nr[i] += v * gr;
         if (route === 2) {
@@ -535,6 +553,7 @@ export class Voice {
         }
       }
       this.noiseLp = lp;
+      this.noiseTone = tz;
     }
 
     // Filters

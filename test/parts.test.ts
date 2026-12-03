@@ -469,5 +469,32 @@ describe('parts', () => {
       // Part B's tone leaves part A's oscillator alone.
       expect(level({ 'part2.tone': -1 })).toBeCloseTo(flat, 5);
     });
+
+    it('part Tone shapes the noise of the part that owns it', () => {
+      const noise = (extra: Record<string, number>) => loud(makeSynth({ ...BASIC, 'osc1.on': 0, 'noise.level': 1, 'noise.part': 1, ...extra }), 60).rms;
+      const flat = noise({});
+      expect(noise({ 'part2.tone': -0.8 })).toBeLessThan(flat * 0.5);
+      expect(noise({ 'part1.tone': -0.8 })).toBeCloseTo(flat, 5); // another part's Tone leaves it alone
+    });
+
+    it('a fresh note starts the Tone filters clean', () => {
+      const s = makeSynth({ ...BASIC, 'osc1.shape': 2, 'part1.tone': -0.5 });
+      s.noteOn(60, 1);
+      render(s, 0.2);
+      s.allNotesOff(true);
+      render(s, 0.05);
+      s.noteOn(64, 1);
+      const v = s.voices.find((x) => x.gate)!;
+      expect(Array.from((v as unknown as { toneL: Float32Array }).toneL).every((z) => z === 0)).toBe(true);
+    });
+
+    it('releasing keys on a patch without part voicing makes no lanes (and draws no random numbers)', () => {
+      const s = makeSynth({ ...two });
+      s.noteOn(60, 1);
+      render(s, 0.05);
+      s.noteOff(60);
+      render(s, 0.05);
+      expect((s as unknown as { lanes: unknown[] }).lanes.filter(Boolean).length).toBe(0);
+    });
   });
 });
