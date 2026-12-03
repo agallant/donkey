@@ -161,7 +161,8 @@ export class Synth implements VoiceHost {
         if (prev === PART_ARP.own) this.partArps[q].clear(this.partArpOut[q]);
         // Leaving the shared arp (for its own arp or for direct play) also drops the part from the notes that arp is sounding.
         const wasShared = prev === PART_ARP.shared && this.params[P.arp.mode] !== ArpMode.off;
-        if (this.partSource(q) !== 'direct' || wasShared) this.releaseDirect(1 << q);
+        if (this.partSource(q) !== 'direct') this.handOverDirect(1 << q);
+        else if (wasShared) this.releaseDirect(1 << q);
       }
     }
     if (index === P.voiceMode && prev !== v) this.allNotesOff(true);
@@ -275,6 +276,29 @@ export class Synth implements VoiceHost {
       for (const k of this.sustained) this.release(k % 128, Math.floor(k / 128));
       this.sustained.clear();
     }
+  }
+
+  /**
+   * A part that now takes its notes from an arp hands over the keys held on it: its new arp picks
+   * them up (one it already holds is left alone), then the direct notes are let go. Held keys are
+   * in the note stack in mono and legato, and are the sounding direct voices in poly.
+   */
+  private handOverDirect(mask: number): void {
+    const held: { note: number; velocity: number; channel: number; partMask: number }[] = [];
+    if (this.params[P.voiceMode] !== 0) {
+      for (const h of this.stack) if (h.source === 'direct') held.push(h);
+    } else {
+      for (const v of this.voices) if (v.gate && v.source === 'direct') held.push({ note: v.note, velocity: v.velocity, channel: v.channel, partMask: v.partMask });
+    }
+    for (const h of held) {
+      for (let q = 0; q < PART_COUNT; q++) {
+        if ((mask & h.partMask & (1 << q)) === 0) continue;
+        const src = this.partSource(q);
+        if (src === 'arp') this.arp.keyDown(h.note, h.velocity, this.params[P.arp.latch] > 0.5, h.channel);
+        else if (src !== 'direct') this.partArps[q].keyDown(h.note, h.velocity, this.params[P.part[q].latch] > 0.5, h.channel);
+      }
+    }
+    this.releaseDirect(mask);
   }
 
   /** Lets go of the keys held directly (or from the shared arp) on these parts, which now take their notes from elsewhere. */
