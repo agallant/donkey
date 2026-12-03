@@ -67,4 +67,25 @@ describe('multis', () => {
     expect(multis.length).toBeGreaterThan(0);
     for (const p of multis) expect(partsUsed(p), p.name).toBeGreaterThan(1);
   });
+
+  it('every part of every multi sounds when a chord spanning the keyboard is held', async () => {
+    const { FACTORY } = await import('../src/presets/factory');
+    const { partsUsed } = await import('../src/presets/patch');
+    for (const p of FACTORY.filter((x) => x.category === 'Multi')) {
+      const s = makeSynth();
+      s.setAll(patchToValues(p));
+      loadTables(s);
+      for (const n of [48, 55, 60, 64, 67]) s.noteOn(n, 0.9);
+      let heard = 0;
+      render(s, 2, () => {
+        for (const v of s.voices) if (v.gate) heard |= v.partMask;
+      });
+      let bits = 0;
+      while (heard) {
+        bits += heard & 1;
+        heard >>= 1;
+      }
+      expect(bits, p.name).toBe(partsUsed(p));
+    }
+  });
 });
