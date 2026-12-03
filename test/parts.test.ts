@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Arp, ArpMode } from '../src/dsp/arp';
 import { FT, OSC_TYPE, PARAMS } from '../src/dsp/params';
+import { PATTERN_NAMES } from '../src/dsp/patterns';
 import { allFinite, makeSynth, peak, render, rms } from './helpers';
 
 const BASIC = { 'osc1.type': OSC_TYPE.basic, 'osc2.type': OSC_TYPE.basic, 'f1.type': FT.off, 'amp.vel': 0 };
@@ -182,7 +183,7 @@ describe('parts', () => {
     });
 
     it('in mono, when an entry on a key ends the voice takes the surviving entry\'s velocity at once', () => {
-      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1 });
+      const s = makeSynth({ ...two, 'part1.chan': 1, 'part2.chan': 1, 'part1.arp': 0, 'part2.arp': 1, 'arp.mode': ArpMode.up, 'voice.mode': 1 });
       const synth = s as unknown as { play: (n: number, v: number, src: 'direct' | 'arp', ch: number) => void; stop: (n: number, ch: number, src?: 'direct' | 'arp') => void };
       synth.play(60, 1, 'direct', 1);
       synth.play(60, 0.5, 'arp', 1); // the voice now plays the arp entry at 0.5
@@ -275,6 +276,132 @@ describe('parts', () => {
       const { L, R } = render(s, 0.3);
       expect(rms(L)).toBeGreaterThan(0.005);
       expect(rms(L)).toBeGreaterThan(rms(R) * 5);
+    });
+  });
+
+  describe('own arps', () => {
+    const own = { ...two, 'part1.arp': 0, 'part2.arp': 2, 'global.tempo': 240 };
+    const gateLog = (s: ReturnType<typeof makeSynth>, seconds: number) => {
+      const seen = new Set<number>();
+      render(s, seconds, () => {
+        for (const v of s.voices) if (v.gate && v.source === 'part1') seen.add(v.note);
+      });
+      return seen;
+    };
+
+    it('a part on its own arp plays the pattern while the others play the keys', () => {
+      const s = makeSynth({ ...own, 'part2.pat': PATTERN_NAMES.indexOf('Straight Up') });
+      s.noteOn(60, 1);
+      let direct = 0;
+      let arped = 0;
+      render(s, 1, () => {
+        for (const v of s.voices) {
+          if (!v.gate) continue;
+          if (v.source === 'direct' && v.partMask === 1) direct++;
+          if (v.source === 'part1' && v.partMask === 2) arped++;
+        }
+      });
+      expect(direct).toBeGreaterThan(0);
+      expect(arped).toBeGreaterThan(0);
+    });
+
+    it.each([
+      ['its own arp', 2],
+      ['direct play', 0],
+    ])('a part leaving the shared arp for %s stops sounding its notes while the other part keeps them', (_name, mode) => {
+      const s = makeSynth({ ...two, 'arp.mode': ArpMode.up, 'global.tempo': 240 });
+      s.noteOn(60, 1);
+      const shared = () => s.voices.filter((v) => v.gate && v.source === 'arp');
+      // Step block by block until a shared-arp note is sounding on both parts.
+      let found = false;
+      for (let i = 0; i < 400 && !found; i++) {
+        render(s, 128 / s.sr);
+        found = shared().some((v) => v.partMask === 0b11);
+      }
+      expect(found).toBe(true);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'part1.arp'), mode);
+      expect(shared().some((v) => v.partMask === 0b10)).toBe(true); // part B keeps the note
+      expect(shared().every((v) => (v.partMask & 0b01) === 0)).toBe(true);
+    });
+
+    it('a held key moves to the new arp when a part leaves direct play', () => {
+      const s = makeSynth({ ...two, 'part1.arp': 0, 'part2.arp': 0, 'part1.pat': PATTERN_NAMES.indexOf('Straight Up'), 'global.tempo': 240 });
+      s.noteOn(60, 1);
+      render(s, 0.1);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'part1.arp'), 2); // Part A: direct -> own arp
+      const seen = new Set<string>();
+      render(s, 0.5, () => {
+        for (const v of s.voices) if (v.gate && v.partMask & 0b01) seen.add(v.source);
+      });
+      expect(seen.has('part0')).toBe(true); // Part A plays the held key through its own arp, without a new press
+      expect(seen.has('direct')).toBe(false);
+    });
+
+    it('a held key moves to the shared arp when a part joins it', () => {
+      const s = makeSynth({ ...two, 'part1.arp': 0, 'part2.arp': 0, 'arp.mode': ArpMode.up, 'global.tempo': 240 });
+      s.noteOn(60, 1);
+      render(s, 0.1);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'part1.arp'), 1); // Part A: direct -> shared arp
+      const seen = new Set<string>();
+      render(s, 0.5, () => {
+        for (const v of s.voices) if (v.gate && v.note === 60 && v.partMask & 0b01) seen.add(v.source);
+      });
+      expect(seen.has('arp')).toBe(true);
+      expect(seen.has('direct')).toBe(false);
+    });
+
+    it('a part joining the shared arp picks up the note it is already holding', () => {
+      const s = makeSynth({ ...two, 'part1.arp': 0, 'part2.arp': 1, 'arp.mode': ArpMode.up, 'arp.s1.tie': 1, 'arp.steps': 1, 'global.tempo': 240 });
+      s.noteOn(60, 1);
+      render(s, 0.3);
+      expect(s.voices.some((v) => v.gate && v.source === 'arp' && v.partMask === 0b10)).toBe(true);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'part1.arp'), 1); // Part A: direct -> shared arp
+      render(s, 0.1);
+      const sounding = s.voices.filter((v) => v.gate && v.note === 60);
+      expect(sounding.reduce((m, v) => m | v.partMask, 0)).toBe(0b11);
+      expect(sounding.every((v) => v.source === 'arp')).toBe(true);
+    });
+
+    it('does not need the shared arp, and the shared arp can run another part at the same time', () => {
+      const s = makeSynth({ ...own, 'part3.arp': 1, 'osc3.on': 1, 'osc3.type': OSC_TYPE.basic, 'osc3.part': 2, 'arp.mode': ArpMode.up });
+      s.noteOn(60, 1);
+      s.noteOn(64, 1);
+      const sources = new Set<string>();
+      render(s, 1, () => {
+        for (const v of s.voices) if (v.gate) sources.add(`${v.source}:${v.partMask}`);
+      });
+      expect(sources.has('direct:1')).toBe(true);
+      expect(sources.has('part1:2')).toBe(true);
+      expect(sources.has('arp:4')).toBe(true);
+    });
+
+    it('a key release does not end an own-arp note, and switching the part away silences it', () => {
+      const s = makeSynth({ ...own, 'part2.latch': 1, 'part2.pat': PATTERN_NAMES.indexOf('Straight Up') });
+      s.noteOn(60, 1);
+      render(s, 0.3);
+      s.noteOff(60);
+      render(s, 0.6);
+      expect(gateLog(s, 0.6).size).toBeGreaterThan(0); // latched: keeps playing
+      s.setParam(PARAMS.findIndex((d) => d.id === 'part2.arp'), 0);
+      render(s, 0.2);
+      expect(gateLog(s, 0.3).size).toBe(0);
+    });
+
+    it('two parts can run different arps from the same keys', () => {
+      const s = makeSynth({ ...two, 'part1.arp': 2, 'part2.arp': 2, 'part1.pat': PATTERN_NAMES.indexOf('Straight Up'), 'part2.pat': PATTERN_NAMES.indexOf('Hoofbeats'), 'global.tempo': 240 });
+      s.noteOn(60, 1);
+      const masks = new Set<string>();
+      render(s, 1.5, () => {
+        for (const v of s.voices) if (v.gate) masks.add(`${v.source}:${v.partMask}`);
+      });
+      expect(masks.has('part0:1')).toBe(true);
+      expect(masks.has('part1:2')).toBe(true);
+      expect(masks.has('direct:1')).toBe(false);
+    });
+
+    it('existing patches keep their arp setting: 0 is direct and 1 is the shared arp', () => {
+      const s = makeSynth({ ...two, 'part2.arp': 1 });
+      expect(s.partMask(60, 'direct', 0)).toBe(0b11); // shared arp is off, so it plays directly
     });
   });
 });

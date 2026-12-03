@@ -335,13 +335,15 @@ describe('expression in the synth', () => {
   });
 
   it('mono: releasing a key keeps its pressure for an arp note still sounding on it', () => {
-    const s = makeSynth({ ...BASIC, 'voice.mode': 1, 'arp.mode': ArpMode.up });
-    const synth = s as unknown as { play(n: number, v: number, src: 'direct' | 'arp', ch: number): void };
+    // Part A plays the keys directly, part B is arpeggiated: a key has a direct and an arp entry.
+    const s = makeSynth({ ...BASIC, 'osc2.on': 1, 'osc2.part': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1, 'arp.mode': ArpMode.up });
+    const synth = s as unknown as { play(n: number, v: number, src: 'direct' | 'arp', ch: number): void; release(n: number, ch: number): void };
     s.noteOn(60, 1, 2);
     s.expression('pressure', 2, 0.7, 60);
     synth.play(60, 1, 'arp', 2); // the arp holds the key too (latched)
-    (s as unknown as { release(n: number, ch: number): void }).release(60, 2); // the finger lets go
+    synth.release(60, 2); // the finger lets go: the direct entry ends, the arp entry stays
     s.noteOn(67, 1, 3); // another key takes priority...
+    expect(s.voices[0].note).toBe(67);
     s.noteOff(67, 3); // ...and gives the voice back to the arp note
     expect(s.voices[0].note).toBe(60);
     expect(s.voices[0].exprPressure).toBeCloseTo(0.7);

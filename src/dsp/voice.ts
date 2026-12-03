@@ -60,6 +60,9 @@ export interface VoiceHost {
   readonly scratch: VoiceScratch;
 }
 
+/** Where a note came from: played directly, the shared arp, or one part's own arp (`part0`..). */
+export type NoteSource = 'direct' | 'arp' | `part${number}`;
+
 export class VoiceScratch {
   f1L = new Float32Array(BLOCK);
   f1R = new Float32Array(BLOCK);
@@ -128,7 +131,7 @@ export class Voice {
   exprPressure = 0;
   exprSlide = 0;
   /** Whether the note was played directly or by the arpeggiator. */
-  source: 'direct' | 'arp' = 'direct';
+  source: NoteSource = 'direct';
 
   start(host: VoiceHost, note: number, velocity: number, from: number, retrigger: boolean, order: number, alternate: number, partMask = 1): void {
     const p = host.params;

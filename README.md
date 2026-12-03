@@ -36,7 +36,9 @@ that ties them together. No server, no account: everything runs and stays on you
   sound, and a **pattern chain** plays up to eight of them in turn.
 - **Parts** (a closed section at the bottom of the Osc tab): put oscillators in Parts A–D to layer
   sounds or split the keyboard, each with level, pan, key range, MIDI channel, an optional own
-  envelope and its own arp on/off, so one patch can be a small band.
+  envelope, and each part takes the keys directly, through the shared arp, or through its **own
+  arp pattern** (any factory pattern, at its own rate), so one patch can be a small band with
+  different parts playing different patterns.
 - **Effects**: distortion (5 types), chorus, phaser, tempo-synced ping-pong delay, reverb, 3-band
   EQ, compressor and an output limiter.
 - **119 factory presets** (and growing: packs of basses, leads, pads and keys, plucks and drums, and

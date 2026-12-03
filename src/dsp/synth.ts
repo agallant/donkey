@@ -14,6 +14,7 @@ import {
   MAX_VOICES,
   MOD_SLOTS,
   OSC_COUNT,
+  PART_ARP,
   PART_COUNT,
   PARAMS,
   PARAM_COUNT,
@@ -23,8 +24,8 @@ import {
   syncBeats,
   toNorm,
 } from './params';
-import { type PatternData, patternData } from './patterns';
-import { BLOCK, Voice, VoiceScratch, type VoiceHost } from './voice';
+import { PATTERN_NAMES, type PatternData, patternData } from './patterns';
+import { BLOCK, type NoteSource, Voice, VoiceScratch, type VoiceHost } from './voice';
 import { sineTable } from './wavetables';
 
 const OUTPUT_GAIN = 0.35;
@@ -57,7 +58,7 @@ export class Synth implements VoiceHost {
   /** Mono / legato held notes, most recent last, with their velocities. */
   /** Polyphonic pressure on held keys (channel * 128 + note), kept apart from the stack so it outlives any one source's entry. */
   private keyPressure = new Map<number, number>();
-  private stack: { note: number; velocity: number; partMask: number; channel: number; source: 'direct' | 'arp'}[] = [];
+  private stack: { note: number; velocity: number; partMask: number; channel: number; source: NoteSource }[] = [];
   private arp: Arp;
   private arpSettings: ArpSettings = {
     mode: 0,
@@ -79,6 +80,11 @@ export class Synth implements VoiceHost {
   };
   // The arp ends only the notes it started, on the channel they came from.
   private arpOut: ArpOutput = { on: (n, v, ch = 0) => this.play(n, v, 'arp', ch), off: (n, ch = 0) => this.stop(n, ch, 'arp') };
+  /** One arp per part, for parts on their own arp. */
+  private partArps: Arp[] = [];
+  private partArpSettings: ArpSettings[] = [];
+  private partArpOut: ArpOutput[] = [];
+  private partPat: number[] = [];
   private loadedTables = new Set<number>();
 
   constructor(
@@ -90,6 +96,29 @@ export class Synth implements VoiceHost {
     this.voices = Array.from({ length: MAX_VOICES }, () => new Voice(rnd));
     this.freeLfos = Array.from({ length: LFO_COUNT }, () => new Lfo(rnd));
     this.arp = new Arp(rnd);
+    for (let q = 0; q < PART_COUNT; q++) {
+      const src: NoteSource = `part${q}`;
+      this.partArps.push(new Arp(rnd));
+      this.partArpOut.push({ on: (n, v, ch = 0) => this.play(n, v, src, ch), off: (n, ch = 0) => this.stop(n, ch, src) });
+      this.partArpSettings.push({
+        mode: ArpMode.up,
+        beats: 0.25,
+        octaves: 1,
+        gate: 0.5,
+        swing: 0,
+        latch: false,
+        tempo: 120,
+        steps: ARP_STEPS,
+        stepOn: new Float32Array(ARP_STEPS),
+        stepTranspose: new Float32Array(ARP_STEPS),
+        stepVelocity: new Float32Array(ARP_STEPS),
+        stepGate: new Float32Array(ARP_STEPS),
+        stepProb: new Float32Array(ARP_STEPS),
+        stepRatchet: new Float32Array(ARP_STEPS),
+        stepTie: new Float32Array(ARP_STEPS),
+      });
+      this.partPat.push(-1);
+    }
     for (let i = 0; i < PARAM_COUNT; i++) this.norm[i] = toNorm(PARAMS[i], this.params[i]);
     this.updateSlots();
   }
@@ -117,13 +146,25 @@ export class Synth implements VoiceHost {
       if (v === ArpMode.off) this.arp.clear(this.arpOut);
       // Turning the arp on: the arpeggiated parts hand their held keys over to the arp, so they
       // stop playing them directly. Parts that aren't arpeggiated keep sounding the held keys.
-      else if (prev === ArpMode.off) this.releaseDirect();
+      else if (prev === ArpMode.off) this.releaseDirect(this.arpedParts());
     }
     if (index === P.voiceCount && v < prev) {
       // Fewer voices: let the ones beyond the new count fade out.
       for (let i = v; i < MAX_VOICES; i++) if (this.voices[i].gate) this.voices[i].release();
     }
     if (index === P.arp.latch && v < 0.5) this.arp.unlatch();
+    for (let q = 0; q < PART_COUNT; q++) {
+      const pp = P.part[q];
+      if (index === pp.latch && v < 0.5) this.partArps[q].unlatch();
+      if (index === pp.arp && prev !== v) {
+        // Leaving its own arp silences it; taking a part off direct play lets go of the keys it held.
+        if (prev === PART_ARP.own) this.partArps[q].clear(this.partArpOut[q]);
+        // Leaving the shared arp (for its own arp or for direct play) also drops the part from the notes that arp is sounding.
+        const wasShared = prev === PART_ARP.shared && this.params[P.arp.mode] !== ArpMode.off;
+        if (this.partSource(q) !== 'direct') this.handOverDirect(1 << q);
+        else if (wasShared) this.releaseDirect(1 << q);
+      }
+    }
     if (index === P.voiceMode && prev !== v) this.allNotesOff(true);
   }
 
@@ -163,25 +204,36 @@ export class Synth implements VoiceHost {
     }
     this.sustained.delete(channel * 128 + note);
     this.keyPressure.delete(channel * 128 + note); // a fresh press starts without the last one's pressure
-    if (this.params[P.arp.mode] !== ArpMode.off) {
-      // Only keys an arpeggiated part accepts go to the arp (a direct-only key would take a step
-      // of the sequence and play nothing).
-      if (this.partMask(note, 'arp', channel) !== 0) this.arp.keyDown(note, velocity, this.params[P.arp.latch] > 0.5, channel);
-      // Parts that aren't arpeggiated play the key as it's pressed.
-      this.play(note, velocity, 'direct', channel);
-    } else {
-      this.play(note, velocity, 'direct', channel);
+    // Keys go to each arp whose parts accept them (a key no arpeggiated part takes would only
+    // use up a step of the sequence and play nothing); the other parts play it as it's pressed.
+    if (this.partMask(note, 'arp', channel) !== 0) this.arp.keyDown(note, velocity, this.params[P.arp.latch] > 0.5, channel);
+    for (let q = 0; q < PART_COUNT; q++) {
+      if (this.partSource(q) === `part${q}` && this.partMask(note, `part${q}`, channel) !== 0) this.partArps[q].keyDown(note, velocity, this.params[P.part[q].latch] > 0.5, channel);
     }
+    this.play(note, velocity, 'direct', channel);
+  }
+
+  /** Where part q gets its notes: played directly, from the shared arp (when it is on) or its own arp. */
+  private partSource(q: number): NoteSource {
+    const mode = this.params[P.part[q].arp];
+    if (mode === PART_ARP.own) return `part${q}`;
+    return mode === PART_ARP.shared && this.params[P.arp.mode] !== ArpMode.off ? 'arp' : 'direct';
+  }
+
+  /** Parts currently played by the shared arp. */
+  private arpedParts(): number {
+    let mask = 0;
+    for (let q = 0; q < PART_COUNT; q++) if (this.partSource(q) === 'arp') mask |= 1 << q;
+    return mask;
   }
 
   /**
    * Which parts a note plays on: parts with something to play, whose key range and MIDI channel
-   * match, and (with the arp on) that are, or aren't, arpeggiated depending on where the note
-   * comes from. Bit q is part q.
+   * match, and that take their notes from where this one comes from (played directly, the shared arp or
+   * their own arp). Bit q is part q.
    */
-  partMask(note: number, source: 'direct' | 'arp', channel: number): number {
+  partMask(note: number, source: NoteSource, channel: number): number {
     const p = this.params;
-    const arpOn = p[P.arp.mode] !== ArpMode.off;
     let used = 0;
     for (let o = 0; o < OSC_COUNT; o++) if (p[P.osc[o].on] > 0.5) used |= 1 << p[P.osc[o].part];
     if (p[P.noiseLevel] > 0 || this.noiseModulated) used |= 1 << p[P.noisePart];
@@ -191,7 +243,7 @@ export class Synth implements VoiceHost {
       if (!(used & (1 << q)) || p[pp.mute] > 0.5) continue;
       if (note < p[pp.lo] || note > p[pp.hi]) continue;
       if (p[pp.chan] > 0 && channel > 0 && p[pp.chan] !== channel) continue;
-      if (arpOn && (p[pp.arp] > 0.5) !== (source === 'arp')) continue;
+      if (this.partSource(q) !== source) continue;
       mask |= 1 << q;
     }
     return mask;
@@ -207,11 +259,11 @@ export class Synth implements VoiceHost {
   }
 
   private release(note: number, channel: number): void {
-    const arpOn = this.params[P.arp.mode] !== ArpMode.off;
-    if (arpOn) this.arp.keyUp(note, this.params[P.arp.latch] > 0.5, channel);
-    // With the arp on, a key only ends the notes it played itself: the arp's own notes end on its
-    // gate, tie and clear events (a latched, tied note must outlive the key).
-    this.stop(note, channel, arpOn ? 'direct' : undefined);
+    this.arp.keyUp(note, this.params[P.arp.latch] > 0.5, channel);
+    for (let q = 0; q < PART_COUNT; q++) this.partArps[q].keyUp(note, this.params[P.part[q].latch] > 0.5, channel);
+    // A key only ends the notes it played itself: an arp's notes end on its gate, tie and clear
+    // events (a latched, tied note must outlive the key).
+    this.stop(note, channel, 'direct');
     // The key's pressure stays while something an arp started on it is still sounding or queued.
     const stillSounding =
       this.stack.some((h) => h.note === note && h.channel === channel) || this.voices.some((v) => v.gate && v.note === note && v.channel === channel);
@@ -226,16 +278,51 @@ export class Synth implements VoiceHost {
     }
   }
 
-  private releaseDirect(): void {
-    let arpMask = 0;
-    for (let q = 0; q < PART_COUNT; q++) if (this.params[P.part[q].arp] > 0.5) arpMask |= 1 << q;
+  /**
+   * A part that now takes its notes from an arp hands over the keys held on it: its new arp picks
+   * them up (one it already holds is left alone), then the direct notes are let go. Held keys are
+   * in the note stack in mono and legato, and are the sounding direct voices in poly.
+   */
+  private handOverDirect(mask: number): void {
+    const held: { note: number; velocity: number; channel: number; partMask: number }[] = [];
+    if (this.params[P.voiceMode] !== 0) {
+      for (const h of this.stack) if (h.source === 'direct') held.push(h);
+    } else {
+      for (const v of this.voices) if (v.gate && v.source === 'direct') held.push({ note: v.note, velocity: v.velocity, channel: v.channel, partMask: v.partMask });
+    }
+    this.releaseDirect(mask);
+    for (const h of held) {
+      for (let q = 0; q < PART_COUNT; q++) {
+        if ((mask & h.partMask & (1 << q)) === 0) continue;
+        const src = this.partSource(q);
+        if (src === 'arp') {
+          this.arp.keyDown(h.note, h.velocity, this.params[P.arp.latch] > 0.5, h.channel);
+          this.joinSharedNote(h.note, h.channel, 1 << q);
+        } else if (src !== 'direct') this.partArps[q].keyDown(h.note, h.velocity, this.params[P.part[q].latch] > 0.5, h.channel);
+      }
+    }
+    if (this.params[P.voiceMode] !== 0) this.syncMono();
+  }
+
+  /**
+   * A part joining the shared arp picks up the note of that key the arp is already sounding: a tied
+   * or held step wouldn't start it again, so the part would otherwise stay silent until the next one.
+   */
+  private joinSharedNote(note: number, channel: number, bit: number): void {
+    for (const h of this.stack) if (h.source === 'arp' && h.note === note && h.channel === channel) h.partMask |= bit;
+    for (const v of this.voices) if (v.gate && v.source === 'arp' && v.note === note && v.channel === channel) v.partMask |= bit;
+  }
+
+  /** Lets go of the keys held directly (or from the shared arp) on these parts, which now take their notes from elsewhere. */
+  private releaseDirect(arpMask: number): void {
     this.stack = this.stack.map((h) => ({ ...h, partMask: h.partMask & ~arpMask })).filter((h) => h.partMask !== 0);
     if (this.params[P.voiceMode] !== 0) {
       this.syncMono();
       return;
     }
     for (const v of this.voices) {
-      if (!v.gate || v.source !== 'direct') continue;
+      // Direct voices, and shared-arp voices a part is leaving, give up these parts; a voice another part still uses keeps sounding.
+      if (!v.gate || (v.source !== 'direct' && v.source !== 'arp')) continue;
       v.partMask &= ~arpMask;
       if (v.partMask === 0) v.release();
     }
@@ -270,6 +357,7 @@ export class Synth implements VoiceHost {
 
   allNotesOff(hard = false): void {
     this.arp.clear(this.arpOut);
+    for (let q = 0; q < PART_COUNT; q++) this.partArps[q].clear(this.partArpOut[q]);
     this.stack = [];
     this.sustained.clear();
     for (const v of this.voices) {
@@ -293,7 +381,7 @@ export class Synth implements VoiceHost {
   }
 
   /** Starts a note on the voice layer (after the arpeggiator). */
-  private play(note: number, velocity: number, source: 'direct' | 'arp' = 'arp', channel = 0): void {
+  private play(note: number, velocity: number, source: NoteSource = 'arp', channel = 0): void {
     const mask = this.partMask(note, source, channel);
     if (mask === 0) return;
     const mode = this.params[P.voiceMode];
@@ -384,14 +472,14 @@ export class Synth implements VoiceHost {
   }
 
   /** Ends a note; `channel` -1 ends it whichever MIDI channel it came from. */
-  private stop(note: number, channel = -1, source?: 'direct' | 'arp'): void {
+  private stop(note: number, channel = -1, source?: NoteSource): void {
     const mode = this.params[P.voiceMode];
     const same = (h: { note: number; channel: number }) => h.note === note && (channel < 0 || h.channel === channel);
     if (mode === 0) {
       for (const v of this.voices) if (v.gate && same(v) && (!source || v.source === source)) v.release();
       return;
     }
-    const fromSource = (h: { source: 'direct' | 'arp' }) => !source || h.source === source;
+    const fromSource = (h: { source: NoteSource }) => !source || h.source === source;
     this.stack = this.stack.filter((h) => !(same(h) && fromSource(h)));
     this.syncMono();
   }
@@ -467,6 +555,29 @@ export class Synth implements VoiceHost {
     }
   }
 
+  /** Loads part q's own arp from its pattern and settings. */
+  private fillPartArp(q: number): void {
+    const p = this.params;
+    const pp = P.part[q];
+    const a = this.partArpSettings[q];
+    const pat = patternData(PATTERN_NAMES[p[pp.pat]]);
+    if (!pat) return;
+    a.mode = ARP_MODES.indexOf(pat.mode);
+    a.tempo = p[P.tempo];
+    a.octaves = p[pp.octaves];
+    a.latch = p[pp.latch] > 0.5;
+    a.beats = p[pp.rate] > 0 ? DIVISIONS[p[pp.rate] - 1][1] : pat.beats;
+    a.gate = pat.gate;
+    a.swing = pat.swing;
+    a.steps = pat.steps;
+    if (this.partPat[q] === p[pp.pat]) return;
+    this.partPat[q] = p[pp.pat];
+    const arrays = [a.stepOn, a.stepTranspose, a.stepVelocity, a.stepGate, a.stepProb, a.stepRatchet, a.stepTie] as Float32Array[];
+    const src = [pat.on, pat.tr, pat.vel, pat.stepGate, pat.prob, pat.rat, pat.tie];
+    const rest = [0, 0, 1, 1, 1, 1, 0];
+    for (let k = 0; k < arrays.length; k++) for (let i = 0; i < ARP_STEPS; i++) arrays[k][i] = i < pat.steps ? src[k][i] : rest[k];
+  }
+
   /** At the start of each pass through the pattern: move along the chain if it's on. */
   private onArpCycle = (first: boolean): void => {
     const p = this.params;
@@ -492,10 +603,12 @@ export class Synth implements VoiceHost {
     const p = this.params;
     const a = this.arpSettings;
     this.fillArp();
+    for (let q = 0; q < PART_COUNT; q++) if (this.partSource(q) === `part${q}`) this.fillPartArp(q);
     for (let off = 0; off < n; off += BLOCK) {
       const len = Math.min(BLOCK, n - off);
       const dt = len / this.sr;
       this.arp.process(len, this.sr, a, this.arpOut);
+      for (let q = 0; q < PART_COUNT; q++) if (this.partSource(q) === `part${q}`) this.partArps[q].process(len, this.sr, this.partArpSettings[q], this.partArpOut[q]);
       for (let l = 0; l < LFO_COUNT; l++) {
         const lp = P.lfo[l];
         const lfo = this.freeLfos[l];

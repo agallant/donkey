@@ -187,11 +187,18 @@ export function syncBeats(index: number): number {
 }
 
 export const VOICE_MODES = ['Poly', 'Mono', 'Legato'] as const;
-/** Parts: groups of oscillators with their own level, pan, key range, MIDI channel and arp on/off. */
+/** Parts: groups of oscillators with their own level, pan, key range, MIDI channel and arp. */
 export const PART_COUNT = 4;
 export const PART_NAMES = ['A', 'B', 'C', 'D'] as const;
 export const PART_ENVS = ['Amp only', 'Env 2', 'Env 3', 'Env 4'] as const;
 export const MIDI_CHANNELS = ['Omni', ...Array.from({ length: 16 }, (_, i) => String(i + 1))] as const;
+
+/** How a part takes the keys: as they are played, through the shared arp, or through its own arp pattern. */
+export const PART_ARPS = ['Direct', 'Shared arp', 'Own arp'] as const;
+export const PART_ARP = { direct: 0, shared: 1, own: 2 } as const;
+
+/** Rate choices for a part's own arp: the pattern's own, or a division. */
+export const PART_RATES = ['Pattern', ...DIVISION_NAMES] as const;
 
 export const ARP_MODES = ['Off', 'Up', 'Down', 'Up-Down', 'Random', 'As Played', 'Chord', 'Seq'] as const;
 
@@ -365,7 +372,12 @@ function buildParams(): ParamDef[] {
     out.push(p(`${k}.lo`, 'Low Key', 'int', 0, 127, 0));
     out.push(p(`${k}.hi`, 'High Key', 'int', 0, 127, 127));
     out.push(choice(`${k}.chan`, 'MIDI Ch', MIDI_CHANNELS, 0));
-    out.push(bool(`${k}.arp`, 'Arpeggiate', true));
+    out.push(choice(`${k}.arp`, 'Arp', PART_ARPS, 1));
+    // The part's own arp: a factory pattern (it sets the mode, step grid, gate and swing) at its own rate.
+    out.push(choice(`${k}.pat`, 'Pattern', PATTERN_NAMES, 0));
+    out.push(choice(`${k}.rate`, 'Rate', PART_RATES, 0));
+    out.push(p(`${k}.octaves`, 'Octaves', 'int', 1, 4, 1));
+    out.push(bool(`${k}.latch`, 'Latch', false));
   }
 
   out.push(choice('filter.routing', 'Routing', FILTER_ROUTING, 0));
