@@ -56,6 +56,29 @@ const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi 
 /** MPE's default pitch-bend range on member channels, in semitones. */
 const MPE_MEMBER_RANGE = 48;
 
+/**
+ * The latest channel-wide expression, kept on the main thread so it survives the time before the
+ * audio engine exists (and a failed start followed by a retry): it is replayed when sound starts.
+ */
+export class ExpressionMirror {
+  private values = new Map<string, number>();
+
+  set(kind: 'bend' | 'pressure' | 'slide', channel: number, value: number): void {
+    this.values.set(`${kind}:${channel}`, value);
+  }
+
+  clear(): void {
+    this.values.clear();
+  }
+
+  replay(send: (kind: 'bend' | 'pressure' | 'slide', channel: number, value: number) => void): void {
+    for (const [key, value] of this.values) {
+      const [kind, channel] = key.split(':');
+      send(kind as 'bend' | 'pressure' | 'slide', Number(channel), value);
+    }
+  }
+}
+
 export class MidiParser {
   /** Notes held via MIDI (channel * 128 + note: one note on two channels is two keys). */
   private held = new Set<number>();

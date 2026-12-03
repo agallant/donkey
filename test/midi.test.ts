@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { InputSink } from '../src/ui/input';
-import { DEFAULT_MIDI_SETTINGS, MidiParser, type MidiSettings, sanitizeMidiSettings, validAuxCc } from '../src/ui/midi';
+import { DEFAULT_MIDI_SETTINGS, ExpressionMirror, MidiParser, type MidiSettings, sanitizeMidiSettings, validAuxCc } from '../src/ui/midi';
 import { D } from '../src/dsp/layout';
 import { SRC } from '../src/dsp/params';
 import { allFinite, makeSynth, render, rms, zeroCrossFreq } from './helpers';
@@ -103,6 +103,25 @@ describe('MIDI input', () => {
     p.handle([0xe0, 0x7f]); // a bend that lost a data byte
     p.handle([0xe0, 0x7f, 0.5]); // not a byte
     expect(calls).toEqual([]);
+  });
+});
+
+describe('ExpressionMirror', () => {
+  it('keeps the latest channel expression for a retry after a failed start, and forgets it on reset', () => {
+    const m = new ExpressionMirror();
+    m.set('bend', 2, 3);
+    m.set('bend', 2, 5); // the latest wins
+    m.set('slide', 3, 0.5);
+    const seen: string[] = [];
+    const replay = () => {
+      seen.length = 0;
+      m.replay((k, ch, v) => void seen.push(`${k} ch${ch} ${v}`));
+      return [...seen].sort();
+    };
+    expect(replay()).toEqual(['bend ch2 5', 'slide ch3 0.5']);
+    expect(replay()).toEqual(['bend ch2 5', 'slide ch3 0.5']); // replaying doesn't consume it
+    m.clear();
+    expect(replay()).toEqual([]);
   });
 });
 

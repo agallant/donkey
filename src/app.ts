@@ -12,7 +12,7 @@ import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
 import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
-import { loadMidiSettings, midiSettingsPanel } from './ui/midi';
+import { ExpressionMirror, loadMidiSettings, midiSettingsPanel } from './ui/midi';
 import { storage } from './ui/storage';
 import { ModMap, setModMap } from './ui/modmap';
 import { Store } from './ui/store';
@@ -44,6 +44,7 @@ export function startApp(root: HTMLElement): void {
   const statusEl = h('span', { class: 'status', role: 'status' }, 'Tap to start sound');
   const voicesEl = h('span', { class: 'voices', 'aria-label': 'Active voices' }, '0');
 
+  const expressionMirror = new ExpressionMirror();
   const ensureEngine = () => {
     if (engine) {
       if (engine.ctx.state !== 'running') void engine.ctx.resume();
@@ -61,6 +62,8 @@ export function startApp(root: HTMLElement): void {
         e.pressure(perf.pressure);
         e.aux(perf.aux);
         perf.xy.forEach((v, i) => e.xy(i, v));
+        // Channel expression from before sound started (or before a failed attempt), then the queue.
+        expressionMirror.replay((kind, ch, v) => e.expression(kind, ch, v));
         // Start from the pedal as it was when this attempt began, replay notes and pedal changes
         // in the order they happened, then make sure the pedal ends up where the player left it.
         sentSustain = initialSustain;
@@ -131,8 +134,16 @@ export function startApp(root: HTMLElement): void {
       engine?.pressure(v);
     },
     // Expression that arrives while the engine starts replays in order with the queued notes.
-    expression: (kind, ch, v, note) => (engine ? engine.expression(kind, ch, v, note) : starting && queue.push((e) => e.expression(kind, ch, v, note))),
-    resetExpression: () => (engine ? engine.resetExpression() : starting && queue.push((e) => e.resetExpression())),
+    expression: (kind, ch, v, note) => {
+      if (note === undefined || note < 0) expressionMirror.set(kind, ch, v);
+      if (engine) engine.expression(kind, ch, v, note);
+      else if (starting) queue.push((e) => e.expression(kind, ch, v, note));
+    },
+    resetExpression: () => {
+      expressionMirror.clear();
+      if (engine) engine.resetExpression();
+      else if (starting) queue.push((e) => e.resetExpression());
+    },
     aux: (v) => {
       perf.aux = v;
       engine?.aux(v);
