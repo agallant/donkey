@@ -128,18 +128,17 @@ export class MidiParser {
     this.held.clear();
   }
 
-  /** Lets go of every note and the pedal, and puts all expression at rest (a panic message arrived). */
-  releaseAll(): void {
-    this.releaseNotes();
-    this.sink.resetExpression();
-  }
-
   /**
    * This input went away: lets go of its notes and puts back only the channels it moved, so
    * another controller that is still connected keeps its own expression.
    */
   dispose(): void {
     this.releaseNotes();
+    this.clearTouched();
+  }
+
+  /** Puts the channels this input has moved back to rest, leaving other inputs' channels alone. */
+  private clearTouched(): void {
     for (const ch of this.touched) {
       this.sink.expression('bend', ch, 0);
       this.sink.expression('pressure', ch, 0);
@@ -160,7 +159,7 @@ export class MidiParser {
     for (let i = 1; i <= need; i++) if (!Number.isInteger(d[i]) || d[i] < 0 || d[i] > 127) return;
     // Switching MPE off (the setting, or the controller's own message) puts per-note expression back at rest.
     const mpe = this.mpe;
-    if (this.wasMpe && !mpe) this.sink.resetExpression();
+    if (this.wasMpe && !mpe) this.clearTouched();
     this.wasMpe = mpe;
     const ch = (status & 0x0f) + 1;
     if (type === 0xa0 || type === 0xd0 || type === 0xe0 || (type === 0xb0 && (d[1] === 74 || d[1] === 121))) this.touched.add(ch);
@@ -223,8 +222,8 @@ export class MidiParser {
         return;
       case 120:
       case 123:
-        // All Sound Off / All Notes Off.
-        this.releaseAll();
+        // All Sound Off / All Notes Off: this input's notes and expression (the on-screen panic is global).
+        this.dispose();
         return;
       case 121:
         // Reset All Controllers: this channel's expression returns to rest.
@@ -262,13 +261,13 @@ export class MidiParser {
     if (this.rpnLsb[ch] === 0) {
       // Pitch bend sensitivity: semitones (+ cents). It matters for MPE member channels.
       this.memberRange[ch] = clamp(msb + lsb / 100, 0, 96);
-    } else if (this.rpnLsb[ch] === 6 && (ch === 1 || ch === 16)) {
+    } else if (this.rpnLsb[ch] === 6 && (ch === 1 || ch === 16) && this.settings().mpe !== 'off') {
       // MPE configuration: how many member channels the zone has (0 switches it off).
       const members = clamp(msb, 0, 15);
       if (ch === 1) this.lower = members;
       else this.upper = members;
       this.memberRange.fill(MPE_MEMBER_RANGE);
-      this.sink.resetExpression();
+      this.clearTouched();
     }
   }
 }

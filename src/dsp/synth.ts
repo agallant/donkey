@@ -319,6 +319,9 @@ export class Synth implements VoiceHost {
       v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate, voiceMask);
       v.channel = channel;
       this.takeExpression(v, channel);
+      // The same key may already be held from another source with its own pressure (poly aftertouch).
+      const held = this.stack.find((h) => h.note === note && h.channel === channel && h.pressure !== undefined);
+      if (held) v.exprPressure = held.pressure!;
     }
     this.lastNote = note;
   }

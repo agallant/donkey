@@ -82,13 +82,14 @@ describe('MIDI input', () => {
     expect(validAuxCc(300)).toBe(false);
   });
 
-  it('All Notes Off releases held notes and the pedal and rests the expression', () => {
+  it('All Notes Off releases held notes and the pedal and rests only the channels this input moved', () => {
     const { p, calls } = parser();
     p.handle([0x90, 60, 100]);
     p.handle([0xb0, 64, 127]);
+    p.handle([0xb4, 74, 64]); // slide on channel 5
     calls.length = 0;
     p.handle([0xb0, 123, 0]);
-    expect(calls).toEqual(['sustain false', 'off 60 ch1', 'reset']);
+    expect(calls).toEqual(['sustain false', 'off 60 ch1', 'bend ch5 0.00', 'pressure ch5 0.00', 'slide ch5 0.00']);
   });
 
   it('ignores system messages, malformed input and out-of-range data', () => {
@@ -185,13 +186,22 @@ describe('MPE', () => {
     expect(calls).toEqual(['off 60 ch4', 'bend ch3 0.00', 'pressure ch3 0.00', 'slide ch3 0.00']);
   });
 
+  it('ignores the controller\'s MPE configuration while MPE is Off', () => {
+    const { p, calls } = parser({ mpe: 'off' });
+    p.handle([0xb1, 74, 127]); // slide on channel 2
+    calls.length = 0;
+    mpeConfig(p, 0, 7);
+    expect(calls).toEqual([]);
+    expect(p.mpe).toBe(false);
+  });
+
   it('puts expression back at rest when MPE is switched off', () => {
     const { p, calls, s } = parser({ mpe: 'on' });
     p.handle([0xe1, 0x7f, 0x7f]);
     s.mpe = 'off';
     calls.length = 0;
     p.handle([0xe1, 0x7f, 0x7f]);
-    expect(calls).toEqual(['reset', 'bend 1.000']);
+    expect(calls).toEqual(['bend ch2 0.00', 'pressure ch2 0.00', 'slide ch2 0.00', 'bend 1.000']);
   });
 
   it('supports an upper zone, and a configuration of 0 members switches a zone off', () => {
@@ -283,6 +293,14 @@ describe('expression in the synth', () => {
     s.resetExpression();
     s.noteOff(67, 3);
     expect(v.exprPressure).toBe(0);
+  });
+
+  it('a key held with its own pressure keeps it when another source starts the same key', () => {
+    const s = makeSynth({ ...BASIC, 'voice.mode': 1 });
+    s.noteOn(60, 1, 2);
+    s.expression('pressure', 2, 0.7, 60);
+    (s as unknown as { play(n: number, v: number, src: 'direct' | 'arp', ch: number): void }).play(60, 1, 'arp', 2); // the arp plays the held key
+    expect(s.voices[0].exprPressure).toBeCloseTo(0.7);
   });
 
   it('ignores nonsense: bad channels, NaN, wild values', () => {
