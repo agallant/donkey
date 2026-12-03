@@ -159,7 +159,9 @@ export class Synth implements VoiceHost {
       if (index === pp.arp && prev !== v) {
         // Leaving its own arp silences it; taking a part off direct play lets go of the keys it held.
         if (prev === PART_ARP.own) this.partArps[q].clear(this.partArpOut[q]);
-        if (this.partSource(q) !== 'direct') this.releaseDirect(1 << q);
+        // Leaving the shared arp (for its own arp or for direct play) also drops the part from the notes that arp is sounding.
+        const wasShared = prev === PART_ARP.shared && this.params[P.arp.mode] !== ArpMode.off;
+        if (this.partSource(q) !== 'direct' || wasShared) this.releaseDirect(1 << q);
       }
     }
     if (index === P.voiceMode && prev !== v) this.allNotesOff(true);

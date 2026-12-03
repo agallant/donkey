@@ -305,7 +305,10 @@ describe('parts', () => {
       expect(arped).toBeGreaterThan(0);
     });
 
-    it('a part leaving the shared arp stops sounding its notes while the other part keeps them', () => {
+    it.each([
+      ['its own arp', 2],
+      ['direct play', 0],
+    ])('a part leaving the shared arp for %s stops sounding its notes while the other part keeps them', (_name, mode) => {
       const s = makeSynth({ ...two, 'arp.mode': ArpMode.up, 'global.tempo': 240 });
       s.noteOn(60, 1);
       const shared = () => s.voices.filter((v) => v.gate && v.source === 'arp');
@@ -316,7 +319,7 @@ describe('parts', () => {
         found = shared().some((v) => v.partMask === 0b11);
       }
       expect(found).toBe(true);
-      s.setParam(PARAMS.findIndex((d) => d.id === 'part1.arp'), 2);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'part1.arp'), mode);
       expect(shared().some((v) => v.partMask === 0b10)).toBe(true); // part B keeps the note
       expect(shared().every((v) => (v.partMask & 0b01) === 0)).toBe(true);
     });
