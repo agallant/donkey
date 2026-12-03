@@ -314,7 +314,7 @@ export class Voice {
       // A part's level and pan follow its oscillators; a part envelope (other than the amp's own) shapes them.
       const pp = P.part[part];
       const partEnv = p[pp.env];
-      const partGain = p[pp.level] * (partEnv > 0 ? src[SRC.env1 + partEnv - 1] : 1);
+      const partGain = p[pp.level] * (partEnv > 0 ? src[SRC.env1 + partEnv] : 1);
       const dm = D.osc[o];
       const semis = basePitch + p[op.octave] * 12 + p[op.semi] + p[op.fine] / 100 + mod[dm.pitch] * PITCH_MOD_RANGE;
       const freq = 440 * Math.pow(2, (semis - 69) / 12);
@@ -517,7 +517,7 @@ export class Voice {
     const noisePart = p[P.noisePart];
     if ((this.partMask & (1 << noisePart)) && p[P.part[noisePart].mute] < 0.5) {
       const np = P.part[noisePart];
-      noise *= p[np.level] * (p[np.env] > 0 ? src[SRC.env1 + p[np.env] - 1] : 1);
+      noise *= p[np.level] * (p[np.env] > 0 ? src[SRC.env1 + p[np.env]] : 1);
     } else {
       noise = 0;
     }

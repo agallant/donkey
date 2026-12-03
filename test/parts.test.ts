@@ -66,7 +66,7 @@ describe('parts', () => {
   });
 
   it('a part envelope shapes only that part', () => {
-    const settings = { ...two, 'env1.sustain': 1, 'env3.attack': 0.001, 'env3.decay': 0.05, 'env3.sustain': 0, 'part1.env': 3 };
+    const settings = { ...two, 'env1.sustain': 1, 'env3.attack': 0.001, 'env3.decay': 0.05, 'env3.sustain': 0, 'part1.env': 2 };
     const s = makeSynth(settings);
     s.noteOn(60, 1);
     render(s, 0.1);

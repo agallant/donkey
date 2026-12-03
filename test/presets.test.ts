@@ -70,22 +70,40 @@ describe('multis', () => {
 
   it('every part of every multi sounds when a chord spanning the keyboard is held', async () => {
     const { FACTORY } = await import('../src/presets/factory');
-    const { partsUsed } = await import('../src/presets/patch');
+    const names = ['A', 'B', 'C', 'D'];
     for (const p of FACTORY.filter((x) => x.category === 'Multi')) {
-      const s = makeSynth();
-      s.setAll(patchToValues(p));
-      loadTables(s);
-      for (const n of [48, 55, 60, 64, 67]) s.noteOn(n, 0.9);
-      let heard = 0;
-      render(s, 2, () => {
-        for (const v of s.voices) if (v.gate) heard |= v.partMask;
-      });
-      let bits = 0;
-      while (heard) {
-        bits += heard & 1;
-        heard >>= 1;
+      const v = p.values ?? {};
+      const used = new Set<string>();
+      for (let o = 1; o <= 4; o++) if (Number(v[`osc${o}.on`] ?? 0) !== 0) used.add(String(v[`osc${o}.part`] ?? 'A'));
+      if (Number(v['noise.level'] ?? 0) > 0) used.add(String(v['noise.part'] ?? 'A'));
+      expect(used.size, p.name).toBeGreaterThan(1);
+      for (const part of used) {
+        // Solo one part (mute the other three): it must make sound of its own.
+        const values = patchToValues(p);
+        names.forEach((n, i) => {
+          if (n !== part) values[pi(`part${i + 1}.mute`)] = 1;
+        });
+        const s = makeSynth();
+        s.setAll(values);
+        loadTables(s);
+        for (const n of [48, 55, 60, 64, 67]) s.noteOn(n, 0.9);
+        const { L, R } = render(s, 2);
+        expect(allFinite(L) && allFinite(R), `${p.name} part ${part}`).toBe(true);
+        expect(rms(L) + rms(R), `${p.name} part ${part} sounds`).toBeGreaterThan(0.0005);
       }
-      expect(bits, p.name).toBe(partsUsed(p));
     }
+  });
+
+  it('the Barn Raising pad keeps sounding while the chord is held (part envelopes pick the envelope they name)', () => {
+    const p = FACTORY.find((x) => x.name === 'Barn Raising')!;
+    const values = patchToValues(p);
+    for (const i of [1, 3, 4]) values[pi(`part${i}.mute`)] = 1;
+    const s = makeSynth();
+    s.setAll(values);
+    loadTables(s);
+    for (const n of [48, 55, 60]) s.noteOn(n, 0.9);
+    render(s, 3);
+    const { L } = render(s, 0.5);
+    expect(rms(L)).toBeGreaterThan(0.005);
   });
 });
