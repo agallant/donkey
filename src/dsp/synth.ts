@@ -55,7 +55,7 @@ export class Synth implements VoiceHost {
   /** Keys let go while the sustain pedal is down (channel * 128 + note). */
   private sustained = new Set<number>();
   /** Mono / legato held notes, most recent last, with their velocities. */
-  private stack: { note: number; velocity: number; partMask: number; channel: number; source: 'direct' | 'arp' }[] = [];
+  private stack: { note: number; velocity: number; partMask: number; channel: number; source: 'direct' | 'arp'; pressure?: number }[] = [];
   private arp: Arp;
   private arpSettings: ArpSettings = {
     mode: 0,
@@ -250,6 +250,9 @@ export class Synth implements VoiceHost {
     for (const h of this.stack) if (h.note === top.note && h.channel === top.channel) mask |= h.partMask;
     if (v.note !== top.note || v.channel !== top.channel) {
       v.retarget(top.note, top.velocity, mask, top.channel);
+      // The key now sounding brings its own channel's expression, and its own per-note pressure.
+      this.takeExpression(v, top.channel);
+      if (top.pressure !== undefined) v.exprPressure = top.pressure;
       this.lastNote = top.note;
     } else {
       v.partMask = mask;
@@ -343,6 +346,9 @@ export class Synth implements VoiceHost {
     if (!(channel >= 1 && channel <= 16) || !Number.isFinite(value)) return;
     const v = kind === 'bend' ? Math.max(-96, Math.min(96, value)) : Math.max(0, Math.min(1, value));
     if (note < 0) this.chanExpr[channel][kind] = v;
+    // Mono and legato keep one voice for the whole stack: remember a held key's own pressure so it
+    // comes back when that key is the top one again.
+    else if (kind === 'pressure') for (const h of this.stack) if (h.note === note && h.channel === channel) h.pressure = v;
     for (const voice of this.voices) {
       if (!voice.active || voice.channel !== channel || (note >= 0 && voice.note !== note)) continue;
       if (kind === 'bend') voice.exprBend = v;

@@ -130,9 +130,9 @@ export function startApp(root: HTMLElement): void {
       perf.pressure = v;
       engine?.pressure(v);
     },
-    // Per-note expression is momentary: it only matters while the engine is running.
-    expression: (kind, ch, v, note) => engine?.expression(kind, ch, v, note),
-    resetExpression: () => engine?.resetExpression(),
+    // Expression that arrives while the engine starts replays in order with the queued notes.
+    expression: (kind, ch, v, note) => (engine ? engine.expression(kind, ch, v, note) : starting && queue.push((e) => e.expression(kind, ch, v, note))),
+    resetExpression: () => (engine ? engine.resetExpression() : starting && queue.push((e) => e.resetExpression())),
     aux: (v) => {
       perf.aux = v;
       engine?.aux(v);

@@ -69,6 +69,7 @@ export class MidiParser {
   private lower = 0;
   private upper = 0;
   private memberRange = new Array<number>(17).fill(MPE_MEMBER_RANGE);
+  private wasMpe = false;
 
   constructor(
     private sink: InputSink,
@@ -85,9 +86,9 @@ export class MidiParser {
 
   private isMember(ch: number): boolean {
     if (!this.mpe) return false;
-    // "On" with no configuration message from the controller assumes the usual lower zone.
-    const lower = this.lower > 0 || this.upper > 0 ? this.lower : 15;
-    return (lower > 0 && ch >= 2 && ch <= 1 + lower) || (this.upper > 0 && ch >= 16 - this.upper && ch <= 15);
+    // "On" forces the usual layout, whatever the controller advertised.
+    if (this.settings().mpe === 'on') return ch >= 2 && ch <= 16;
+    return (this.lower > 0 && ch >= 2 && ch <= 1 + this.lower) || (this.upper > 0 && ch >= 16 - this.upper && ch <= 15);
   }
 
   /** Lets go of every note and the pedal (a device came or went, or a panic message arrived). */
@@ -109,6 +110,15 @@ export class MidiParser {
     const status = d[0];
     if (!(status >= 0x80 && status < 0xf0)) return; // system messages (clock, sysex...) aren't used
     const type = status & 0xf0;
+    // Program change and channel pressure carry one data byte; the rest carry two. Anything
+    // shorter, or with a data byte outside 0..127, is damaged and dropped whole.
+    const need = type === 0xc0 || type === 0xd0 ? 1 : 2;
+    if (d.length < 1 + need) return;
+    for (let i = 1; i <= need; i++) if (!Number.isInteger(d[i]) || d[i] < 0 || d[i] > 127) return;
+    // Switching MPE off (the setting, or the controller's own message) puts per-note expression back at rest.
+    const mpe = this.mpe;
+    if (this.wasMpe && !mpe) this.sink.resetExpression();
+    this.wasMpe = mpe;
     const ch = (status & 0x0f) + 1;
     const a = (d[1] ?? 0) & 0x7f;
     const b = (d[2] ?? 0) & 0x7f;

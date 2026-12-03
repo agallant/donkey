@@ -99,8 +99,10 @@ describe('MIDI input', () => {
     p.handle([0xf0, 1, 2, 0xf7]);
     p.handle([0x40, 1, 2]); // a data byte with no status
     p.handle([0x90]); // a note-on that lost its data
-    p.handle([0xe0, 0xff, 0xff]); // data bytes above 127 are masked
-    expect(calls).toEqual(['bend 1.000']);
+    p.handle([0xe0, 0xff, 0xff]); // data bytes above 127 are damaged: dropped, not masked
+    p.handle([0xe0, 0x7f]); // a bend that lost a data byte
+    p.handle([0xe0, 0x7f, 0.5]); // not a byte
+    expect(calls).toEqual([]);
   });
 });
 
@@ -144,6 +146,23 @@ describe('MPE', () => {
     off.calls.length = 0;
     off.p.handle([0xe1, 0x7f, 0x7f]);
     expect(off.calls).toEqual(['bend 1.000']);
+  });
+
+  it('On means channels 2-16 even after the controller advertised a smaller zone', () => {
+    const { p, calls } = parser({ mpe: 'on' });
+    mpeConfig(p, 0, 7); // the controller says channels 2-8
+    calls.length = 0;
+    p.handle([0xef, 0x7f, 0x7f]); // channel 16
+    expect(calls).toEqual(['bend ch16 48.00']);
+  });
+
+  it('puts expression back at rest when MPE is switched off', () => {
+    const { p, calls, s } = parser({ mpe: 'on' });
+    p.handle([0xe1, 0x7f, 0x7f]);
+    s.mpe = 'off';
+    calls.length = 0;
+    p.handle([0xe1, 0x7f, 0x7f]);
+    expect(calls).toEqual(['reset', 'bend 1.000']);
   });
 
   it('supports an upper zone, and a configuration of 0 members switches a zone off', () => {
@@ -214,6 +233,21 @@ describe('expression in the synth', () => {
     const byNote = new Map(s.voices.filter((v) => v.active).map((v) => [v.note, v.exprPressure]));
     expect(byNote.get(64)).toBeCloseTo(0.8);
     expect(byNote.get(60)).toBe(0);
+  });
+
+  it('a mono note coming back to the top gets its own channel expression and its own pressure', () => {
+    const s = makeSynth({ ...BASIC, 'voice.mode': 1 });
+    s.expression('bend', 2, 12);
+    s.expression('bend', 3, -12);
+    s.noteOn(60, 1, 2);
+    s.expression('pressure', 2, 0.8, 60);
+    s.noteOn(67, 1, 3);
+    const v = s.voices[0];
+    expect(v.exprBend).toBe(-12);
+    s.noteOff(67, 3);
+    expect(v.note).toBe(60);
+    expect(v.exprBend).toBe(12);
+    expect(v.exprPressure).toBeCloseTo(0.8);
   });
 
   it('ignores nonsense: bad channels, NaN, wild values', () => {

@@ -109,16 +109,31 @@ export async function connectMidi(
     onStatus({ state: 'denied', error: err instanceof Error ? err.message : String(err) });
     return;
   }
-  const parser = new MidiParser(sink, light, settings);
+  // One parser per input port, so each controller keeps its own MPE zones and ranges, and a
+  // replacement controller starts from a clean slate.
+  const parsers = new Map<string, MidiParser>();
   const attach = () => {
-    // A device came or went: anything it was holding would otherwise never be released,
-    // including a pedal it was holding down (and the notes that pedal sustains).
-    parser.releaseAll();
     const names: string[] = [];
+    const live = new Set<string>();
     access.inputs.forEach((input) => {
-      input.onmidimessage = (e) => parser.handle(e.data);
+      if (input.state === 'disconnected') return;
+      live.add(input.id);
+      let parser = parsers.get(input.id);
+      if (!parser) {
+        parser = new MidiParser(sink, light, settings);
+        parsers.set(input.id, parser);
+      }
+      const mine = parser;
+      input.onmidimessage = (e) => mine.handle(e.data);
       names.push(input.name || 'MIDI input');
     });
+    // A device went away: anything it was holding would otherwise never be released,
+    // including a pedal it was holding down (and the notes that pedal sustains).
+    for (const [id, parser] of parsers) {
+      if (live.has(id)) continue;
+      parser.releaseAll();
+      parsers.delete(id);
+    }
     onStatus({ state: 'ready', inputs: names });
   };
   access.onstatechange = attach;

@@ -68,6 +68,7 @@ class DonkeyProcessor extends Base {
         break;
       case 'panic':
         s.allNotesOff(true);
+        s.resetExpression();
         break;
     }
   }
