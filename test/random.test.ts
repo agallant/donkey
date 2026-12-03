@@ -106,7 +106,7 @@ describe('randomizer', () => {
       expect(peak(L)).toBeLessThan(3);
       expect(rms(L), `roll ${n} sustained`).toBeGreaterThan(0.0005);
     }
-  });
+  }, 30_000); // 40 full renders: close to the default 5 s on a loaded machine
 
   it('rolling oscillators can pick every oscillator type', () => {
     const seen = new Set<number>();

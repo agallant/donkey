@@ -50,3 +50,21 @@ describe('patch files', () => {
     expect(v[pi('f1.type')]).toBe(8);
   });
 });
+
+describe('multis', () => {
+  it('counts the parts a patch plays', async () => {
+    const { partsUsed } = await import('../src/presets/patch');
+    expect(partsUsed({ values: {} })).toBe(1);
+    expect(partsUsed({ values: { 'osc2.on': 1, 'osc2.part': 'B' } })).toBe(2);
+    // An oscillator that is off doesn't make a part; noise does.
+    expect(partsUsed({ values: { 'osc2.on': 0, 'osc2.part': 'B', 'noise.level': 0.3, 'noise.part': 'C' } })).toBe(2);
+  });
+
+  it('the band pack lives in the Multi category and every multi really uses several parts', async () => {
+    const { FACTORY } = await import('../src/presets/factory');
+    const { partsUsed } = await import('../src/presets/patch');
+    const multis = FACTORY.filter((p) => p.category === 'Multi');
+    expect(multis.length).toBeGreaterThan(0);
+    for (const p of multis) expect(partsUsed(p), p.name).toBeGreaterThan(1);
+  });
+});

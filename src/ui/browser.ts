@@ -3,7 +3,7 @@
 import { FACTORY } from '../presets/factory';
 import type { Library } from '../presets/library';
 import { Favourites, matchesSearch } from '../presets/favourites';
-import { CATEGORIES, MAX_TAGS, type Patch, TAGS, parseBank, toBankFile } from '../presets/patch';
+import { CATEGORIES, MAX_TAGS, type Patch, TAGS, parseBank, partsUsed, toBankFile } from '../presets/patch';
 import { h } from './dom';
 import type { Store } from './store';
 
@@ -231,7 +231,7 @@ export class PresetBrowser {
     ];
     let shown = entries.filter(
       ({ patch }) =>
-        matchesSearch(q, patch.name, patch.category, patch.tags) &&
+        matchesSearch(q, patch.name, patch.category === 'Multi' ? 'Multi Multis' : patch.category, patch.tags) &&
         (!this.favOnly || this.favourites.has(patch.name)) &&
         [...this.filterTags].every((t) => patch.tags?.includes(t)),
     );
@@ -244,15 +244,19 @@ export class PresetBrowser {
     } else {
       for (const e of shown) groups.set(e.cat, [...(groups.get(e.cat) ?? []), e]);
     }
-    for (const [cat, items] of groups) {
+    // Sections in category order (Multis right after Init), then the user's own presets.
+    const rank = (cat: string) => (cat.startsWith('My presets') ? CATEGORIES.length : CATEGORIES.indexOf(cat as (typeof CATEGORIES)[number]));
+    const ordered = this.recentOnly ? [...groups] : [...groups].sort((a, b) => rank(a[0]) - rank(b[0]));
+    for (const [cat, items] of ordered) {
       const ul = h('ul', { class: 'preset-group' });
       for (const { patch, user } of items) {
         const current = patch.name === this.store.name;
+        const parts = partsUsed(patch);
         const label = patch.category === 'Init' && !user ? 'Init — blank slate (plain saw)' : patch.name;
         const btn = h(
           'button',
           { type: 'button', class: 'preset-item', 'aria-current': current ? 'true' : 'false' },
-          h('span', { class: 'preset-title' }, label),
+          h('span', { class: 'preset-title' }, label, parts > 1 ? h('span', { class: 'preset-parts' }, `${parts} parts`) : null),
           patch.tags?.length ? h('span', { class: 'preset-tags' }, patch.tags.join(' · ')) : null,
         );
         btn.addEventListener('click', () => {
@@ -298,7 +302,9 @@ export class PresetBrowser {
         }
         ul.append(li);
       }
-      this.list.append(h('h3', { class: 'sheet-sub' }, cat), ul);
+      this.list.append(h('h3', { class: 'sheet-sub' }, cat === 'Multi' ? 'Multis' : cat));
+      if (cat === 'Multi') this.list.append(h('p', { class: 'hint' }, 'Several parts layered or split across the keyboard, each with its own sound, voice mode and arp pattern.'));
+      this.list.append(ul);
     }
     if (!this.list.childElementCount) this.list.append(h('p', { class: 'hint' }, 'No presets match.'));
   }

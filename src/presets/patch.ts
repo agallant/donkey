@@ -1,7 +1,7 @@
 // Patch (preset) format and conversion to and from the flat value array.
 // Choice parameters are stored by label ("LP 24"), not index, so presets survive reordering.
 
-import { PARAMS, PARAM_COUNT, defaultValues, hasParam, paramDef, sanitize } from '../dsp/params';
+import { OSC_COUNT, PARAMS, PARAM_COUNT, defaultValues, hasParam, paramDef, sanitize } from '../dsp/params';
 
 export type PatchValues = Record<string, number | string>;
 
@@ -17,7 +17,7 @@ export interface Patch {
   values: PatchValues;
 }
 
-export const CATEGORIES = ['Init', 'Bass', 'Lead', 'Keys', 'Pad', 'Pluck', 'Brass & Strings', 'Sequence', 'FX & Drums', 'User'] as const;
+export const CATEGORIES = ['Init', 'Multi', 'Bass', 'Lead', 'Keys', 'Pad', 'Pluck', 'Brass & Strings', 'Sequence', 'FX & Drums', 'User'] as const;
 
 export const TAGS = [
   'Warm', 'Bright', 'Dark', 'Soft', 'Punchy', 'Aggressive', 'Gritty', 'Clean', 'Wide', 'Mono', 'Evolving',
@@ -137,4 +137,14 @@ export function checkPatch(patch: Pick<Patch, 'values'>): string[] {
     }
   }
   return problems;
+}
+
+/** How many parts a patch plays: the distinct parts its sounding oscillators and noise are in. */
+export function partsUsed(patch: Pick<Patch, 'values'>): number {
+  const v = patchToValues(patch);
+  const at = (id: string) => v[PARAMS.findIndex((d) => d.id === id)];
+  const parts = new Set<number>();
+  for (let o = 1; o <= OSC_COUNT; o++) if (at(`osc${o}.on`) > 0.5) parts.add(at(`osc${o}.part`));
+  if (at('noise.level') > 0) parts.add(at('noise.part'));
+  return Math.max(1, parts.size);
 }
