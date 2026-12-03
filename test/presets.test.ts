@@ -77,6 +77,18 @@ describe('multis', () => {
       for (let o = 1; o <= 4; o++) if (Number(v[`osc${o}.on`] ?? 0) !== 0) used.add(String(v[`osc${o}.part`] ?? 'A'));
       if (Number(v['noise.level'] ?? 0) > 0) used.add(String(v['noise.part'] ?? 'A'));
       expect(used.size, p.name).toBeGreaterThan(1);
+      // Routing with every part active: each part's mask is held on a gated voice.
+      const all = makeSynth();
+      all.setAll(patchToValues(p));
+      loadTables(all);
+      for (const n of [48, 55, 60, 64, 67]) all.noteOn(n, 0.9);
+      let heard = 0;
+      render(all, 2, () => {
+        for (const voice of all.voices) if (voice.gate) heard |= voice.partMask;
+      });
+      let bits = 0;
+      for (let m = heard; m; m >>= 1) bits += m & 1;
+      expect(bits, `${p.name} routes every part`).toBe(used.size);
       for (const part of used) {
         // Solo one part (mute the other three): it must make sound of its own.
         const values = patchToValues(p);
