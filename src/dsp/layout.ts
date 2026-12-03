@@ -51,6 +51,10 @@ export const P = {
     hi: pi(`part${q}.hi`),
     chan: pi(`part${q}.chan`),
     arp: pi(`part${q}.arp`),
+    pat: pi(`part${q}.pat`),
+    rate: pi(`part${q}.rate`),
+    octaves: pi(`part${q}.octaves`),
+    latch: pi(`part${q}.latch`),
   })),
   routing: pi('filter.routing'),
   filter: range(FILTER_COUNT).map((f) => ({

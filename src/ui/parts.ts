@@ -1,8 +1,8 @@
 // Parts ("band in a box"): group oscillators into parts that can be layered or split across the
-// keyboard, each with its own level, pan, envelope, key range, MIDI channel and arp on/off.
+// keyboard, each with its own level, pan, envelope, key range, MIDI channel and arp.
 // Tucked away in a closed section: a patch with every oscillator in Part A needs none of it.
 
-import { OSC_COUNT, PART_COUNT, PART_NAMES, pi } from '../dsp/params';
+import { OSC_COUNT, PART_ARP, PART_COUNT, PART_NAMES, pi } from '../dsp/params';
 import { knob, row, select, toggle } from './controls';
 import { h } from './dom';
 import type { Store } from './store';
@@ -20,18 +20,25 @@ export function partsPanel(store: Store): HTMLElement {
   for (let q = 1; q <= PART_COUNT; q++) {
     const g = `Part ${PART_NAMES[q - 1]}`;
     const k = `part${q}`;
+    const ownArp = h('div', { class: 'part-arp' }, row(select(store, `${k}.pat`, { group: g }), select(store, `${k}.rate`, { group: g }), knob(store, `${k}.octaves`, { group: g }), toggle(store, `${k}.latch`, { group: g })));
     const sec = h(
       'div',
       { class: 'part' },
       h('h3', { class: 'sheet-sub' }, g),
-      row(knob(store, `${k}.level`, { group: g }), knob(store, `${k}.pan`, { group: g }), toggle(store, `${k}.mute`, { group: g }), toggle(store, `${k}.arp`, { group: g })),
+      row(knob(store, `${k}.level`, { group: g }), knob(store, `${k}.pan`, { group: g }), toggle(store, `${k}.mute`, { group: g })),
       row(
         knob(store, `${k}.lo`, { group: g, format: (v) => noteName(Math.round(v)) }),
         knob(store, `${k}.hi`, { group: g, format: (v) => noteName(Math.round(v)) }),
         select(store, `${k}.chan`, { group: g }),
         select(store, `${k}.env`, { group: g }),
       ),
+      row(select(store, `${k}.arp`, { group: g })),
+      ownArp,
     );
+    const arpId = pi(`${k}.arp`);
+    const showOwn = () => (ownArp.hidden = Math.round(store.values[arpId]) !== PART_ARP.own);
+    store.watch(arpId, showOwn);
+    showOwn();
     sections.push(sec);
   }
 
@@ -50,7 +57,7 @@ export function partsPanel(store: Store): HTMLElement {
     h(
       'div',
       { class: 'panel-body' },
-      h('p', { class: 'hint' }, 'Put oscillators in different parts to layer sounds or split the keyboard: give each part a key range, and a MIDI channel to play it from a controller. A part that is not arpeggiated plays the keys while the arp plays the others. Part envelopes shape that part on top of the amp envelope.'),
+      h('p', { class: 'hint' }, 'Put oscillators in different parts to layer sounds or split the keyboard: give each part a key range, and a MIDI channel to play it from a controller. Each part can play the keys directly, follow the shared arp, or run its own arp pattern, so different parts can play different patterns from the same keys. Part envelopes shape that part on top of the amp envelope.'),
       row(...assigns.map((a) => a.el)),
       ...sections,
     ),
