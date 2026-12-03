@@ -70,6 +70,8 @@ export class MidiParser {
   private upper = 0;
   private memberRange = new Array<number>(17).fill(MPE_MEMBER_RANGE);
   private wasMpe = false;
+  /** Channels this input has sent expression on. */
+  private touched = new Set<number>();
 
   constructor(
     private sink: InputSink,
@@ -91,8 +93,7 @@ export class MidiParser {
     return (this.lower > 0 && ch >= 2 && ch <= 1 + this.lower) || (this.upper > 0 && ch >= 16 - this.upper && ch <= 15);
   }
 
-  /** Lets go of every note and the pedal (a device came or went, or a panic message arrived). */
-  releaseAll(): void {
+  private releaseNotes(): void {
     if (this.midiSustain) {
       this.midiSustain = false;
       this.sink.sustain(false);
@@ -102,7 +103,26 @@ export class MidiParser {
       this.light(k % 128, false);
     }
     this.held.clear();
+  }
+
+  /** Lets go of every note and the pedal, and puts all expression at rest (a panic message arrived). */
+  releaseAll(): void {
+    this.releaseNotes();
     this.sink.resetExpression();
+  }
+
+  /**
+   * This input went away: lets go of its notes and puts back only the channels it moved, so
+   * another controller that is still connected keeps its own expression.
+   */
+  dispose(): void {
+    this.releaseNotes();
+    for (const ch of this.touched) {
+      this.sink.expression('bend', ch, 0);
+      this.sink.expression('pressure', ch, 0);
+      this.sink.expression('slide', ch, 0);
+    }
+    this.touched.clear();
   }
 
   handle(d: ArrayLike<number> | null | undefined): void {
@@ -120,6 +140,7 @@ export class MidiParser {
     if (this.wasMpe && !mpe) this.sink.resetExpression();
     this.wasMpe = mpe;
     const ch = (status & 0x0f) + 1;
+    if (type === 0xa0 || type === 0xd0 || type === 0xe0 || (type === 0xb0 && (d[1] === 74 || d[1] === 121))) this.touched.add(ch);
     const a = (d[1] ?? 0) & 0x7f;
     const b = (d[2] ?? 0) & 0x7f;
     const key = ch * 128 + a;

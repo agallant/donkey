@@ -156,6 +156,15 @@ describe('MPE', () => {
     expect(calls).toEqual(['bend ch16 48.00']);
   });
 
+  it('disposing an input lets go of its notes and only the channels it moved', () => {
+    const { p, calls } = parser();
+    p.handle([0x93, 60, 100]);
+    p.handle([0xe2, 0x7f, 0x7f]);
+    calls.length = 0;
+    p.dispose();
+    expect(calls).toEqual(['off 60 ch4', 'bend ch3 0.00', 'pressure ch3 0.00', 'slide ch3 0.00']);
+  });
+
   it('puts expression back at rest when MPE is switched off', () => {
     const { p, calls, s } = parser({ mpe: 'on' });
     p.handle([0xe1, 0x7f, 0x7f]);
@@ -248,6 +257,12 @@ describe('expression in the synth', () => {
     expect(v.note).toBe(60);
     expect(v.exprBend).toBe(12);
     expect(v.exprPressure).toBeCloseTo(0.8);
+    // After a reset, the held key doesn't bring back a pressure that was cleared.
+    s.expression('pressure', 2, 0.6, 60);
+    s.noteOn(67, 1, 3);
+    s.resetExpression();
+    s.noteOff(67, 3);
+    expect(v.exprPressure).toBe(0);
   });
 
   it('ignores nonsense: bad channels, NaN, wild values', () => {

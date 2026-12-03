@@ -131,7 +131,7 @@ export async function connectMidi(
     // including a pedal it was holding down (and the notes that pedal sustains).
     for (const [id, parser] of parsers) {
       if (live.has(id)) continue;
-      parser.releaseAll();
+      parser.dispose();
       parsers.delete(id);
     }
     onStatus({ state: 'ready', inputs: names });

@@ -361,6 +361,8 @@ export class Synth implements VoiceHost {
   resetExpression(): void {
     for (const c of this.chanExpr) c.bend = c.pressure = c.slide = 0;
     for (const voice of this.voices) voice.exprBend = voice.exprPressure = voice.exprSlide = 0;
+    // A held mono key must not bring back a pressure that was just cleared.
+    for (const h of this.stack) h.pressure = undefined;
   }
 
   /** Ends a note; `channel` -1 ends it whichever MIDI channel it came from. */
