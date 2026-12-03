@@ -215,11 +215,11 @@ export const BAND_PACK: Patch[] = [
   {
     name: 'Gallop & Glide',
     category: 'Lead',
-    tags: ['Warm', 'Mono', 'Funky'],
+    tags: ['Warm', 'Funky'],
     values: {
-      // Left hand: bass. Right hand: a gliding lead.
-      'voice.mode': 'Legato',
-      'voice.glide': 0.05,
+      // Left hand: bass. Right hand: a lead. Poly, because mono and legato share one voice, so the
+      // lead would take over the bass.
+      'voice.mode': 'Poly',
       'part1.hi': 59,
       'part2.lo': 60,
       ...basic(1, 'Saw', { octave: -1, part: 'A' }),
