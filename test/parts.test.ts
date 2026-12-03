@@ -404,4 +404,97 @@ describe('parts', () => {
       expect(s.partMask(60, 'direct', 0)).toBe(0b11); // shared arp is off, so it plays directly
     });
   });
+
+  describe('part voicing', () => {
+    const live = (s: ReturnType<typeof makeSynth>) => s.voices.filter((v) => v.gate);
+
+    it('a part can be mono while the patch is poly: chords stack on one part and stay poly on the other', () => {
+      const s = makeSynth({ ...two, 'part2.voice': 2 }); // part B: Mono
+      s.noteOn(60, 1);
+      s.noteOn(64, 1);
+      s.noteOn(67, 1);
+      render(s, 0.05);
+      const b = live(s).filter((v) => v.partMask === 0b10);
+      const a = live(s).filter((v) => v.partMask === 0b01);
+      expect(b.length).toBe(1);
+      expect(b[0].note).toBe(67); // the last key
+      expect(a.length).toBe(3);
+    });
+
+    it('a mono part hands back to the key still held, and releases when none is left', () => {
+      const s = makeSynth({ ...two, 'part2.voice': 2 });
+      s.noteOn(60, 1);
+      s.noteOn(64, 1);
+      s.noteOff(64);
+      render(s, 0.05);
+      expect(live(s).find((v) => v.partMask === 0b10)?.note).toBe(60);
+      s.noteOff(60);
+      expect(live(s).filter((v) => v.partMask === 0b10).length).toBe(0);
+    });
+
+    it('a part can stay poly while the patch is mono', () => {
+      const s = makeSynth({ ...two, 'voice.mode': 1, 'part2.voice': 1 });
+      s.noteOn(60, 1);
+      s.noteOn(64, 1);
+      render(s, 0.05);
+      expect(live(s).filter((v) => v.partMask === 0b01).length).toBe(1);
+      expect(live(s).filter((v) => v.partMask === 0b10).length).toBe(2);
+    });
+
+    it('a legato part keeps its voice across overlapping keys', () => {
+      const s = makeSynth({ ...two, 'part2.voice': 3 });
+      s.noteOn(60, 1);
+      render(s, 0.05);
+      const first = live(s).find((v) => v.partMask === 0b10)!;
+      s.noteOn(64, 1);
+      render(s, 0.05);
+      expect(live(s).find((v) => v.partMask === 0b10)).toBe(first);
+      expect(first.note).toBe(64);
+    });
+
+    it('parts following the patch share its one mono voice, as before', () => {
+      const s = makeSynth({ ...two, 'voice.mode': 1 });
+      s.noteOn(60, 1);
+      s.noteOn(64, 1);
+      render(s, 0.05);
+      expect(live(s).length).toBe(1);
+      expect(live(s)[0].partMask).toBe(0b11);
+    });
+
+    it('part Tone darkens (below centre) or thins (above) only that part', () => {
+      const level = (extra: Record<string, number>, note = 84) => loud(makeSynth({ ...BASIC, 'osc1.shape': 2, ...extra }), note).rms;
+      const flat = level({});
+      expect(level({ 'part1.tone': -0.8 })).toBeLessThan(flat * 0.5);
+      expect(level({ 'part1.tone': 0.8 }, 36)).toBeLessThan(level({}, 36) * 0.5);
+      // Part B's tone leaves part A's oscillator alone.
+      expect(level({ 'part2.tone': -1 })).toBeCloseTo(flat, 5);
+    });
+
+    it('part Tone shapes the noise of the part that owns it', () => {
+      const noise = (extra: Record<string, number>) => loud(makeSynth({ ...BASIC, 'osc1.on': 0, 'noise.level': 1, 'noise.part': 1, ...extra }), 60).rms;
+      const flat = noise({});
+      expect(noise({ 'part2.tone': -0.8 })).toBeLessThan(flat * 0.5);
+      expect(noise({ 'part1.tone': -0.8 })).toBeCloseTo(flat, 5); // another part's Tone leaves it alone
+    });
+
+    it('a fresh note starts the Tone filters clean', () => {
+      const s = makeSynth({ ...BASIC, 'osc1.shape': 2, 'part1.tone': -0.5 });
+      s.noteOn(60, 1);
+      render(s, 0.2);
+      s.allNotesOff(true);
+      render(s, 0.05);
+      s.noteOn(64, 1);
+      const v = s.voices.find((x) => x.gate)!;
+      expect(Array.from((v as unknown as { toneL: Float32Array }).toneL).every((z) => z === 0)).toBe(true);
+    });
+
+    it('releasing keys on a patch without part voicing makes no lanes (and draws no random numbers)', () => {
+      const s = makeSynth({ ...two });
+      s.noteOn(60, 1);
+      render(s, 0.05);
+      s.noteOff(60);
+      render(s, 0.05);
+      expect((s as unknown as { lanes: unknown[] }).lanes.filter(Boolean).length).toBe(0);
+    });
+  });
 });

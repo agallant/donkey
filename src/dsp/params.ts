@@ -200,6 +200,9 @@ export const PART_ARP = { direct: 0, shared: 1, own: 2 } as const;
 /** Rate choices for a part's own arp: the pattern's own, or a division. */
 export const PART_RATES = ['Pattern', ...DIVISION_NAMES] as const;
 
+/** A part's voice mode: follow the patch's, or its own (a mono bass under a poly pad). */
+export const PART_VOICES = ['Global', 'Poly', 'Mono', 'Legato'] as const;
+
 export const ARP_MODES = ['Off', 'Up', 'Down', 'Up-Down', 'Random', 'As Played', 'Chord', 'Seq'] as const;
 
 export const DIST_TYPES = ['Soft', 'Hard', 'Fold', 'Tube', 'Crush'] as const;
@@ -372,6 +375,8 @@ function buildParams(): ParamDef[] {
     out.push(p(`${k}.lo`, 'Low Key', 'int', 0, 127, 0));
     out.push(p(`${k}.hi`, 'High Key', 'int', 0, 127, 127));
     out.push(choice(`${k}.chan`, 'MIDI Ch', MIDI_CHANNELS, 0));
+    out.push(choice(`${k}.voice`, 'Voices', PART_VOICES, 0));
+    out.push(p(`${k}.tone`, 'Tone', 'lin', -1, 1, 0, { bipolar: true }));
     out.push(choice(`${k}.arp`, 'Arp', PART_ARPS, 1));
     // The part's own arp: a factory pattern (it sets the mode, step grid, gate and swing) at its own rate.
     out.push(choice(`${k}.pat`, 'Pattern', PATTERN_NAMES, 0));

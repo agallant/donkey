@@ -51,6 +51,8 @@ export const P = {
     hi: pi(`part${q}.hi`),
     chan: pi(`part${q}.chan`),
     arp: pi(`part${q}.arp`),
+    voice: pi(`part${q}.voice`),
+    tone: pi(`part${q}.tone`),
     pat: pi(`part${q}.pat`),
     rate: pi(`part${q}.rate`),
     octaves: pi(`part${q}.octaves`),
