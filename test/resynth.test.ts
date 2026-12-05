@@ -68,6 +68,16 @@ describe('custom wavetables from a sound', () => {
     expect(amp(s, FRAMES - 1, 3) / amp(s, FRAMES - 1, 1)).toBeCloseTo(1 / 3, 1);
   });
 
+  it('a short low note stays pure to the last frame (pitch is found near the end too)', () => {
+    // 60 ms of 100 Hz: barely six cycles.
+    const s = analyse(tone(0.06, (t) => 0.8 * Math.sin(2 * Math.PI * 100 * t)), SR);
+    for (let f = 0; f < FRAMES; f++) {
+      let rest = 0;
+      for (let h = 2; h <= USER_HARMONICS; h++) rest += amp(s, f, h) ** 2;
+      expect(Math.sqrt(rest)).toBeLessThan(0.02);
+    }
+  });
+
   it('lines frames up even when the fundamental is missing', () => {
     // 750 Hz and 1125 Hz: a 375 Hz cycle with nothing at 375 Hz. The second half starts elsewhere in it.
     const pair = (t: number) => 0.4 * Math.sin(2 * Math.PI * 750 * t) + 0.4 * Math.sin(2 * Math.PI * 1125 * t + 1);

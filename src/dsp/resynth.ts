@@ -82,14 +82,17 @@ export function analyse(input: Float32Array, sr: number): Float32Array {
   const re = new Float64Array(TABLE_SIZE);
   const im = new Float64Array(TABLE_SIZE);
   const fade = TABLE_SIZE / 8;
+  // Pitch detection needs a window of up to two of the longest cycles plus 2048 samples. Near the
+  // end of the sound it looks at the last such window instead, so every frame gets a full one.
+  const detectSpan = Math.min(x.length, 2 * Math.floor(sr / 30) + 2048);
   for (let f = 0; f < FRAMES; f++) {
-    // Leave room after the last read point for one detection window: up to 4096 samples, but at
-    // most a quarter of the sound, so the read points still spread through a short one.
-    const room = x.length - Math.min(4096, Math.floor(x.length / 4));
-    const at = Math.floor((room * f) / (FRAMES - 1));
-    let period = detectPeriod(x, at, sr);
+    // Read points spread from the start to the end of the sound, short or long.
+    const want = Math.floor((x.length * f) / (FRAMES - 1));
+    let period = detectPeriod(x, Math.min(want, x.length - detectSpan), sr);
     // No clear pitch (noise, a chord): treat a stretch of the sound as the cycle.
-    if (!(period > 0)) period = Math.min(TABLE_SIZE, x.length - at);
+    if (!(period > 0)) period = Math.min(TABLE_SIZE, x.length);
+    // The whole cycle has to fit: the last frames read the sound's final cycle.
+    const at = Math.max(0, Math.min(want, Math.floor(x.length - period)));
     // One cycle, resampled to TABLE_SIZE points. Its end is cross-faded with the stretch just
     // before its start, which leads into the start, so the loop point doesn't click.
     for (let i = 0; i < TABLE_SIZE; i++) {
