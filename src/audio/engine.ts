@@ -263,9 +263,9 @@ export class Engine {
     if (data === this.sentUser[o]) return;
     this.sentUser[o] = data;
     if (!data) {
-      // No sound in this slot any more (a preset without one was loaded): back to the plain sine
-      // a fresh engine starts with, and any build still under way is out of date.
-      this.post({ t: 'table', i: userIndex(o), data: (this.sine ??= sineTable()) });
+      // No sound in this slot any more (a preset without one was loaded): any build still under
+      // way is out of date.
+      this.resetUser(o);
       return;
     }
     this.compute.user(data).then(
@@ -274,10 +274,18 @@ export class Engine {
         if (this.sentUser[o] === data) this.post({ t: 'table', i: userIndex(o), data: table });
       },
       (err: unknown) => {
-        if (this.sentUser[o] === data) this.sentUser[o] = '';
+        // Back to the sine (what an empty slot holds), so the previous table can't keep playing;
+        // the next sync tries this one again.
+        if (this.sentUser[o] === data) this.resetUser(o);
         console.warn(`Custom table ${o + 1} could not be built`, err);
       },
     );
+  }
+
+  /** Puts oscillator `o`'s slot back to the plain sine a fresh engine starts with. */
+  private resetUser(o: number): void {
+    this.sentUser[o] = '';
+    this.post({ t: 'table', i: userIndex(o), data: (this.sine ??= sineTable()) });
   }
 
   /** Call after oscillator `o`'s custom table has changed. */
