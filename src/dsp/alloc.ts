@@ -13,7 +13,7 @@
 
 import { P } from './layout';
 import { MAX_VOICES, PART_COUNT } from './params';
-import { type NoteSource, Voice, type VoiceHost } from './voice';
+import { type NoteSource, Voice, type VoiceHost, keyPitch } from './voice';
 
 export const POLY = -1;
 export const GLOBAL_MONO = PART_COUNT;
@@ -129,7 +129,7 @@ export class Allocator {
     }
     if (!voice) for (let i = start; i < end && !voice; i++) if (!this.voices[i].active) voice = this.voices[i];
     if (!voice) voice = this.steal(start, end);
-    voice.start(this.host, note, velocity, this.lastNote, true, ++this.order, this.alternate, mask);
+    voice.start(this.host, note, velocity, keyPitch(this.host, this.lastNote), true, ++this.order, this.alternate, mask);
     voice.channel = channel;
     voice.source = source;
     voice.group = POLY;
@@ -147,7 +147,7 @@ export class Allocator {
     // directly, the voice keeps the direct parts sounding too.
     let voiceMask = mask;
     for (const h of this.stack) if (h.group === group && h.note === note && h.channel === channel) voiceMask |= h.partMask;
-    v.start(this.host, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate, voiceMask);
+    v.start(this.host, note, velocity, v.active ? v.pitch : keyPitch(this.host, this.lastNote), !legato, ++this.order, this.alternate, voiceMask);
     v.channel = channel;
     // A mono voice can sound a key for several sources at once: the note stack keeps track of
     // them, and `source` is just the one that started it last.
@@ -277,7 +277,7 @@ export class Allocator {
     let mask = 0;
     for (const h of this.stack) if (h.group === group && h.note === top.note && h.channel === top.channel) mask |= h.partMask;
     if (v.note !== top.note || v.channel !== top.channel) {
-      v.retarget(top.note, top.velocity, mask, top.channel);
+      v.retarget(this.host, top.note, top.velocity, mask, top.channel);
       // The key now sounding brings its own channel's expression, and its own per-note pressure.
       this.host.prime(v, top.channel, top.note);
       this.lastNote = top.note;

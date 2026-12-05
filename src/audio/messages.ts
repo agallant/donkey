@@ -17,6 +17,7 @@ export type ToWorklet =
   | { t: 'sustain'; on: boolean }
   /** Overload protection on or off (it is on until told otherwise). */
   | { t: 'guard'; on: boolean }
+  | { t: 'tuning'; pitches: number[] | null }
   | { t: 'panic' };
 
 export interface WorkletStats {
