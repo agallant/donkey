@@ -43,6 +43,8 @@ export function startApp(root: HTMLElement): void {
   let guardOn = loadGuardSetting();
   let starting: Promise<Engine> | null = null;
   const queue: ((e: Engine) => void)[] = [];
+  /** Called when sound fails to start, for anything waiting on it to put itself back. */
+  const onStartFail: (() => void)[] = [];
   /** Pedal state the engine last received (it starts released). */
   let sentSustain = false;
   const perf = { bend: 0, wheel: 0, pressure: 0, aux: 0, xy: [0.5, 0.5, 0.5, 0.5], sustain: false };
@@ -109,6 +111,7 @@ export function startApp(root: HTMLElement): void {
         starting = null;
         // Drop what was waiting; the next tap retries from scratch.
         queue.length = 0;
+        for (const fn of onStartFail) fn();
         statusEl.textContent = 'Sound could not start. Tap to retry.';
         console.warn('Audio failed to start', err);
       },
@@ -401,6 +404,12 @@ export function startApp(root: HTMLElement): void {
     else if (recState === 'saving') recBtn.textContent = '…';
     else if (recState === 'starting') recBtn.textContent = '0:00';
   };
+  // Sound failed to start: the take it was waiting for never began, so the next tap records.
+  onStartFail.push(() => {
+    if (recState !== 'starting') return;
+    recState = 'idle';
+    showRec();
+  });
   const stopRecording = async () => {
     const r = recorder;
     if (!r || recState !== 'recording') return;
