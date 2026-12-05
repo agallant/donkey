@@ -54,10 +54,10 @@ export class Compute {
     return w;
   }
 
-  private ask(job: ToCompute): Promise<FromCompute> {
+  private ask(job: ToCompute, transfer: Transferable[] = []): Promise<FromCompute> {
     return new Promise((resolve, reject) => {
       this.pending.set(job.id, { resolve, reject });
-      this.ensureWorker().postMessage(job);
+      this.ensureWorker().postMessage(job, transfer);
     });
   }
 
@@ -103,6 +103,12 @@ export class Compute {
   async ir(seconds: number, damp: number, sampleRate: number): Promise<{ left: Float32Array; right: Float32Array }> {
     const m = await this.ask({ t: 'ir', id: this.nextId++, seconds, damp, sampleRate });
     return m as Extract<FromCompute, { t: 'ir' }>;
+  }
+
+  /** Encodes a recorded take as a WAV file in the background. The chunks are handed over (and emptied here). */
+  async wav(left: Float32Array[], right: Float32Array[], sampleRate: number): Promise<ArrayBuffer> {
+    const m = await this.ask({ t: 'wav', id: this.nextId++, left, right, sampleRate }, [...left, ...right].map((c) => c.buffer));
+    return (m as Extract<FromCompute, { t: 'wav' }>).data;
   }
 }
 

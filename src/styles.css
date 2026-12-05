@@ -336,12 +336,16 @@ input {
 }
 
 .rec {
-  color: #e5484d;
+  /* 6:1 against the button; the same width whatever it shows (●, 0:00 up to 10:00, …), so
+     recording never shifts or crowds the rest of the bar. */
+  color: #ff8080;
   white-space: nowrap;
+  width: 44px;
+  overflow: hidden;
 }
 
 .perform-bar .rec.on {
-  border-color: #e5484d;
+  border-color: #ff8080;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }

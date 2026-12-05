@@ -61,6 +61,15 @@ export class TakeSheet {
     this.info.textContent = `${formatSeconds(take.seconds)} · ${mb} MB · 24-bit WAV. It isn't kept: share or save it before you close this.`;
     const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
     this.shareBtn.hidden = !(nav.canShare && nav.canShare({ files: [this.file] }));
+    this.audio.hidden = this.saveLink.hidden = false;
+    this.dialog.showModal();
+  }
+
+  /** The take couldn't be made into a file (most likely the device ran out of memory). */
+  fail(): void {
+    this.release();
+    this.audio.hidden = this.shareBtn.hidden = this.saveLink.hidden = true;
+    this.info.textContent = 'The take couldn’t be saved: the device may be short of memory. Try a shorter take.';
     this.dialog.showModal();
   }
 

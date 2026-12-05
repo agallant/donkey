@@ -387,37 +387,64 @@ export function startApp(root: HTMLElement): void {
   // Recording: what plays (after the effects and limiter) becomes a WAV take.
   const takes = new TakeSheet();
   const recBtn = h('button', { type: 'button', class: 'btn btn-icon rec', 'aria-label': 'Record', 'aria-pressed': 'false' }, '●') as HTMLButtonElement;
+  // idle → starting (sound starting up) → recording → saving (the take is being encoded) → idle.
+  let recState: 'idle' | 'starting' | 'recording' | 'saving' = 'idle';
   let recorder: Recorder | null = null;
   let recTimer = 0;
+  const showRec = () => {
+    const busy = recState === 'starting' || recState === 'recording';
+    recBtn.classList.toggle('on', busy);
+    recBtn.setAttribute('aria-pressed', String(busy));
+    recBtn.setAttribute('aria-label', recState === 'saving' ? 'Saving the take' : busy ? 'Stop recording' : 'Record');
+    recBtn.disabled = recState === 'saving';
+    if (recState === 'idle') recBtn.textContent = '●';
+    else if (recState === 'saving') recBtn.textContent = '…';
+    else if (recState === 'starting') recBtn.textContent = '0:00';
+  };
   const stopRecording = async () => {
     const r = recorder;
-    if (!r) return;
+    if (!r || recState !== 'recording') return;
     recorder = null;
+    recState = 'saving';
     clearInterval(recTimer);
-    recBtn.textContent = '●';
-    recBtn.setAttribute('aria-pressed', 'false');
-    recBtn.setAttribute('aria-label', 'Record');
-    recBtn.classList.remove('on');
-
-    const take = await r.stop();
-    takes.show(take, takeFileName(store.name, new Date()));
+    showRec();
+    try {
+      const take = await r.stop((left, right, sr) => compute.wav(left, right, sr));
+      takes.show(take, takeFileName(store.name, new Date()));
+    } catch {
+      takes.fail();
+    } finally {
+      recState = 'idle';
+      showRec();
+    }
   };
   recBtn.addEventListener('click', () => {
-    if (recorder) {
+    if (recState === 'recording') {
       void stopRecording();
       return;
     }
+    if (recState === 'starting') {
+      // Tapped again while sound was still starting: never mind.
+      recState = 'idle';
+      showRec();
+      return;
+    }
+    if (recState !== 'idle') return;
+    recState = 'starting';
+    showRec();
     withEngine((e) => {
-      if (recorder) return;
-      recorder = e.record();
-      recorder.onLimit = () => void stopRecording();
-      recBtn.classList.add('on');
-      recBtn.setAttribute('aria-pressed', 'true');
-      recBtn.setAttribute('aria-label', 'Stop recording');
+      if (recState !== 'starting') return;
+      const started = e.record();
+      recorder = started;
+      recState = 'recording';
+      // Only this take's own limit stops it.
+      started.onLimit = () => {
+        if (recorder === started) void stopRecording();
+      };
+      showRec();
       // While recording, the button shows the take's length; tapping it stops.
-      recBtn.textContent = '0:00';
       recTimer = window.setInterval(() => {
-        if (recorder) recBtn.textContent = formatSeconds(recorder.seconds);
+        if (recorder === started) recBtn.textContent = formatSeconds(started.seconds);
       }, 250);
     });
   });

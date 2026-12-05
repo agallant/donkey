@@ -1,8 +1,6 @@
 // Records the master output (after the limiter, exactly what you hear) into a WAV take. The tap
 // only exists while recording, so it costs nothing the rest of the time.
 
-import { encodeWav } from './wav';
-
 /** Longest take, in seconds (10 minutes of 24-bit stereo at 48 kHz is about 170 MB). */
 export const MAX_TAKE_SECONDS = 600;
 
@@ -58,16 +56,20 @@ export class Recorder {
     return this.frames / this.ctx.sampleRate;
   }
 
-  /** Ends the take and encodes it. */
-  async stop(): Promise<Take> {
+  /**
+   * Ends the take and encodes it with `encode`: a long take is tens of millions of samples, so
+   * the app hands them to its background worker rather than packing them on the page.
+   */
+  async stop(encode: (left: Float32Array[], right: Float32Array[], sampleRate: number) => Promise<ArrayBuffer>): Promise<Take> {
     this.node.port.postMessage('stop');
     await this.finished;
     this.source.disconnect(this.node);
     this.node.disconnect();
     const seconds = this.seconds;
-    const wav = new Blob([encodeWav(this.left, this.right, this.ctx.sampleRate)], { type: 'audio/wav' });
+    const { left, right } = this;
     this.left = [];
     this.right = [];
+    const wav = new Blob([await encode(left, right, this.ctx.sampleRate)], { type: 'audio/wav' });
     return { wav, seconds };
   }
 }
