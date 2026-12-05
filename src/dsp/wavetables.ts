@@ -298,6 +298,22 @@ export function buildAdditive(s: AdditiveSpec): Float32Array {
   });
 }
 
+/**
+ * A custom table from per-frame spectra (see resynth.ts): for each of the FRAMES frames,
+ * `harmonics` pairs of cosine and sine amplitudes.
+ */
+export function buildUser(spectra: Float32Array, harmonics: number): Float32Array {
+  return buildFromDef({
+    spectrum(t, cos, sin) {
+      const base = Math.round(t * (FRAMES - 1)) * harmonics * 2;
+      for (let h = 1; h <= harmonics && h < HALF; h++) {
+        cos[h] = spectra[base + (h - 1) * 2];
+        sin[h] = spectra[base + (h - 1) * 2 + 1];
+      }
+    },
+  });
+}
+
 function buildFromDef(def: TableDef): Float32Array {
   const out = new Float32Array(TABLE_LENGTH);
   const cos = new Float64Array(HALF);

@@ -18,7 +18,7 @@ import {
   PART_COUNT,
   PARAMS,
   PARAM_COUNT,
-  additiveIndex,
+  userIndex,
   defaultValues,
   sanitize,
   syncBeats,
@@ -88,7 +88,7 @@ export class Synth implements AllocHost {
     rnd: () => number = Math.random,
   ) {
     const sine = sineTable();
-    this.tables = Array.from({ length: additiveIndex(OSC_COUNT - 1) + 1 }, () => sine);
+    this.tables = Array.from({ length: userIndex(OSC_COUNT - 1) + 1 }, () => sine);
     this.alloc = new Allocator(this, rnd);
     this.freeLfos = Array.from({ length: LFO_COUNT }, () => new Lfo(rnd));
     this.arp = new Arp(rnd);
