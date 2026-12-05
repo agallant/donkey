@@ -56,6 +56,9 @@ that ties them together. No server, no account: everything runs and stays on you
 - **Load meter and overload protection**: the synth's load shows under the voice count. If a slow
   device stays near its limit for a while, the voice limit drops a step until there's room again
   (turn it off under About → Performance).
+- **Microtuning** (About → Tuning): equal temperament unless you pick another tuning: just
+  intonation, Pythagorean, meantone, Werckmeister III, 19 equal, quarter tones, or any Scala
+  `.scl` file, on a root of your choice. It applies to every preset on the device.
 - **Playing**: a multi-touch keyboard (strike lower for louder, slide up for pressure, slide
   sideways to glide), pitch bend and mod wheels, hold (sustain), octave shift, XY pads, your
   computer keyboard (A–L, W–P; Z/X for octave) and Web MIDI where the browser supports it (not

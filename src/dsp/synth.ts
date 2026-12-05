@@ -26,6 +26,7 @@ import {
 } from './params';
 import { PATTERN_NAMES, type PatternData, patternData } from './patterns';
 import { BLOCK, type NoteSource, type Voice, VoiceScratch } from './voice';
+import { KEYS, tuningTable } from './tuning';
 import { sineTable } from './wavetables';
 
 const OUTPUT_GAIN = 0.35;
@@ -46,6 +47,8 @@ export class Synth implements AllocHost {
   readonly slots = new Int32Array(MOD_SLOTS);
   slotCount = 0;
   readonly scratch = new VoiceScratch();
+  /** The pitch each key plays (src/dsp/tuning.ts); equal temperament until setTuning. */
+  readonly tuning = tuningTable(null);
   /** Which voice plays each note (src/dsp/alloc.ts). */
   readonly alloc: Allocator;
 
@@ -123,6 +126,18 @@ export class Synth implements AllocHost {
   voiceCap = 0;
 
   /** Sets the overload limit; lowering it lets the voices above it fade out. */
+  /**
+   * Microtuning: the pitch of each of the 128 keys, in semitones, or null for equal temperament.
+   * Notes already sounding keep their pitch; the next ones are tuned.
+   */
+  setTuning(pitches: ArrayLike<number> | null): void {
+    const equal = tuningTable(null);
+    for (let k = 0; k < KEYS; k++) {
+      const v = pitches && pitches.length === KEYS ? Number(pitches[k]) : NaN;
+      this.tuning[k] = Number.isFinite(v) ? Math.max(-36, Math.min(160, v)) : equal[k];
+    }
+  }
+
   setVoiceCap(n: number): void {
     const cap = Math.max(0, Math.floor(n));
     const lower = cap > 0 && (this.voiceCap === 0 || cap < this.voiceCap);

@@ -60,6 +60,13 @@ export interface VoiceHost {
   readonly slots: Int32Array;
   readonly slotCount: number;
   readonly scratch: VoiceScratch;
+  /** The pitch each key plays, in semitones (src/dsp/tuning.ts): the key itself unless microtuned. */
+  readonly tuning: Float32Array;
+}
+
+/** The pitch a key plays under the host's tuning. */
+export function keyPitch(host: VoiceHost, note: number): number {
+  return host.tuning[note < 0 ? 0 : note > 127 ? 127 : note | 0];
 }
 
 /** Where a note came from: played directly, the shared arp, or one part's own arp (`part0`..). */
@@ -142,7 +149,7 @@ export class Voice {
 
   /**
    * Starts a note. With retrigger false (legato) the envelopes carry on and only the pitch moves.
-   * @param from pitch to glide from, or the note itself for no glide.
+   * @param from pitch to glide from (in semitones, already tuned).
    */
   start(host: VoiceHost, note: number, velocity: number, from: number, retrigger: boolean, order: number, alternate: number, partMask = 1): void {
     const p = host.params;
@@ -155,8 +162,8 @@ export class Voice {
       this.noiseTone = 0;
     }
     this.note = note;
-    this.target = note;
-    this.pitch = p[P.glide] > 0 ? from : note;
+    this.target = keyPitch(host, note);
+    this.pitch = p[P.glide] > 0 ? from : this.target;
     this.velocity = velocity;
     this.gate = true;
     this.active = true;
@@ -188,11 +195,11 @@ export class Voice {
   }
 
   /** Glides to a new note without retriggering (mono legato). */
-  retarget(note: number, velocity: number, partMask = this.partMask, channel = this.channel): void {
+  retarget(host: VoiceHost, note: number, velocity: number, partMask = this.partMask, channel = this.channel): void {
     this.partMask = partMask;
     this.channel = channel;
     this.note = note;
-    this.target = note;
+    this.target = keyPitch(host, note);
     this.velocity = velocity;
   }
 

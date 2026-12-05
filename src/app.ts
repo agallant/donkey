@@ -11,6 +11,7 @@ import { knob } from './ui/controls';
 import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
 import { loadGuardSetting, performancePanel } from './ui/performance';
+import { loadTuning, tuningPanel } from './ui/tuning';
 import { learnBar, learnPanel } from './ui/learnbar';
 import { MidiLearn } from './ui/midilearn';
 import { SoundTableSheet } from './ui/soundtable';
@@ -44,6 +45,8 @@ export function startApp(root: HTMLElement): void {
   let engine: Engine | null = null;
   /** Overload protection on or off: kept here as well as in storage, so a change made while sound starts up (or with storage blocked) still holds. */
   let guardOn = loadGuardSetting();
+  /** Microtuning (each key's pitch, or null for equal temperament), kept here for the same reason. */
+  let tuning = loadTuning();
   let starting: Promise<Engine> | null = null;
   const queue: ((e: Engine) => void)[] = [];
   /** Called when sound fails to start, for anything waiting on it to put itself back. */
@@ -82,6 +85,7 @@ export function startApp(root: HTMLElement): void {
         sentSustain = initialSustain;
         e.sustain(initialSustain);
         e.guard(guardOn);
+        if (tuning) e.tuning(tuning);
         for (const fn of queue.splice(0)) fn(e);
         if (sentSustain !== perf.sustain) e.sustain(perf.sustain);
         scope.attach(e.fx.analyser);
@@ -249,6 +253,10 @@ export function startApp(root: HTMLElement): void {
     (on) => {
       guardOn = on;
       engine?.guard(on);
+    },
+    (pitches) => {
+      tuning = pitches;
+      engine?.tuning(pitches);
     },
     midiSettings,
     midiLearn,
@@ -539,6 +547,7 @@ function buildAbout(
   light: (n: number, on: boolean) => void,
   panic: () => void,
   setGuard: (on: boolean) => void,
+  setTuning: (pitches: Float32Array | null) => void,
   midiSettings: MidiSettings,
   learn: MidiLearn,
 ): HTMLDialogElement {
@@ -574,6 +583,8 @@ function buildAbout(
         h('li', {}, 'Hold sustains notes like a pedal. Panic stops everything.'),
         h('li', {}, 'Undo and redo any edit or preset change with ↶ ↷ (Ctrl/⌘+Z and Ctrl/⌘+Shift+Z).'),
       ),
+      h('h3', { class: 'sheet-sub' }, 'Tuning'),
+      tuningPanel(setTuning),
       h('h3', { class: 'sheet-sub' }, 'Performance'),
       performancePanel(setGuard),
       h('h3', { class: 'sheet-sub' }, 'Install & offline'),
