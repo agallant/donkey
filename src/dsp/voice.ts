@@ -123,10 +123,6 @@ export class Voice {
     this.lfos = Array.from({ length: LFO_COUNT }, () => new Lfo(rnd));
   }
 
-  /**
-   * Starts a note. With retrigger false (legato) the envelopes carry on and only the pitch moves.
-   * @param from pitch to glide from, or the note itself for no glide.
-   */
   /** Parts this note sounds on (bit q = part q). Set when the note starts. */
   partMask = 1;
   /** The MIDI channel this note came from (0 when it didn't come from MIDI). */
@@ -140,9 +136,13 @@ export class Voice {
   /** Per-oscillator state of the part Tone filter (a one-pole low-pass), left and right. */
   private toneL = new Float32Array(OSC_COUNT);
   private toneR = new Float32Array(OSC_COUNT);
-  /** Where it came from: played directly, by the shared arp or by a part's own arp. */
+  /** Where it came from: played directly, by the shared arp or by a part's own arp (for a mono voice, the source that started it last). */
   source: NoteSource = 'direct';
 
+  /**
+   * Starts a note. With retrigger false (legato) the envelopes carry on and only the pitch moves.
+   * @param from pitch to glide from, or the note itself for no glide.
+   */
   start(host: VoiceHost, note: number, velocity: number, from: number, retrigger: boolean, order: number, alternate: number, partMask = 1): void {
     const p = host.params;
     this.partMask = partMask;

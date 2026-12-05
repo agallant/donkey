@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Arp, ArpMode } from '../src/dsp/arp';
-import { FT, OSC_TYPE, PARAMS } from '../src/dsp/params';
+import { FT, MAX_VOICES, OSC_TYPE, PARAMS } from '../src/dsp/params';
 import { PATTERN_NAMES } from '../src/dsp/patterns';
 import { allFinite, makeSynth, peak, render, rms } from './helpers';
 
@@ -494,7 +494,7 @@ describe('parts', () => {
       render(s, 0.05);
       s.noteOff(60);
       render(s, 0.05);
-      expect((s as unknown as { lanes: unknown[] }).lanes.filter(Boolean).length).toBe(0);
+      expect(s.voices.length).toBe(MAX_VOICES); // the poly pool only: no part lane was made
     });
   });
 });

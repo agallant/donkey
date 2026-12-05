@@ -2,6 +2,7 @@
 // free-running LFOs and parameter state. Runs inside the AudioWorklet but has no Web Audio
 // dependencies, so tests can drive it directly.
 
+import { Allocator, type AllocHost } from './alloc';
 import { Arp, ArpMode, type ArpOutput, type ArpSettings } from './arp';
 import { D, P } from './layout';
 import { Lfo } from './lfo';
@@ -11,7 +12,6 @@ import {
   CHAIN_PATTERNS,
   DIVISIONS,
   LFO_COUNT,
-  MAX_VOICES,
   MOD_SLOTS,
   OSC_COUNT,
   PART_ARP,
@@ -25,16 +25,12 @@ import {
   toNorm,
 } from './params';
 import { PATTERN_NAMES, type PatternData, patternData } from './patterns';
-import { BLOCK, type NoteSource, Voice, VoiceScratch, type VoiceHost } from './voice';
+import { BLOCK, type NoteSource, type Voice, VoiceScratch } from './voice';
 import { sineTable } from './wavetables';
 
 const OUTPUT_GAIN = 0.35;
 
-/** Voice groups: the poly pool, a mono lane per part (0..3), or the patch's own mono voice. */
-const POLY = -1;
-const GLOBAL_MONO = PART_COUNT;
-
-export class Synth implements VoiceHost {
+export class Synth implements AllocHost {
   readonly params: Float32Array = defaultValues();
   readonly norm = new Float32Array(PARAM_COUNT);
   readonly tables: Float32Array[];
@@ -50,19 +46,15 @@ export class Synth implements VoiceHost {
   readonly slots = new Int32Array(MOD_SLOTS);
   slotCount = 0;
   readonly scratch = new VoiceScratch();
-  readonly voices: Voice[];
+  /** Which voice plays each note (src/dsp/alloc.ts). */
+  readonly alloc: Allocator;
 
   private freeLfos: Lfo[];
-  private order = 0;
-  private lastNote = 60;
-  private alternate = 1;
   private sustain = false;
   /** Keys let go while the sustain pedal is down (channel * 128 + note). */
   private sustained = new Set<number>();
-  /** Mono / legato held notes, most recent last, with their velocities. */
   /** Polyphonic pressure on held keys (channel * 128 + note), kept apart from the stack so it outlives any one source's entry. */
   private keyPressure = new Map<number, number>();
-  private stack: { note: number; velocity: number; partMask: number; channel: number; source: NoteSource; group: number }[] = [];
   private arp: Arp;
   private arpSettings: ArpSettings = {
     mode: 0,
@@ -90,9 +82,6 @@ export class Synth implements VoiceHost {
   private partArpOut: ArpOutput[] = [];
   private partPat: number[] = [];
   private loadedTables = new Set<number>();
-  private rnd: () => number;
-  /** Mono lanes of parts with their own voice mode, made when first needed (after the poly pool in `voices`). */
-  private lanes: (Voice | undefined)[] = [];
 
   constructor(
     readonly sr: number,
@@ -100,10 +89,9 @@ export class Synth implements VoiceHost {
   ) {
     const sine = sineTable();
     this.tables = Array.from({ length: additiveIndex(OSC_COUNT - 1) + 1 }, () => sine);
-    this.voices = Array.from({ length: MAX_VOICES }, () => new Voice(rnd));
+    this.alloc = new Allocator(this, rnd);
     this.freeLfos = Array.from({ length: LFO_COUNT }, () => new Lfo(rnd));
     this.arp = new Arp(rnd);
-    this.rnd = rnd;
     for (let q = 0; q < PART_COUNT; q++) {
       const src: NoteSource = `part${q}`;
       this.partArps.push(new Arp(rnd));
@@ -129,6 +117,11 @@ export class Synth implements VoiceHost {
     }
     for (let i = 0; i < PARAM_COUNT; i++) this.norm[i] = toNorm(PARAMS[i], this.params[i]);
     this.updateSlots();
+  }
+
+  /** Every voice: the poly pool, then any parts' mono lanes. */
+  get voices(): Voice[] {
+    return this.alloc.voices;
   }
 
   setTable(index: number, data: Float32Array): void {
@@ -157,8 +150,7 @@ export class Synth implements VoiceHost {
       else if (prev === ArpMode.off) this.releaseDirect(this.arpedParts());
     }
     if (index === P.voiceCount && v < prev) {
-      // Fewer voices: let the ones beyond the new count fade out.
-      for (let i = v; i < MAX_VOICES; i++) if (this.voices[i].gate) this.voices[i].release();
+      this.alloc.shrink(v);
     }
     if (index === P.arp.latch && v < 0.5) this.arp.unlatch();
     for (let q = 0; q < PART_COUNT; q++) {
@@ -273,9 +265,7 @@ export class Synth implements VoiceHost {
     // events (a latched, tied note must outlive the key).
     this.stop(note, channel, 'direct');
     // The key's pressure stays while something an arp started on it is still sounding or queued.
-    const stillSounding =
-      this.stack.some((h) => h.note === note && h.channel === channel) || this.voices.some((v) => v.gate && v.note === note && v.channel === channel);
-    if (!stillSounding) this.keyPressure.delete(channel * 128 + note);
+    if (!this.alloc.sounding(note, channel)) this.keyPressure.delete(channel * 128 + note);
   }
 
   setSustain(on: boolean): void {
@@ -292,119 +282,30 @@ export class Synth implements VoiceHost {
    * in the note stack in mono and legato, and are the sounding direct voices in poly.
    */
   private handOverDirect(mask: number): void {
-    const held: { note: number; velocity: number; channel: number; partMask: number }[] = [];
-    // Held keys are in the note stack for mono and legato groups, and are the sounding direct voices in the poly pool.
-    for (const h of this.stack) if (h.source === 'direct') held.push(h);
-    for (const v of this.voices) if (v.gate && v.group === POLY && v.source === 'direct') held.push({ note: v.note, velocity: v.velocity, channel: v.channel, partMask: v.partMask });
-    this.releaseDirect(mask);
+    const held = this.alloc.heldDirect();
+    this.alloc.dropParts(mask);
     for (const h of held) {
       for (let q = 0; q < PART_COUNT; q++) {
         if ((mask & h.partMask & (1 << q)) === 0) continue;
         const src = this.partSource(q);
         if (src === 'arp') {
           this.arp.keyDown(h.note, h.velocity, this.params[P.arp.latch] > 0.5, h.channel);
-          this.joinSharedNote(h.note, h.channel, 1 << q);
+          this.alloc.joinShared(h.note, h.channel, q);
         } else if (src !== 'direct') this.partArps[q].keyDown(h.note, h.velocity, this.params[P.part[q].latch] > 0.5, h.channel);
       }
     }
-    this.syncAllMono();
-  }
-
-  /**
-   * A part joining the shared arp picks up the note of that key the arp is already sounding: a tied
-   * or held step wouldn't start it again, so the part would otherwise stay silent until the next one.
-   * It joins a voice only in its own voice group (and, in the poly pool, with its own FX Send); with
-   * none there, it starts its own voice for the step.
-   */
-  private joinSharedNote(note: number, channel: number, bit: number): void {
-    const q = 31 - Math.clz32(bit);
-    const group = this.partGroup(q);
-    const same = (h: { source: NoteSource; note: number; channel: number }) => h.source === 'arp' && h.note === note && h.channel === channel;
-    let velocity = -1;
-    for (const h of this.stack) if (same(h)) velocity = h.velocity;
-    for (const v of this.voices) if (v.gate && same(v)) velocity = v.velocity;
-    if (velocity < 0) return; // the arp isn't sounding this key
-    if (group === POLY) {
-      for (const v of this.voices) {
-        if (v.gate && v.group === POLY && same(v) && this.sameSend(v.partMask, bit)) {
-          v.partMask |= bit;
-          return;
-        }
-      }
-      this.playPoly(note, velocity, 'arp', channel, bit);
-      return;
-    }
-    const entry = this.stack.find((h) => h.group === group && same(h));
-    if (entry) entry.partMask |= bit; // syncMono adds it to the sounding voice
-    else this.playMono(group, note, velocity, 'arp', channel, bit);
   }
 
   /** Lets go of the keys held directly (or from the shared arp) on these parts, which now take their notes from elsewhere. */
-  private releaseDirect(arpMask: number): void {
-    this.stack = this.stack.map((h) => (h.source === 'direct' || h.source === 'arp' ? { ...h, partMask: h.partMask & ~arpMask } : h)).filter((h) => h.partMask !== 0);
-    this.syncAllMono();
-    for (const v of this.voices) {
-      // Direct voices, and shared-arp voices a part is leaving, give up these parts; a voice another part still uses keeps sounding.
-      if (!v.gate || v.group !== POLY || (v.source !== 'direct' && v.source !== 'arp')) continue;
-      v.partMask &= ~arpMask;
-      if (v.partMask === 0) v.release();
-    }
-  }
-
-  private syncAllMono(): void {
-    for (let g = 0; g <= GLOBAL_MONO; g++) this.syncMono(g);
-  }
-
-  /** The voice that plays a mono group: a part's own lane, or the first voice for the patch's mono mode. */
-  private groupVoice(group: number): Voice {
-    if (group === GLOBAL_MONO) return this.voices[0];
-    let v = this.lanes[group];
-    if (!v) {
-      v = new Voice(this.rnd);
-      this.lanes[group] = v;
-      this.voices.push(v);
-    }
-    return v;
-  }
-
-  /**
-   * Makes a mono/legato voice match its group's note stack: it plays the top key, with the parts
-   * of every entry held on that key; an empty stack releases it.
-   */
-  private syncMono(group: number): void {
-    // A lane that was never made has nothing sounding; making it here would draw from the RNG.
-    const v = group === GLOBAL_MONO ? this.voices[0] : this.lanes[group];
-    if (!v || !v.gate || v.group !== group) return;
-    const entries = this.stack.filter((h) => h.group === group);
-    const top = entries[entries.length - 1];
-    if (!top) {
-      v.release();
-      return;
-    }
-    let mask = 0;
-    for (const h of entries) if (h.note === top.note && h.channel === top.channel) mask |= h.partMask;
-    if (v.note !== top.note || v.channel !== top.channel) {
-      v.retarget(top.note, top.velocity, mask, top.channel);
-      // The key now sounding brings its own channel's expression, and its own per-note pressure.
-      this.takeExpression(v, top.channel);
-      const kp = this.keyPressure.get(top.channel * 128 + top.note);
-      if (kp !== undefined) v.exprPressure = kp;
-      this.lastNote = top.note;
-    } else {
-      v.partMask = mask;
-      v.velocity = top.velocity; // the surviving entry's velocity, if another source's entry ended
-    }
+  private releaseDirect(mask: number): void {
+    this.alloc.dropParts(mask);
   }
 
   allNotesOff(hard = false): void {
     this.arp.clear(this.arpOut);
     for (let q = 0; q < PART_COUNT; q++) this.partArps[q].clear(this.partArpOut[q]);
-    this.stack = [];
     this.sustained.clear();
-    for (const v of this.voices) {
-      if (hard) v.kill();
-      else if (v.active) v.release();
-    }
+    this.alloc.clear(hard);
   }
 
   get activeVoices(): number {
@@ -413,114 +314,19 @@ export class Synth implements VoiceHost {
     return n;
   }
 
-  /** A note starting on a channel begins with that channel's current expression. */
-  private takeExpression(v: Voice, channel: number): void {
+  /** A voice starting on a key takes its channel's current expression, and the key's own pressure (poly aftertouch). */
+  prime(v: Voice, channel: number, note: number): void {
     const e = this.chanExpr[channel >= 1 && channel <= 16 ? channel : 0];
     v.exprBend = e.bend;
     v.exprPressure = e.pressure;
     v.exprSlide = e.slide;
-  }
-
-  /**
-   * The voice group each part plays in: the poly pool, a mono lane of its own (when it asks for
-   * mono or legato and the patch isn't already doing that), or the patch's mono voice.
-   */
-  private partGroup(q: number): number {
-    const global = this.params[P.voiceMode];
-    const own = this.params[P.part[q].voice];
-    const mode = own === 0 ? global : own - 1;
-    if (mode === 0) return POLY;
-    return mode === global ? GLOBAL_MONO : q;
-  }
-
-  /** Starts a note on the voice layer (after the arpeggiator). */
-  private play(note: number, velocity: number, source: NoteSource = 'arp', channel = 0): void {
-    const mask = this.partMask(note, source, channel);
-    if (mask === 0) return;
-    // Split the parts into voice groups; each group plays the note its own way. In the poly pool,
-    // parts with different FX Sends also get voices of their own, as a voice has one send.
-    const masks = new Map<string, { group: number; mask: number }>();
-    for (let q = 0; q < PART_COUNT; q++) {
-      if (!(mask & (1 << q))) continue;
-      const group = this.partGroup(q);
-      const key = group === POLY ? `p${this.params[P.part[q].fx]}` : `m${group}`;
-      const entry = masks.get(key) ?? masks.set(key, { group, mask: 0 }).get(key)!;
-      entry.mask |= 1 << q;
-    }
-    this.alternate = -this.alternate;
-    for (const { group, mask: groupMask } of masks.values()) {
-      if (group === POLY) this.playPoly(note, velocity, source, channel, groupMask);
-      else this.playMono(group, note, velocity, source, channel, groupMask);
-    }
-    this.lastNote = note;
-  }
-
-  /** The FX Send of a set of parts (by its first part; poly voices only hold parts with one send). */
-  private sendOf(mask: number): number {
-    for (let q = 0; q < PART_COUNT; q++) if (mask & (1 << q)) return this.params[P.part[q].fx];
-    return 1;
-  }
-
-  private sameSend(a: number, b: number): boolean {
-    return this.sendOf(a) === this.sendOf(b);
-  }
-
-  private playPoly(note: number, velocity: number, source: NoteSource, channel: number, mask: number): void {
-    // The patch's mono voice is not part of the pool.
-    const start = this.params[P.voiceMode] === 0 ? 0 : 1;
-    const end = Math.max(this.params[P.voiceCount], start + 1);
-    let voice: Voice | undefined;
-    for (let i = start; i < end; i++) {
-      const v = this.voices[i];
-      // Another MIDI channel's note on the same key is a different note, and parts with another
-      // FX Send play it on a voice of their own.
-      if (v.active && v.note === note && v.channel === channel && v.source === source && this.sameSend(v.partMask, mask)) {
-        voice = v;
-        break;
-      }
-    }
-    if (!voice) voice = this.voices.slice(start, end).find((v) => !v.active);
-    if (!voice) voice = this.steal(start, end);
-    voice.start(this, note, velocity, this.lastNote, true, ++this.order, this.alternate, mask);
-    voice.channel = channel;
-    voice.source = source;
-    voice.group = POLY;
-    this.takeExpression(voice, channel);
-    // An arp restarting a held key brings back that key's own pressure (poly aftertouch).
-    const kp = this.keyPressure.get(channel * 128 + note);
-    if (kp !== undefined) voice.exprPressure = kp;
-  }
-
-  private playMono(group: number, note: number, velocity: number, source: NoteSource, channel: number, mask: number): void {
-    const own = group === GLOBAL_MONO ? this.params[P.voiceMode] : this.params[P.part[group].voice] - 1;
-    this.stack = this.stack.filter((h) => !(h.group === group && h.note === note && h.channel === channel && h.source === source));
-    this.stack.push({ note, velocity, partMask: mask, channel, source, group });
-    const v = this.groupVoice(group);
-    const legato = own === 2 && v.active && v.gate && v.group === group;
-    // One voice plays the key for every source: while the arp plays a key that is also held
-    // directly, the voice keeps the direct parts sounding too.
-    let voiceMask = mask;
-    for (const h of this.stack) if (h.group === group && h.note === note && h.channel === channel) voiceMask |= h.partMask;
-    v.start(this, note, velocity, v.active ? v.pitch : this.lastNote, !legato, ++this.order, this.alternate, voiceMask);
-    v.channel = channel;
-    v.group = group;
-    this.takeExpression(v, channel);
-    // The same key may already be held from another source with its own pressure (poly aftertouch).
     const kp = this.keyPressure.get(channel * 128 + note);
     if (kp !== undefined) v.exprPressure = kp;
   }
 
-  private steal(start: number, end: number): Voice {
-    let best: Voice | undefined;
-    // Prefer the oldest released voice, then the oldest held one.
-    for (let i = start; i < end; i++) {
-      const v = this.voices[i];
-      if (!v.gate && (!best || v.started < best.started)) best = v;
-    }
-    if (best) return best;
-    best = this.voices[start];
-    for (let i = start + 1; i < end; i++) if (this.voices[i].started < best.started) best = this.voices[i];
-    return best;
+  /** Starts a note on the voice layer (after the arpeggiator). */
+  private play(note: number, velocity: number, source: NoteSource = 'arp', channel = 0): void {
+    this.alloc.play(note, velocity, source, channel, this.partMask(note, source, channel));
   }
 
   /**
@@ -558,10 +364,7 @@ export class Synth implements VoiceHost {
 
   /** Ends a note; `channel` -1 ends it whichever MIDI channel it came from. */
   private stop(note: number, channel = -1, source?: NoteSource): void {
-    const same = (h: { note: number; channel: number }) => h.note === note && (channel < 0 || h.channel === channel);
-    for (const v of this.voices) if (v.gate && v.group === POLY && same(v) && (!source || v.source === source)) v.release();
-    this.stack = this.stack.filter((h) => !(same(h) && (!source || h.source === source)));
-    this.syncAllMono();
+    this.alloc.stop(note, channel, source);
   }
 
   // ---- Pattern chain ----------------------------------------------------------------------

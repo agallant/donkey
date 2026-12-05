@@ -103,7 +103,7 @@ describe('joining a tied shared-arp note', () => {
     expect(lane).toBeDefined();
     expect(lane).not.toBe(poly);
     // Mono voices take their notes from the note stack: A's entry there comes from the arp.
-    const stack = (s as unknown as { stack: { note: number; partMask: number; source: string; group: number }[] }).stack;
+    const stack = s.alloc.stack;
     expect(stack.some((h) => h.note === 60 && h.partMask === 0b01 && h.source === 'arp' && h.group === 0)).toBe(true);
     expect(lane!.group).toBe(0); // part A's own mono lane
   });
