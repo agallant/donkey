@@ -263,4 +263,8 @@ export class Engine {
   panic(): void {
     this.post({ t: 'panic' });
   }
+  /** Overload protection on or off. */
+  guard(on: boolean): void {
+    this.post({ t: 'guard', on });
+  }
 }

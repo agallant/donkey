@@ -31,6 +31,8 @@ export interface HeldNote {
 export interface AllocHost extends VoiceHost {
   /** Gives a voice that just started (or moved to another key) its channel's and key's expression. */
   prime(v: Voice, channel: number, note: number): void;
+  /** A voice limit from overload protection (0 for none), applied on top of the patch's voice count. */
+  readonly voiceCap: number;
 }
 
 const bits = (mask: number) => {
@@ -88,7 +90,8 @@ export class Allocator {
   private pool(): [number, number] {
     const p = this.host.params;
     const start = p[P.voiceMode] === 0 ? 0 : 1;
-    return [start, Math.max(p[P.voiceCount], start + 1)];
+    const count = this.host.voiceCap > 0 ? Math.min(p[P.voiceCount], this.host.voiceCap) : p[P.voiceCount];
+    return [start, Math.max(count, start + 1)];
   }
 
   /** Starts a note on these parts: each voice group plays it its own way. */
