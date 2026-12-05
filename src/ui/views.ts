@@ -87,7 +87,8 @@ function tapTempo(store: Store): HTMLElement {
   return btn;
 }
 
-export function oscView(store: Store, compute: Compute): HTMLElement {
+/** `fromSound` opens the "wavetable from a sound" sheet for an oscillator (0-based). */
+export function oscView(store: Store, compute: Compute, fromSound?: (osc: number) => void): HTMLElement {
   const wrap = h('div', { class: 'panels' });
   for (let o = 1; o <= OSC_COUNT; o++) {
     const k = `osc${o}`;
@@ -98,6 +99,7 @@ export function oscView(store: Store, compute: Compute): HTMLElement {
     tableSelect.querySelector('select')?.addEventListener('change', (e) => {
       store.set(pi(`${k}.pos`), TABLE_HOME[Number((e.target as HTMLSelectElement).value)] ?? 0.5);
     });
+    const soundBtn = h('button', { type: 'button', class: 'btn', onclick: () => fromSound?.(o - 1) }, 'From a sound…');
     const shapeSeg = segmented(store, `${k}.shape`, { group: g });
     const posKnob = knob(store, `${k}.pos`, { group: g });
     const pwKnob = knob(store, `${k}.pw`, { group: g });
@@ -143,6 +145,7 @@ export function oscView(store: Store, compute: Compute): HTMLElement {
       tiltKnob.hidden = !additive;
       oddKnob.hidden = !additive;
       tableSelect.hidden = type !== OSC_TYPE.table;
+      soundBtn.hidden = type !== OSC_TYPE.table || !fromSound;
       posKnob.hidden = type !== OSC_TYPE.table;
       shapeSeg.hidden = !basic;
       pwKnob.hidden = !(basic && store.values[pi(`${k}.shape`)] === SHAPE.square);
@@ -171,7 +174,7 @@ export function oscView(store: Store, compute: Compute): HTMLElement {
       row(shapeSeg),
       row(flavours),
       bars,
-      row(tableSelect, warpSelect, ratioSelect),
+      row(tableSelect, soundBtn, warpSelect, ratioSelect),
       waveView(store, compute, o),
       row(
         posKnob,

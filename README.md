@@ -17,7 +17,9 @@ that ties them together. No server, no account: everything runs and stays on you
   Pulse Width, Harmonic Sweep, Formant, Organ, Sync Sweep, Fold, Phase Dist, Odd / Even,
   Partials, Digital, Comb Saw, Grit, Brass), up to 8-voice unison with detune and stereo spread,
   and warp modes: Bend, Squeeze, Sync, Quantize, FM and ring modulation from the previous
-  oscillator. Plus a noise source with colour.
+  oscillator. Plus a noise source with colour. **Custom tables**: a Table oscillator can be made
+  from any sound (load a file, or record a few seconds from the mic): one cycle at 16 points through
+  it, pitch-tracked and phase-aligned, which Position sweeps through. It's saved inside the preset.
 - **2 filters**, serial or parallel: LP 12/24 (ladder), BP, HP 12/24, Notch, Peak, Comb ±
   and a vowel Formant filter, with drive, key tracking and a dedicated envelope amount.
 - **4 DAHDSR envelopes** with curve and velocity, **4 LFOs** (7 shapes, tempo sync, delay,

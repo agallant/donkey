@@ -2,6 +2,7 @@
 // Choice parameters are stored by label ("LP 24"), not index, so presets survive reordering.
 
 import { OSC_COUNT, PARAMS, PARAM_COUNT, defaultValues, hasParam, paramDef, sanitize } from '../dsp/params';
+import { decodeUserTable } from '../dsp/resynth';
 
 export type PatchValues = Record<string, number | string>;
 
@@ -15,6 +16,8 @@ export interface Patch {
   macros?: string[];
   /** Only parameters that differ from the defaults need to be listed. */
   values: PatchValues;
+  /** Custom wavetables made from a sound, by oscillator ("osc1"…), as packed by resynth.ts. */
+  tables?: Record<string, string>;
 }
 
 export const CATEGORIES = ['Init', 'Multi', 'Bass', 'Lead', 'Keys', 'Pad', 'Pluck', 'Brass & Strings', 'Sequence', 'FX & Drums', 'User'] as const;
@@ -43,6 +46,23 @@ export function cleanTags(x: unknown): string[] {
 export function cleanMacros(x: unknown): string[] {
   if (!Array.isArray(x)) return [];
   return x.slice(0, 4).map((m) => (typeof m === 'string' ? m.trim().slice(0, 14) : ''));
+}
+
+/** Custom tables from untrusted input: only well-formed ones, on real oscillators. */
+export function cleanTables(x: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!x || typeof x !== 'object') return out;
+  for (let o = 1; o <= OSC_COUNT; o++) {
+    const v = (x as Record<string, unknown>)[`osc${o}`];
+    if (typeof v === 'string' && decodeUserTable(v)) out[`osc${o}`] = v;
+  }
+  return out;
+}
+
+/** A patch's custom tables as one string per oscillator ('' for none). */
+export function patchTables(patch: Pick<Patch, 'tables'>): string[] {
+  const t = cleanTables(patch.tables);
+  return Array.from({ length: OSC_COUNT }, (_, o) => t[`osc${o + 1}`] ?? '');
 }
 
 function resolve(id: string, v: number | string): number | undefined {
@@ -110,8 +130,10 @@ export function parseBank(text: string): Patch[] {
     const patch: Patch = { name: o.name.slice(0, 60), category: typeof o.category === 'string' ? o.category.slice(0, 40) : 'User', values };
     const tags = cleanTags(o.tags);
     const macros = cleanMacros(o.macros);
+    const tables = cleanTables(o.tables);
     if (tags.length) patch.tags = tags;
     if (macros.some(Boolean)) patch.macros = macros;
+    if (Object.keys(tables).length) patch.tables = tables;
     return patch;
   };
   const d = data as Record<string, unknown>;

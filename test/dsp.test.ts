@@ -314,7 +314,7 @@ describe('wavetable character', () => {
   });
 
   it('has a home position and landmarks for every table', () => {
-    expect(TABLE_HOME.length).toBe(TABLE_NAMES.length);
+    expect(TABLE_HOME.length).toBe(TABLE_NAMES.length + 1); // and Custom, which starts at the start of its sound
     expect(TABLE_WAYPOINTS.length).toBe(TABLE_NAMES.length);
     TABLE_HOME.forEach((h) => expect(h >= 0 && h <= 1).toBe(true));
     TABLE_WAYPOINTS.forEach((pts, i) => {

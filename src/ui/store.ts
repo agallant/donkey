@@ -1,8 +1,8 @@
 // The patch being edited: values, change notifications and auto-save to localStorage.
 
-import { PARAMS, PARAM_COUNT, defaultValues, pi, sanitize } from '../dsp/params';
+import { CUSTOM_TABLE, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, defaultValues, pi, sanitize } from '../dsp/params';
 import { INIT } from '../presets/factory';
-import { type Patch, cleanMacros, cleanTags, patchToValues, valuesToPatchValues } from '../presets/patch';
+import { type Patch, cleanMacros, cleanTags, patchTables, patchToValues, valuesToPatchValues } from '../presets/patch';
 import { storage } from './storage';
 
 type Listener = (value: number) => void;
@@ -18,8 +18,11 @@ interface Snapshot {
   category: string;
   tags: string[];
   macros: string[];
+  tables: string[];
   dirty: boolean;
 }
+
+const noTables = (): string[] => Array.from({ length: OSC_COUNT }, () => '');
 
 export class Store {
   readonly values: Float32Array = defaultValues();
@@ -28,6 +31,8 @@ export class Store {
   tags: string[] = [];
   /** Names for Macro 1–4 (blank = the default "Macro n"). */
   macroNames: string[] = [];
+  /** Each oscillator's custom wavetable (resynth.ts), '' for none. */
+  userTables: string[] = noTables();
   /** Edited since load/save. */
   dirty = false;
   private subs = new Map<number, Set<Listener>>();
@@ -42,6 +47,7 @@ export class Store {
   private drags = 0;
   private heldCaptured = false;
   private historyHooks = new Set<() => void>();
+  private tableHooks = new Set<(osc: number) => void>();
 
   constructor() {
     const saved = storage.get<Patch>(CURRENT_KEY);
@@ -51,6 +57,7 @@ export class Store {
       this.category = String(saved.category ?? 'User');
       this.tags = cleanTags(saved.tags);
       this.macroNames = cleanMacros(saved.macros);
+      this.userTables = patchTables(saved);
       this.dirty = Boolean((saved as Patch & { dirty?: boolean }).dirty);
     } else {
       this.values.set(patchToValues(INIT));
@@ -94,19 +101,51 @@ export class Store {
   }
 
   load(patch: Patch): void {
-    this.loadValues(patchToValues(patch), patch.name, patch.category, patch.tags, patch.macros);
+    this.loadValues(patchToValues(patch), patch.name, patch.category, patch.tags, patch.macros, patchTables(patch));
   }
 
   /** Replaces every value at once (one engine update instead of hundreds). Undoable. */
-  loadValues(values: ArrayLike<number>, name: string, category: string, tags: string[] = [], macros: string[] = []): void {
+  loadValues(values: ArrayLike<number>, name: string, category: string, tags: string[] = [], macros: string[] = [], tables: string[] = noTables()): void {
     this.checkpoint(false);
-    this.apply({ values: Float32Array.from(values), name, category, tags: cleanTags(tags), macros: cleanMacros(macros), dirty: false });
+    this.apply({ values: Float32Array.from(values), name, category, tags: cleanTags(tags), macros: cleanMacros(macros), tables: tables.slice(), dirty: false });
   }
 
   /** Replaces every value as one undoable edit that leaves the preset marked as changed. */
   edit(values: ArrayLike<number>, name = this.name, category = this.category): void {
     this.checkpoint(false);
-    this.apply({ values: Float32Array.from(values), name, category, tags: this.tags, macros: this.macroNames, dirty: true });
+    this.apply({ values: Float32Array.from(values), name, category, tags: this.tags, macros: this.macroNames, tables: this.userTables, dirty: true });
+  }
+
+  onTables(h: (osc: number) => void): void {
+    this.tableHooks.add(h);
+  }
+
+  /**
+   * Gives oscillator `osc` (0-based) a custom wavetable and switches it to that table, at the start
+   * of the sound: one undoable edit.
+   */
+  setUserTable(osc: number, data: string): void {
+    this.checkpoint(false);
+    // Like editParams: a drag still held afterwards starts a new undo step that includes this table.
+    this.heldCaptured = false;
+    this.userTables = this.userTables.slice();
+    this.userTables[osc] = data;
+    const k = `osc${osc + 1}`;
+    const changes: [number, number][] = [
+      [pi(`${k}.type`), OSC_TYPE.table],
+      [pi(`${k}.table`), CUSTOM_TABLE],
+      [pi(`${k}.pos`), 0],
+    ];
+    this.dirty = true;
+    this.tableHooks.forEach((h) => h(osc));
+    for (const [i, v] of changes) {
+      if (this.values[i] === v) continue;
+      this.values[i] = v;
+      this.subs.get(i)?.forEach((l) => l(v));
+      this.paramHooks.forEach((h) => h(i));
+    }
+    this.historyHooks.forEach((h) => h());
+    this.scheduleSave();
   }
 
   /**
@@ -160,7 +199,7 @@ export class Store {
   }
 
   private capture(): Snapshot {
-    return { values: this.values.slice(), name: this.name, category: this.category, tags: this.tags, macros: this.macroNames, dirty: this.dirty };
+    return { values: this.values.slice(), name: this.name, category: this.category, tags: this.tags, macros: this.macroNames, tables: this.userTables, dirty: this.dirty };
   }
 
   /**
@@ -225,10 +264,13 @@ export class Store {
     this.category = snap.category;
     this.tags = snap.tags;
     this.macroNames = snap.macros;
+    const tablesChanged = snap.tables.some((t, o) => t !== this.userTables[o]);
+    this.userTables = snap.tables;
     this.dirty = snap.dirty;
     this.historyHooks.forEach((h) => h());
     for (let i = 0; i < PARAM_COUNT; i++) this.subs.get(i)?.forEach((l) => l(this.values[i]));
     this.patchHooks.forEach((h) => h());
+    if (tablesChanged) for (let o = 0; o < OSC_COUNT; o++) this.tableHooks.forEach((h) => h(o));
     this.scheduleSave();
   }
 
@@ -237,6 +279,13 @@ export class Store {
     const patch: Patch = { name, category, values: valuesToPatchValues(this.values) };
     if (tags.length) patch.tags = tags.slice();
     if (this.macroNames.some(Boolean)) patch.macros = this.macroNames.slice();
+    // Only custom tables in use are kept: one an oscillator moved away from isn't saved with it.
+    const tables: Record<string, string> = {};
+    for (let o = 0; o < OSC_COUNT; o++) {
+      const k = `osc${o + 1}`;
+      if (this.userTables[o] && this.get(`${k}.type`) === OSC_TYPE.table && this.get(`${k}.table`) === CUSTOM_TABLE) tables[k] = this.userTables[o];
+    }
+    if (Object.keys(tables).length) patch.tables = tables;
     return patch;
   }
 

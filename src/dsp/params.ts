@@ -90,6 +90,7 @@ export const TABLE_HOME: readonly number[] = [
   0.4, // Comb Saw
   0.2, // Grit
   0.55, // Brass
+  0, // Custom: the start of the sound
 ];
 
 /** Named points along each table's Position travel, for the caption under the wave view. */
@@ -304,6 +305,13 @@ function buildDests(): DestDef[] {
 export const CLASSIC_INDEX = TABLE_NAMES.length;
 /** Table slot holding an additive oscillator's own (rebuilt on edit) wavetable; `osc` is 0-based. */
 export const additiveIndex = (osc: number): number => CLASSIC_INDEX + 1 + osc;
+/** Table slot holding an oscillator's custom table, made from a sound (resynth.ts); `osc` is 0-based. */
+export const userIndex = (osc: number): number => CLASSIC_INDEX + 1 + OSC_COUNT + osc;
+/** The wavetable choices: the built-in tables, then Custom (each oscillator's own, from a sound). */
+export const TABLE_CHOICES = [...TABLE_NAMES, 'Custom'] as const;
+export const CUSTOM_TABLE = TABLE_NAMES.length;
+/** The table slot an oscillator set to wavetable `table` reads (its own slot for Custom). */
+export const tableSlot = (table: number, osc: number): number => (table === CUSTOM_TABLE ? userIndex(osc) : table);
 export const DESTS: readonly DestDef[] = buildDests();
 export const DEST_NAMES = DESTS.map((d) => d.label);
 
@@ -346,7 +354,7 @@ function buildParams(): ParamDef[] {
     }
     out.push(p(`${k}.addTilt`, 'Tilt', 'lin', -1, 1, 0, { bipolar: true }));
     out.push(p(`${k}.addOdd`, 'Even ↔ Odd', 'lin', -1, 1, 0, { bipolar: true }));
-    out.push(choice(`${k}.table`, 'Wavetable', TABLE_NAMES, 0));
+    out.push(choice(`${k}.table`, 'Wavetable', TABLE_CHOICES, 0));
     out.push(p(`${k}.pos`, 'Position', 'lin', 0, 1, 0.5));
     out.push(choice(`${k}.warpMode`, 'Warp Mode', WARP_MODES, 0));
     out.push(p(`${k}.warp`, 'Warp', 'lin', 0, 1, 0));
