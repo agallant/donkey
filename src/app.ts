@@ -10,6 +10,7 @@ import { RandomizerDialog } from './ui/randomizer';
 import { knob } from './ui/controls';
 import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
+import { loadGuardSetting, performancePanel } from './ui/performance';
 import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
 import { ExpressionMirror, loadMidiSettings, midiSettingsPanel } from './ui/midi';
@@ -36,6 +37,8 @@ export function startApp(root: HTMLElement): void {
 
   // ---- Audio engine, started on the first gesture --------------------------------------------
   let engine: Engine | null = null;
+  /** Overload protection on or off: kept here as well as in storage, so a change made while sound starts up (or with storage blocked) still holds. */
+  let guardOn = loadGuardSetting();
   let starting: Promise<Engine> | null = null;
   const queue: ((e: Engine) => void)[] = [];
   /** Pedal state the engine last received (it starts released). */
@@ -43,6 +46,9 @@ export function startApp(root: HTMLElement): void {
   const perf = { bend: 0, wheel: 0, pressure: 0, aux: 0, xy: [0.5, 0.5, 0.5, 0.5], sustain: false };
   const statusEl = h('span', { class: 'status', role: 'status' }, 'Tap to start sound');
   const voicesEl = h('span', { class: 'voices', 'aria-label': 'Active voices' }, '0');
+  const loadEl = h('span', { class: 'load', 'aria-label': 'Synth load' }, '');
+  // Phones hide the scope: the same readings sit in the keyboard bar there.
+  const loadMini = h('span', { class: 'load-mini', 'aria-label': 'Synth load' }, '');
 
   const expressionMirror = new ExpressionMirror();
   const ensureEngine = () => {
@@ -68,6 +74,7 @@ export function startApp(root: HTMLElement): void {
         // in the order they happened, then make sure the pedal ends up where the player left it.
         sentSustain = initialSustain;
         e.sustain(initialSustain);
+        e.guard(guardOn);
         for (const fn of queue.splice(0)) fn(e);
         if (sentSustain !== perf.sustain) e.sustain(perf.sustain);
         scope.attach(e.fx.analyser);
@@ -79,7 +86,14 @@ export function startApp(root: HTMLElement): void {
           void e.ctx.suspend();
         }
         e.onStats = (s) => {
-          voicesEl.textContent = String(s.voices);
+          // Under overload protection the count shows the limit too, in amber.
+          voicesEl.textContent = s.cap > 0 ? `${s.voices} ≤ ${s.cap}` : String(s.voices);
+          voicesEl.classList.toggle('limited', s.cap > 0);
+          voicesEl.setAttribute('aria-label', s.cap > 0 ? `Active voices, limited to ${s.cap} by overload protection` : 'Active voices');
+          loadEl.textContent = `${Math.min(999, Math.round(s.load * 100))}%`;
+          loadMini.textContent = s.cap > 0 ? `${loadEl.textContent} ≤${s.cap}` : loadEl.textContent;
+          loadMini.setAttribute('aria-label', s.cap > 0 ? `Synth load, voices limited to ${s.cap}` : 'Synth load');
+          loadMini.classList.toggle('limited', s.cap > 0);
           meters.update(s.mods);
         };
         const showState = () => {
@@ -216,7 +230,15 @@ export function startApp(root: HTMLElement): void {
     else return;
     e.preventDefault();
   });
-  const aboutDialog = buildAbout(sink, (n, on) => keyboard.light(n, on), () => withEngine((e) => e.panic()));
+  const aboutDialog = buildAbout(
+    sink,
+    (n, on) => keyboard.light(n, on),
+    () => withEngine((e) => e.panic()),
+    (on) => {
+      guardOn = on;
+      engine?.guard(on);
+    },
+  );
   const header = h(
     'header',
     { class: 'top' },
@@ -271,7 +293,7 @@ export function startApp(root: HTMLElement): void {
       },
       '🎲',
     ),
-    h('div', { class: 'scope-wrap' }, scope.el, voicesEl),
+    h('div', { class: 'scope-wrap' }, scope.el, voicesEl, loadEl),
     knob(store, 'master.volume', { label: 'Vol', small: true }),
     h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Menu and help', onclick: () => aboutDialog.showModal() }, '☰'),
   );
@@ -372,6 +394,7 @@ export function startApp(root: HTMLElement): void {
       holdBtn,
       h('button', { type: 'button', class: 'btn', onclick: () => withEngine((e) => e.panic()) }, 'Panic'),
       h('span', { class: 'spacer' }),
+      loadMini,
       hideBtn,
     ),
     h(
@@ -421,7 +444,7 @@ export function startApp(root: HTMLElement): void {
   compute.peekTable(CLASSIC_INDEX);
 }
 
-function buildAbout(sink: InputSink, light: (n: number, on: boolean) => void, panic: () => void): HTMLDialogElement {
+function buildAbout(sink: InputSink, light: (n: number, on: boolean) => void, panic: () => void, setGuard: (on: boolean) => void): HTMLDialogElement {
   const midiSettings = loadMidiSettings();
   const midiStatus = h('p', { class: 'hint', role: 'status' }, 'Connect a USB or Bluetooth MIDI keyboard, then press Connect.');
   const showMidi = (s: MidiStatus) => {
@@ -451,6 +474,8 @@ function buildAbout(sink: InputSink, light: (n: number, on: boolean) => void, pa
         h('li', {}, 'Hold sustains notes like a pedal. Panic stops everything.'),
         h('li', {}, 'Undo and redo any edit or preset change with ↶ ↷ (Ctrl/⌘+Z and Ctrl/⌘+Shift+Z).'),
       ),
+      h('h3', { class: 'sheet-sub' }, 'Performance'),
+      performancePanel(setGuard),
       h('h3', { class: 'sheet-sub' }, 'Install & offline'),
       h('p', {}, 'Add Donkey to your home screen (Share → Add to Home Screen on iPhone and iPad; Install app in Chrome). It then works offline. Your presets live on this device: use Export in the preset browser to back them up.'),
       h('p', {}, 'On iPhone, sound plays even with the silent switch on in recent iOS versions; if you hear nothing, check the volume and the switch.'),

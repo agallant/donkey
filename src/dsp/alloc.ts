@@ -31,6 +31,8 @@ export interface HeldNote {
 export interface AllocHost extends VoiceHost {
   /** Gives a voice that just started (or moved to another key) its channel's and key's expression. */
   prime(v: Voice, channel: number, note: number): void;
+  /** A voice limit from overload protection (0 for none), applied on top of the patch's voice count. */
+  readonly voiceCap: number;
 }
 
 const bits = (mask: number) => {
@@ -88,7 +90,8 @@ export class Allocator {
   private pool(): [number, number] {
     const p = this.host.params;
     const start = p[P.voiceMode] === 0 ? 0 : 1;
-    return [start, Math.max(p[P.voiceCount], start + 1)];
+    const count = this.host.voiceCap > 0 ? Math.min(p[P.voiceCount], this.host.voiceCap) : p[P.voiceCount];
+    return [start, Math.max(count, start + 1)];
   }
 
   /** Starts a note on these parts: each voice group plays it its own way. */
@@ -225,9 +228,12 @@ export class Allocator {
     } else this.playMono(group, note, velocity, 'arp', channel, bit);
   }
 
-  /** Fewer voices: the ones beyond the new count fade out. */
-  shrink(count: number): void {
-    for (let i = count; i < MAX_VOICES; i++) if (this.voices[i].gate) this.voices[i].release();
+  /**
+   * Fewer voices (Voices turned down, or an overload limit): the ones beyond the poly pool fade
+   * out. The pool's end, not the count itself, as a global mono voice keeps voice 0 to itself.
+   */
+  shrink(): void {
+    for (let i = this.pool()[1]; i < MAX_VOICES; i++) if (this.voices[i].gate) this.voices[i].release();
   }
 
   clear(hard: boolean): void {

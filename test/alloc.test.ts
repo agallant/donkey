@@ -66,6 +66,10 @@ function fuzz(seed: number, events: number, withSends: boolean) {
       const on = r() < 0.5;
       s.setSustain(on);
       log.push(`sustain ${on}`);
+    } else if (roll < 0.72) {
+      const cap = pick([0, 0, 2, 3, 6]);
+      s.setVoiceCap(cap); // overload protection
+      log.push(`cap ${cap}`);
     } else if (roll < 0.85) {
       const [id, value] = pick(settings);
       const v = value();

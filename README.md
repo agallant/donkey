@@ -49,6 +49,9 @@ that ties them together. No server, no account: everything runs and stays on you
   "surprise me" randomizer that stays musical: it can mutate the current sound by an amount you
   choose or roll a new one, limited to the oscillators, filters, envelopes, matrix, effects and/or the
   sequence (long-press the 🎲 for its settings).
+- **Load meter and overload protection**: the synth's load shows under the voice count. If a slow
+  device stays near its limit for a while, the voice limit drops a step until there's room again
+  (turn it off under About → Performance).
 - **Playing**: a multi-touch keyboard (strike lower for louder, slide up for pressure, slide
   sideways to glide), pitch bend and mod wheels, hold (sustain), octave shift, XY pads, your
   computer keyboard (A–L, W–P; Z/X for octave) and Web MIDI where the browser supports it (not

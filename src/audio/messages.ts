@@ -15,6 +15,8 @@ export type ToWorklet =
   | { t: 'exprReset' }
   | { t: 'aux'; v: number }
   | { t: 'sustain'; on: boolean }
+  /** Overload protection on or off (it is on until told otherwise). */
+  | { t: 'guard'; on: boolean }
   | { t: 'panic' };
 
 export interface WorkletStats {
@@ -22,6 +24,10 @@ export interface WorkletStats {
   voices: number;
   /** Env 1-4 then LFO 1-4 of the most recently started voice. */
   mods: number[];
+  /** The synth's load: the share of real time it spends rendering (smoothed; 1 = no time to spare). */
+  load: number;
+  /** The voice limit overload protection imposes, or 0 for none. */
+  cap: number;
 }
 
 export type FromWorklet = WorkletStats;

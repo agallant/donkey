@@ -1,5 +1,6 @@
 // The AudioWorklet processor: hosts the Synth on the audio thread and feeds it messages.
 
+import { LoadGuard } from '../dsp/guard';
 import { SRC } from '../dsp/params';
 import { Synth } from '../dsp/synth';
 import type { ToWorklet, WorkletStats } from './messages';
@@ -14,10 +15,20 @@ const Base = (globalThis as unknown as { AudioWorkletProcessor: typeof AudioWork
 
 const STATS_EVERY = 12; // render quanta (~32 ms at 48 kHz)
 
+// Not every browser gives the audio thread `performance`; Date.now() is coarser (1 ms), but the
+// guard only acts on a load averaged over seconds, where the rounding evens out.
+/** Not every browser gives audio worklets performance.now; Date.now only counts whole milliseconds. */
+const fineClock = typeof performance !== 'undefined' && typeof performance.now === 'function';
+const clock: () => number = fineClock ? () => performance.now() : () => Date.now();
+
 class DonkeyProcessor extends Base {
   private synth = new Synth(sampleRate);
   private quanta = 0;
-  private stats: WorkletStats = { t: 'stats', voices: 0, mods: [0, 0, 0, 0, 0, 0, 0, 0] };
+  private stats: WorkletStats = { t: 'stats', voices: 0, mods: [0, 0, 0, 0, 0, 0, 0, 0], load: 0, cap: 0 };
+  private guard = new LoadGuard(!fineClock);
+  /** Milliseconds spent rendering, and samples rendered, since the last stats message. */
+  private busy = 0;
+  private frames = 0;
 
   constructor() {
     super();
@@ -66,6 +77,10 @@ class DonkeyProcessor extends Base {
       case 'sustain':
         s.setSustain(m.on);
         break;
+      case 'guard':
+        this.guard.setEnabled(m.on);
+        if (!m.on) s.setVoiceCap(0);
+        break;
       case 'panic':
         s.allNotesOff(true);
         s.resetExpression();
@@ -81,10 +96,17 @@ class DonkeyProcessor extends Base {
     const L = out[0];
     const R = out[1] ?? out[0];
     const dry = outputs[1];
+    const t0 = clock();
     if (dry && dry.length > 0) this.synth.process(L, R, L.length, dry[0], dry[1] ?? dry[0]);
     else this.synth.process(L, R, L.length);
+    this.busy += clock() - t0;
+    this.frames += L.length;
     if (++this.quanta >= STATS_EVERY) {
       this.quanta = 0;
+      const cap = this.guard.update(this.busy / 1000, this.frames / sampleRate, this.synth.activeVoices);
+      if (cap !== this.synth.voiceCap) this.synth.setVoiceCap(cap);
+      this.busy = 0;
+      this.frames = 0;
       this.postStats();
     }
     return true;
@@ -95,6 +117,8 @@ class DonkeyProcessor extends Base {
     let newest = null;
     for (const v of s.voices) if (v.active && (!newest || v.started > newest.started)) newest = v;
     this.stats.voices = s.activeVoices;
+    this.stats.load = this.guard.load;
+    this.stats.cap = s.voiceCap;
     for (let i = 0; i < 4; i++) {
       this.stats.mods[i] = newest ? newest.src[SRC.env1 + i] : 0;
       this.stats.mods[4 + i] = newest ? newest.src[SRC.lfo1 + i] : 0;

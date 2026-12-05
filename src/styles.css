@@ -316,12 +316,30 @@ input {
   height: 100%;
 }
 
-.voices {
+.voices,
+.load {
   position: absolute;
   right: 4px;
   top: 2px;
   font-size: 11px;
   color: var(--muted);
+}
+
+.load {
+  top: auto;
+  bottom: 2px;
+}
+
+.voices.limited,
+.load-mini.limited {
+  color: var(--accent);
+}
+
+.load-mini {
+  display: none;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .keys-wrap {
@@ -1215,6 +1233,9 @@ input {
   .scope-wrap {
     display: none;
   }
+  .load-mini {
+    display: inline;
+  }
 }
 
 /* Narrow phones: drop the logo and tighten gaps so Undo and Redo both fit beside the name. */
@@ -1243,6 +1264,9 @@ input {
   .brand-name,
   .scope-wrap {
     display: none;
+  }
+  .load-mini {
+    display: inline;
   }
   .top {
     min-height: 48px;

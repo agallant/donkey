@@ -119,6 +119,17 @@ export class Synth implements AllocHost {
     this.updateSlots();
   }
 
+  /** A voice limit from overload protection (src/dsp/guard.ts), 0 for none. */
+  voiceCap = 0;
+
+  /** Sets the overload limit; lowering it lets the voices above it fade out. */
+  setVoiceCap(n: number): void {
+    const cap = Math.max(0, Math.floor(n));
+    const lower = cap > 0 && (this.voiceCap === 0 || cap < this.voiceCap);
+    this.voiceCap = cap;
+    if (lower) this.alloc.shrink();
+  }
+
   /** Every voice: the poly pool, then any parts' mono lanes. */
   get voices(): Voice[] {
     return this.alloc.voices;
@@ -150,7 +161,7 @@ export class Synth implements AllocHost {
       else if (prev === ArpMode.off) this.releaseDirect(this.arpedParts());
     }
     if (index === P.voiceCount && v < prev) {
-      this.alloc.shrink(v);
+      this.alloc.shrink();
     }
     if (index === P.arp.latch && v < 0.5) this.arp.unlatch();
     for (let q = 0; q < PART_COUNT; q++) {
