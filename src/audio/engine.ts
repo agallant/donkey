@@ -3,7 +3,7 @@
 // a user gesture (browsers, iOS Safari above all, keep audio locked until then).
 
 import { CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, additiveIndex, pi, userIndex } from '../dsp/params';
-import { type AdditiveSpec, additiveSpec } from '../dsp/wavetables';
+import { type AdditiveSpec, additiveSpec, sineTable } from '../dsp/wavetables';
 import { FxChain } from './fx';
 import type { FromCompute, FromWorklet, ToCompute, ToWorklet, WorkletStats } from './messages';
 import { Recorder } from './recorder';
@@ -104,7 +104,8 @@ export class Compute {
     p = this.ask({ t: 'user', id: this.nextId++, data }).then(
       (m) => {
         const table = (m as Extract<FromCompute, { t: 'user' }>).data;
-        this.usersReady.set(data, table);
+        // Let go of while it was being built: hand it to its caller, but don't keep it.
+        if (this.users.get(data) === p) this.usersReady.set(data, table);
         for (const l of this.userListeners) l();
         return table;
       },
@@ -250,14 +251,23 @@ export class Engine {
     }
   }
 
+  /** The fallback table, made when first needed. */
+  private sine: Float32Array | undefined;
+
   /** The custom table each oscillator's slot holds in the worklet (its patch string). */
   private sentUser: string[] = Array.from({ length: OSC_COUNT }, () => '');
 
   /** Sends oscillator `o` its custom table, if it uses one that the worklet doesn't have yet. */
   private syncUser(o: number): void {
     const data = this.userTables()[o] ?? '';
-    if (!data || data === this.sentUser[o]) return;
+    if (data === this.sentUser[o]) return;
     this.sentUser[o] = data;
+    if (!data) {
+      // No sound in this slot any more (a preset without one was loaded): back to the plain sine
+      // a fresh engine starts with, and any build still under way is out of date.
+      this.post({ t: 'table', i: userIndex(o), data: (this.sine ??= sineTable()) });
+      return;
+    }
     this.compute.user(data).then(
       (table) => {
         // Changed again while this one was being built: the newer one is on its way.

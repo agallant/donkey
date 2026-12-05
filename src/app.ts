@@ -131,7 +131,11 @@ export function startApp(root: HTMLElement): void {
   document.addEventListener('keydown', unlock, { capture: true });
 
   store.onParam((i) => engine?.paramChanged(i));
-  store.onTables((o) => engine?.userTableChanged(o));
+  store.onTables((o) => {
+    engine?.userTableChanged(o);
+    // A new table can change no parameter (Custom at Position 0 already), but the preset has changed.
+    renderName();
+  });
   store.onPatch(() => {
     engine?.patchChanged();
     renderName();
@@ -407,6 +411,7 @@ export function startApp(root: HTMLElement): void {
     else if (recState === 'saving') recBtn.textContent = '…';
     else if (recState === 'starting') recBtn.textContent = '0:00';
   };
+  onStartFail.push(() => soundTables.startFailed());
   // Sound failed to start: the take it was waiting for never began, so the next tap records.
   onStartFail.push(() => {
     if (recState !== 'starting') return;

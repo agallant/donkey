@@ -60,6 +60,26 @@ describe('custom wavetables from a sound', () => {
     }
   });
 
+  it('spreads the frames through a short sound too', () => {
+    // 30 ms of sine, then 30 ms of square: the last frames must reach the square.
+    const sq = (t: number) => (Math.sin(2 * Math.PI * 220 * t) >= 0 ? 0.5 : -0.5);
+    const s = analyse(tone(0.06, (t) => (t < 0.03 ? 0.5 * Math.sin(2 * Math.PI * 220 * t) : sq(t))), SR);
+    expect(amp(s, 0, 3)).toBeLessThan(0.02);
+    expect(amp(s, FRAMES - 1, 3) / amp(s, FRAMES - 1, 1)).toBeCloseTo(1 / 3, 1);
+  });
+
+  it('lines frames up even when the fundamental is missing', () => {
+    // 750 Hz and 1125 Hz: a 375 Hz cycle with nothing at 375 Hz. The second half starts elsewhere in it.
+    const pair = (t: number) => 0.4 * Math.sin(2 * Math.PI * 750 * t) + 0.4 * Math.sin(2 * Math.PI * 1125 * t + 1);
+    const s = analyse(tone(1, (t) => pair(t < 0.5 ? t : t + 0.37 / 375)), SR);
+    const c = (f: number, h: number) => [s[(f * USER_HARMONICS + h - 1) * 2], s[(f * USER_HARMONICS + h - 1) * 2 + 1]];
+    for (const h of [2, 3]) {
+      const [a0, b0] = c(0, h);
+      const [a1, b1] = c(FRAMES - 1, h);
+      expect(Math.hypot(a1 - a0, b1 - b0)).toBeLessThan(0.05);
+    }
+  });
+
   it('copes with noise and refuses silence or a click', () => {
     const r = seededRandom(5);
     const s = analyse(tone(0.5, () => r() * 2 - 1), SR);

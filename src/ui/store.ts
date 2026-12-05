@@ -126,6 +126,8 @@ export class Store {
    */
   setUserTable(osc: number, data: string): void {
     this.checkpoint(false);
+    // Like editParams: a drag still held afterwards starts a new undo step that includes this table.
+    this.heldCaptured = false;
     this.userTables = this.userTables.slice();
     this.userTables[osc] = data;
     const k = `osc${osc + 1}`;

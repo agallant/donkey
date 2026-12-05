@@ -83,8 +83,9 @@ export function analyse(input: Float32Array, sr: number): Float32Array {
   const im = new Float64Array(TABLE_SIZE);
   const fade = TABLE_SIZE / 8;
   for (let f = 0; f < FRAMES; f++) {
-    // Leave room after the last read point for one detection window.
-    const room = Math.max(0, x.length - Math.min(x.length, 4096));
+    // Leave room after the last read point for one detection window: up to 4096 samples, but at
+    // most a quarter of the sound, so the read points still spread through a short one.
+    const room = x.length - Math.min(4096, Math.floor(x.length / 4));
     const at = Math.floor((room * f) / (FRAMES - 1));
     let period = detectPeriod(x, at, sr);
     // No clear pitch (noise, a chord): treat a stretch of the sound as the cycle.
@@ -108,32 +109,71 @@ export function analyse(input: Float32Array, sr: number): Float32Array {
       out[base + (h - 1) * 2] = (2 * re[h]) / TABLE_SIZE;
       out[base + (h - 1) * 2 + 1] = (-2 * im[h]) / TABLE_SIZE;
     }
-    alignAndScale(out, base);
+    alignAndScale(out, base, f > 0 ? base - USER_HARMONICS * 2 : -1);
   }
   return out;
 }
 
+/** Shifts a frame in time by `delta` radians of its fundamental. */
+function shift(s: Float32Array, base: number, delta: number): void {
+  // As a phasor C = b + i·a, a harmonic is Im(C·e^{ihθ}); shifting by δ multiplies C by e^{ihδ}.
+  for (let h = 1; h <= USER_HARMONICS; h++) {
+    const a = s[base + (h - 1) * 2];
+    const b = s[base + (h - 1) * 2 + 1];
+    const c = Math.cos(h * delta);
+    const sn = Math.sin(h * delta);
+    s[base + (h - 1) * 2 + 1] = b * c - a * sn;
+    s[base + (h - 1) * 2] = b * sn + a * c;
+  }
+}
+
+/** How well frame `base`, shifted by `delta`, lines up with frame `prev` (their correlation). */
+function match(s: Float32Array, base: number, prev: number, delta: number): number {
+  let sum = 0;
+  for (let h = 1; h <= USER_HARMONICS; h++) {
+    const a = s[base + (h - 1) * 2];
+    const b = s[base + (h - 1) * 2 + 1];
+    const pa = s[prev + (h - 1) * 2];
+    const pb = s[prev + (h - 1) * 2 + 1];
+    // Re(C·conj(P)·e^{ihδ}), with C = b + i·a and P = pb + i·pa.
+    const zr = b * pb + a * pa;
+    const zi = a * pb - b * pa;
+    sum += zr * Math.cos(h * delta) - zi * Math.sin(h * delta);
+  }
+  return sum;
+}
+
 /**
- * Shifts a frame in time so its fundamental starts as a plain sine (so neighbouring frames line
- * up when the Position morphs between them), then scales its largest coefficient to 1.
+ * Shifts a frame in time so neighbouring frames line up when the Position morphs between them,
+ * then scales its largest coefficient to 1. A frame with a clear fundamental is shifted so that
+ * starts as a plain sine; one without (a missing fundamental, noise) is shifted to match the
+ * frame before it (`prev`, or -1 for none).
  */
-function alignAndScale(s: Float32Array, base: number): void {
+function alignAndScale(s: Float32Array, base: number, prev: number): void {
   let biggest = 0;
   for (let h = 1; h <= USER_HARMONICS; h++) biggest = Math.max(biggest, Math.hypot(s[base + (h - 1) * 2], s[base + (h - 1) * 2 + 1]));
   if (biggest < 1e-9) return;
   const a1 = s[base];
   const b1 = s[base + 1];
-  if (Math.hypot(a1, b1) > biggest * 0.01) {
-    // As a phasor C = b + i·a, a harmonic is Im(C·e^{ihθ}); shifting by δ multiplies C by e^{ihδ}.
-    const psi = Math.atan2(a1, b1);
-    for (let h = 1; h <= USER_HARMONICS; h++) {
-      const a = s[base + (h - 1) * 2];
-      const b = s[base + (h - 1) * 2 + 1];
-      const c = Math.cos(-h * psi);
-      const sn = Math.sin(-h * psi);
-      s[base + (h - 1) * 2 + 1] = b * c - a * sn;
-      s[base + (h - 1) * 2] = b * sn + a * c;
+  if (Math.hypot(a1, b1) > biggest * 0.01) shift(s, base, -Math.atan2(a1, b1));
+  else if (prev >= 0) {
+    // A coarse search over a whole cycle, then a finer one around the best.
+    const coarse = 512;
+    let best = 0;
+    let bestScore = -Infinity;
+    for (let k = 0; k < coarse; k++) {
+      const d = (2 * Math.PI * k) / coarse;
+      const m = match(s, base, prev, d);
+      if (m > bestScore) [best, bestScore] = [d, m];
     }
+    const step = (2 * Math.PI) / coarse;
+    const centre = best;
+    for (let k = -32; k <= 32; k++) {
+      const d = centre + (step * k) / 32;
+      const m = match(s, base, prev, d);
+      if (m > bestScore) [best, bestScore] = [d, m];
+    }
+    shift(s, base, best);
   }
   // Scaled after the shift, which moves energy between each harmonic's cosine and sine parts.
   let max = 0;

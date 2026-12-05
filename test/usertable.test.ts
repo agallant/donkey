@@ -37,6 +37,24 @@ describe('custom tables in the patch', () => {
     expect(s.userTables[1]).toBe(TABLE_A);
   });
 
+  it('a table arriving mid-drag is its own undo step, apart from the rest of the drag', () => {
+    const s = new Store();
+    s.load(INIT);
+    const cut = pi('f1.cutoff');
+    const before = s.values[cut];
+    s.beginDrag();
+    s.set(cut, before * 0.5);
+    const mid = s.values[cut];
+    s.setUserTable(0, TABLE_A);
+    s.set(cut, before * 0.25);
+    s.endDrag();
+    s.undo();
+    // Undoing the rest of the drag keeps the table.
+    expect(s.userTables[0]).toBe(TABLE_A);
+    expect(s.values[cut]).toBe(mid);
+    expect(mid).not.toBe(before);
+  });
+
   it('travels in saved and exported presets, only while an oscillator plays it', () => {
     const s = new Store();
     s.load(INIT);

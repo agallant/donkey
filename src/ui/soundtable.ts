@@ -10,14 +10,27 @@ import type { Store } from './store';
 /** How long a microphone recording runs, in seconds (tap again to stop sooner). */
 const MIC_SECONDS = 4;
 
-/** Mixes a decoded file down to one channel. */
+/**
+ * How much of a file is read, in seconds. The analysis uses at most 8 s after any quiet start, so
+ * this leaves room for a long fade-in while keeping the downmix below short on the main thread.
+ */
+const FILE_SECONDS = 30;
+
+/** Mixes the start of a decoded file down to one channel. */
 function mono(buf: AudioBuffer): Float32Array {
-  const out = new Float32Array(buf.length);
+  const n = Math.min(buf.length, Math.round(FILE_SECONDS * buf.sampleRate));
+  const out = new Float32Array(n);
   for (let c = 0; c < buf.numberOfChannels; c++) {
     const d = buf.getChannelData(c);
-    for (let i = 0; i < d.length; i++) out[i] += d[i] / buf.numberOfChannels;
+    for (let i = 0; i < n; i++) out[i] += d[i] / buf.numberOfChannels;
   }
   return out;
+}
+
+/** Which sheet session and oscillator a piece of work belongs to. */
+interface Job {
+  session: number;
+  osc: number;
 }
 
 export class SoundTableSheet {
@@ -28,7 +41,14 @@ export class SoundTableSheet {
   private micBtn = h('button', { type: 'button', class: 'btn' }, `Record ${MIC_SECONDS} s`) as HTMLButtonElement;
   private fileBtn = h('button', { type: 'button', class: 'btn btn-primary' }, 'Choose a file') as HTMLButtonElement;
   private title = h('h2', { id: 'soundtable-title' }, 'Wavetable from a sound');
-  private recording: { recorder: Recorder; stream: MediaStream; timer: number } | null = null;
+  private recording: { recorder: Recorder; stream: MediaStream; timer: number; job: Job } | null = null;
+  /**
+   * Counts the times the sheet opens and closes. Work started in one session (a microphone request,
+   * an analysis) checks it on finishing, so closing the sheet cancels it.
+   */
+  private session = 0;
+  /** A microphone request waiting for sound to start (it needs the audio context). */
+  private waiting: Job | null = null;
 
   constructor(
     private store: Store,
@@ -63,7 +83,10 @@ export class SoundTableSheet {
       if (this.recording) void this.stopMic();
       else this.startMic();
     });
-    this.dialog.addEventListener('close', () => void this.stopMic(true));
+    this.dialog.addEventListener('close', () => {
+      this.session++;
+      void this.stopMic(true);
+    });
     this.dialog.addEventListener('click', (e) => {
       if (e.target === this.dialog) this.dialog.close();
     });
@@ -71,11 +94,21 @@ export class SoundTableSheet {
 
   /** Opens the sheet for oscillator `osc` (0-based). */
   open(osc: number): void {
+    this.session++;
     this.osc = osc;
     this.title.textContent = `Osc ${osc + 1}: wavetable from a sound`;
     this.status.textContent = '';
     this.setBusy(false);
     this.dialog.showModal();
+  }
+
+  /** Sound failed to start, so a microphone request waiting for it was dropped: let the user try again. */
+  startFailed(): void {
+    const job = this.waiting;
+    this.waiting = null;
+    if (!job || job.session !== this.session) return;
+    this.setBusy(false);
+    this.status.textContent = 'Sound couldn’t start, so the microphone couldn’t either. Try again.';
   }
 
   private setBusy(busy: boolean): void {
@@ -84,6 +117,7 @@ export class SoundTableSheet {
   }
 
   private async fromFile(file: File): Promise<void> {
+    const job = { session: this.session, osc: this.osc };
     this.setBusy(true);
     this.status.textContent = 'Reading the sound…';
     try {
@@ -96,9 +130,10 @@ export class SoundTableSheet {
       } catch {
         throw new Error('This browser can’t read that file. Try a WAV or MP3.');
       }
-      await this.make(mono(buf), buf.sampleRate);
+      if (job.session !== this.session) return;
+      await this.make(mono(buf), buf.sampleRate, job);
     } catch (err) {
-      this.fail(err);
+      if (job.session === this.session) this.fail(err);
     }
   }
 
@@ -107,20 +142,26 @@ export class SoundTableSheet {
       this.status.textContent = 'This browser can’t record from a microphone.';
       return;
     }
+    const job = { session: this.session, osc: this.osc };
     this.setBusy(true);
     this.status.textContent = 'Asking for the microphone…';
+    this.waiting = job;
     this.withEngine((e) => {
+      if (this.waiting === job) this.waiting = null;
+      if (job.session !== this.session) return;
       void (async () => {
         let stream: MediaStream;
         try {
           // The raw sound: voice processing would gate and filter it.
           stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
         } catch {
+          if (job.session !== this.session) return;
           this.status.textContent = 'Microphone access was refused.';
           this.setBusy(false);
           return;
         }
-        if (!this.dialog.open) {
+        // The sheet was closed (or closed and opened again) meanwhile, or a recording is already on.
+        if (job.session !== this.session || this.recording) {
           for (const t of stream.getTracks()) t.stop();
           return;
         }
@@ -131,7 +172,7 @@ export class SoundTableSheet {
           if (left <= 0) void this.stopMic();
           else this.micBtn.textContent = `Stop (${Math.ceil(left)})`;
         }, 200);
-        this.recording = { recorder, stream, timer };
+        this.recording = { recorder, stream, timer, job };
         this.micBtn.disabled = false;
         this.micBtn.textContent = `Stop (${MIC_SECONDS})`;
         this.status.textContent = 'Recording: play or sing a steady note.';
@@ -147,19 +188,21 @@ export class SoundTableSheet {
     this.micBtn.textContent = `Record ${MIC_SECONDS} s`;
     const { left, sampleRate } = await r.recorder.stopSamples();
     for (const t of r.stream.getTracks()) t.stop();
-    if (discard) return;
+    if (discard || r.job.session !== this.session) return;
     this.setBusy(true);
     try {
-      await this.make(left, sampleRate);
+      await this.make(left, sampleRate, r.job);
     } catch (err) {
-      this.fail(err);
+      if (r.job.session === this.session) this.fail(err);
     }
   }
 
-  private async make(samples: Float32Array, sampleRate: number): Promise<void> {
+  /** Analyses the sound and gives it to the oscillator the job was for, unless the sheet has closed since. */
+  private async make(samples: Float32Array, sampleRate: number, job: Job): Promise<void> {
     this.status.textContent = 'Making the wavetable…';
     const data = await this.compute.analyse(samples, sampleRate);
-    this.store.setUserTable(this.osc, data);
+    if (job.session !== this.session) return;
+    this.store.setUserTable(job.osc, data);
     this.setBusy(false);
     this.status.textContent = 'Done: Position now sweeps through the sound.';
   }
