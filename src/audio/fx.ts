@@ -358,6 +358,8 @@ export class FxChain {
   readonly input: GainNode;
   /** Sound that skips distortion to reverb (the part of each part outside its FX Send). */
   readonly direct: GainNode;
+  /** The final output (after the limiter): what plays, and what a recording takes. */
+  readonly master: AudioNode;
   readonly analyser: AnalyserNode;
   private dist: Distortion;
   private chorus: Chorus;
@@ -397,6 +399,7 @@ export class FxChain {
     this.direct.connect(this.eq.input);
     this.comp.output.connect(this.volume).connect(limiter).connect(this.analyser);
     limiter.connect(ctx.destination);
+    this.master = limiter;
   }
 
   /** Applies every effect parameter (cheap; only changed things do real work). */

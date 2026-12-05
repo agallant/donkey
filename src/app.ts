@@ -11,6 +11,8 @@ import { knob } from './ui/controls';
 import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
 import { loadGuardSetting, performancePanel } from './ui/performance';
+import { TakeSheet, formatSeconds, takeFileName } from './ui/take';
+import type { Recorder } from './audio/recorder';
 import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
 import { ExpressionMirror, loadMidiSettings, midiSettingsPanel } from './ui/midi';
@@ -382,6 +384,43 @@ export function startApp(root: HTMLElement): void {
   const holdBtn = h('button', { type: 'button', class: 'toggle', 'aria-pressed': 'false' }, 'Hold');
   holdBtn.addEventListener('click', () => sink.sustain(!perf.sustain));
   const hideBtn = h('button', { type: 'button', class: 'btn', 'aria-expanded': 'true' }, 'Hide');
+  // Recording: what plays (after the effects and limiter) becomes a WAV take.
+  const takes = new TakeSheet();
+  const recBtn = h('button', { type: 'button', class: 'btn btn-icon rec', 'aria-label': 'Record', 'aria-pressed': 'false' }, '●') as HTMLButtonElement;
+  let recorder: Recorder | null = null;
+  let recTimer = 0;
+  const stopRecording = async () => {
+    const r = recorder;
+    if (!r) return;
+    recorder = null;
+    clearInterval(recTimer);
+    recBtn.textContent = '●';
+    recBtn.setAttribute('aria-pressed', 'false');
+    recBtn.setAttribute('aria-label', 'Record');
+    recBtn.classList.remove('on');
+
+    const take = await r.stop();
+    takes.show(take, takeFileName(store.name, new Date()));
+  };
+  recBtn.addEventListener('click', () => {
+    if (recorder) {
+      void stopRecording();
+      return;
+    }
+    withEngine((e) => {
+      if (recorder) return;
+      recorder = e.record();
+      recorder.onLimit = () => void stopRecording();
+      recBtn.classList.add('on');
+      recBtn.setAttribute('aria-pressed', 'true');
+      recBtn.setAttribute('aria-label', 'Stop recording');
+      // While recording, the button shows the take's length; tapping it stops.
+      recBtn.textContent = '0:00';
+      recTimer = window.setInterval(() => {
+        if (recorder) recBtn.textContent = formatSeconds(recorder.seconds);
+      }, 250);
+    });
+  });
   const perform = h(
     'section',
     { class: 'perform', 'aria-label': 'Keyboard' },
@@ -393,6 +432,7 @@ export function startApp(root: HTMLElement): void {
       h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Octave up', onclick: () => setOctave(keyboard.octave + 1) }, '+'),
       holdBtn,
       h('button', { type: 'button', class: 'btn', onclick: () => withEngine((e) => e.panic()) }, 'Panic'),
+      recBtn,
       h('span', { class: 'spacer' }),
       loadMini,
       hideBtn,
@@ -418,7 +458,7 @@ export function startApp(root: HTMLElement): void {
 
   const releaseKeys = computerKeyboard(sink, () => keyboard.octave, setOctave, (n, on) => keyboard.light(n, on));
 
-  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog);
+  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog);
   const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
   select(start);
 
