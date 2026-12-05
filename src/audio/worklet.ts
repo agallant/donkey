@@ -17,13 +17,15 @@ const STATS_EVERY = 12; // render quanta (~32 ms at 48 kHz)
 
 // Not every browser gives the audio thread `performance`; Date.now() is coarser (1 ms), but the
 // guard only acts on a load averaged over seconds, where the rounding evens out.
-const clock: () => number = typeof performance !== 'undefined' && typeof performance.now === 'function' ? () => performance.now() : () => Date.now();
+/** Not every browser gives audio worklets performance.now; Date.now only counts whole milliseconds. */
+const fineClock = typeof performance !== 'undefined' && typeof performance.now === 'function';
+const clock: () => number = fineClock ? () => performance.now() : () => Date.now();
 
 class DonkeyProcessor extends Base {
   private synth = new Synth(sampleRate);
   private quanta = 0;
   private stats: WorkletStats = { t: 'stats', voices: 0, mods: [0, 0, 0, 0, 0, 0, 0, 0], load: 0, cap: 0 };
-  private guard = new LoadGuard();
+  private guard = new LoadGuard(!fineClock);
   /** Milliseconds spent rendering, and samples rendered, since the last stats message. */
   private busy = 0;
   private frames = 0;

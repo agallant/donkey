@@ -127,7 +127,7 @@ export class Synth implements AllocHost {
     const cap = Math.max(0, Math.floor(n));
     const lower = cap > 0 && (this.voiceCap === 0 || cap < this.voiceCap);
     this.voiceCap = cap;
-    if (lower) this.alloc.shrink(Math.min(cap, this.params[P.voiceCount]));
+    if (lower) this.alloc.shrink();
   }
 
   /** Every voice: the poly pool, then any parts' mono lanes. */
@@ -161,7 +161,7 @@ export class Synth implements AllocHost {
       else if (prev === ArpMode.off) this.releaseDirect(this.arpedParts());
     }
     if (index === P.voiceCount && v < prev) {
-      this.alloc.shrink(v);
+      this.alloc.shrink();
     }
     if (index === P.arp.latch && v < 0.5) this.arp.unlatch();
     for (let q = 0; q < PART_COUNT; q++) {

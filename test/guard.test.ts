@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { GUARD, LoadGuard } from '../src/dsp/guard';
 import { MAX_VOICES } from '../src/dsp/params';
+import { PARAMS } from '../src/dsp/params';
 import { makeSynth, seededRandom } from './helpers';
+
+const paramIndex = (id: string) => PARAMS.findIndex((d) => d.id === id);
 
 const WINDOW = 0.032; // one stats message from the worklet
 
@@ -66,4 +69,26 @@ describe('overload protection', () => {
     for (let n = 80; n < 88; n++) s.noteOn(n, 1);
     expect(s.voices.filter((v) => v.gate).length).toBe(8);
   });
+
+  it('a whole-millisecond clock needs a reading past real time before it acts', () => {
+    const g = new LoadGuard(true);
+    // Up to a tenth too high for as long as it likes (a 10 ms buffer locked to the millisecond grid).
+    expect(run(g, 1.0, 10)).toBe(0);
+    expect(run(g, 1.2, 2)).toBe(6);
+    expect(new LoadGuard(false).coarse).toBe(false);
+  });
+
+  it('a limit keeps the poly voices it allows when a global mono voice holds voice 0', () => {
+    // Global Mono with Voices 1: part 2 plays Poly in the pool after the mono voice.
+    const s = makeSynth({ 'voice.mode': 1, 'voice.count': 1, 'osc2.on': 1, 'osc2.part': 1, 'part2.voice': 1 });
+    s.noteOn(60, 1);
+    const poly = s.voices.findIndex((v) => v.gate && v.partMask === 2);
+    expect(poly).toBe(1);
+    s.setVoiceCap(2);
+    expect(s.voices[1].gate).toBe(true);
+    s.setParam(paramIndex('voice.count'), 1);
+    expect(s.voices[1].gate).toBe(true);
+    expect(s.alloc.check()).toEqual([]);
+  });
 });
+

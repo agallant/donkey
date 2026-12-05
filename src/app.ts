@@ -37,6 +37,8 @@ export function startApp(root: HTMLElement): void {
 
   // ---- Audio engine, started on the first gesture --------------------------------------------
   let engine: Engine | null = null;
+  /** Overload protection on or off: kept here as well as in storage, so a change made while sound starts up (or with storage blocked) still holds. */
+  let guardOn = loadGuardSetting();
   let starting: Promise<Engine> | null = null;
   const queue: ((e: Engine) => void)[] = [];
   /** Pedal state the engine last received (it starts released). */
@@ -72,7 +74,7 @@ export function startApp(root: HTMLElement): void {
         // in the order they happened, then make sure the pedal ends up where the player left it.
         sentSustain = initialSustain;
         e.sustain(initialSustain);
-        e.guard(loadGuardSetting());
+        e.guard(guardOn);
         for (const fn of queue.splice(0)) fn(e);
         if (sentSustain !== perf.sustain) e.sustain(perf.sustain);
         scope.attach(e.fx.analyser);
@@ -232,7 +234,10 @@ export function startApp(root: HTMLElement): void {
     sink,
     (n, on) => keyboard.light(n, on),
     () => withEngine((e) => e.panic()),
-    (on) => engine?.guard(on),
+    (on) => {
+      guardOn = on;
+      engine?.guard(on);
+    },
   );
   const header = h(
     'header',

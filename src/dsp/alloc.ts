@@ -228,9 +228,12 @@ export class Allocator {
     } else this.playMono(group, note, velocity, 'arp', channel, bit);
   }
 
-  /** Fewer voices: the ones beyond the new count fade out. */
-  shrink(count: number): void {
-    for (let i = count; i < MAX_VOICES; i++) if (this.voices[i].gate) this.voices[i].release();
+  /**
+   * Fewer voices (Voices turned down, or an overload limit): the ones beyond the poly pool fade
+   * out. The pool's end, not the count itself, as a global mono voice keeps voice 0 to itself.
+   */
+  shrink(): void {
+    for (let i = this.pool()[1]; i < MAX_VOICES; i++) if (this.voices[i].gate) this.voices[i].release();
   }
 
   clear(hard: boolean): void {

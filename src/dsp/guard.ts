@@ -13,6 +13,13 @@ export const GUARD = {
   smooth: 0.5,
   /** Load (share of real time spent rendering) above which the guard starts counting. */
   high: 0.9,
+  /**
+   * The same, when the only clock is Date.now (whole milliseconds, as in audio worklets without
+   * performance.now). Audio is rendered in bursts tied to the device's buffer, often a whole
+   * number of milliseconds, so the rounding need not average out: a 10 ms buffer can read up to a
+   * tenth too high for as long as it likes. Only a reading past real time then counts.
+   */
+  highCoarse: 1.1,
   /** How long the load must stay above `high` before a step down, in seconds. */
   holdHigh: 1.5,
   /** Load below which the guard starts counting towards a step back up. */
@@ -32,6 +39,9 @@ export class LoadGuard {
   private over = 0;
   private under = 0;
 
+  /** @param coarse whether readings come from a whole-millisecond clock (see GUARD.highCoarse). */
+  constructor(readonly coarse = false) {}
+
   /**
    * One reading: `busy` seconds spent rendering `span` seconds of audio, with `sounding` voices
    * playing. Returns the voice limit to apply (0 for none).
@@ -45,7 +55,7 @@ export class LoadGuard {
       this.over = this.under = 0;
       return 0;
     }
-    if (this.load > GUARD.high) {
+    if (this.load > (this.coarse ? GUARD.highCoarse : GUARD.high)) {
       this.over += span;
       this.under = 0;
     } else if (this.load < GUARD.low) {
