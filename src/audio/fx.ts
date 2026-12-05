@@ -1,5 +1,7 @@
 // The effects rack, built from native Web Audio nodes (cheap on phones):
 // distortion → chorus → phaser → delay → reverb → EQ → compressor → volume → limiter.
+// A second input, `direct`, joins at the EQ: parts with less than full FX Send arrive there,
+// skipping the creative effects but keeping the tone shaping, dynamics and safety limiter.
 
 import { DIST_TYPES, syncBeats } from '../dsp/params';
 
@@ -354,6 +356,8 @@ class Compressor extends FxBlock {
 
 export class FxChain {
   readonly input: GainNode;
+  /** Sound that skips distortion to reverb (the part of each part outside its FX Send). */
+  readonly direct: GainNode;
   readonly analyser: AnalyserNode;
   private dist: Distortion;
   private chorus: Chorus;
@@ -369,6 +373,7 @@ export class FxChain {
     requestIr: (seconds: number, damp: number) => Promise<{ left: Float32Array; right: Float32Array }>,
   ) {
     this.input = ctx.createGain();
+    this.direct = ctx.createGain();
     this.dist = new Distortion(ctx);
     this.chorus = new Chorus(ctx);
     this.phaser = new Phaser(ctx);
@@ -389,6 +394,7 @@ export class FxChain {
     this.input.connect(this.dist.input);
     const blocks: FxBlock[] = [this.dist, this.chorus, this.phaser, this.delay, this.reverb, this.eq, this.comp];
     for (let i = 0; i < blocks.length - 1; i++) blocks[i].output.connect(blocks[i + 1].input);
+    this.direct.connect(this.eq.input);
     this.comp.output.connect(this.volume).connect(limiter).connect(this.analyser);
     limiter.connect(ctx.destination);
   }

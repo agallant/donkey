@@ -74,11 +74,15 @@ class DonkeyProcessor extends Base {
   }
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+    // Output 0 feeds the effects rack; output 1 is the share of each part outside its FX Send,
+    // which joins the chain after the reverb.
     const out = outputs[0];
     if (!out || out.length === 0) return true;
     const L = out[0];
     const R = out[1] ?? out[0];
-    this.synth.process(L, R, L.length);
+    const dry = outputs[1];
+    if (dry && dry.length > 0) this.synth.process(L, R, L.length, dry[0], dry[1] ?? dry[0]);
+    else this.synth.process(L, R, L.length);
     if (++this.quanta >= STATS_EVERY) {
       this.quanta = 0;
       this.postStats();

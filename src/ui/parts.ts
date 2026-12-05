@@ -25,7 +25,7 @@ export function partsPanel(store: Store): HTMLElement {
       'div',
       { class: 'part' },
       h('h3', { class: 'sheet-sub' }, g),
-      row(knob(store, `${k}.level`, { group: g }), knob(store, `${k}.pan`, { group: g }), toggle(store, `${k}.mute`, { group: g })),
+      row(knob(store, `${k}.level`, { group: g }), knob(store, `${k}.pan`, { group: g }), knob(store, `${k}.fx`, { group: g }), toggle(store, `${k}.mute`, { group: g })),
       row(
         knob(store, `${k}.lo`, { group: g, format: (v) => noteName(Math.round(v)) }),
         knob(store, `${k}.hi`, { group: g, format: (v) => noteName(Math.round(v)) }),
@@ -57,7 +57,7 @@ export function partsPanel(store: Store): HTMLElement {
     h(
       'div',
       { class: 'panel-body' },
-      h('p', { class: 'hint' }, 'Put oscillators in different parts to layer sounds or split the keyboard: give each part a key range, and a MIDI channel to play it from a controller. A part can have its own voice mode (a mono bass under a poly pad) and a Tone control (darker below centre, thinner above). Each part can play the keys directly, follow the shared arp, or run its own arp pattern, so different parts can play different patterns from the same keys. Part envelopes shape that part on top of the amp envelope.'),
+      h('p', { class: 'hint' }, 'Put oscillators in different parts to layer sounds or split the keyboard: give each part a key range, and a MIDI channel to play it from a controller. A part can have its own voice mode (a mono bass under a poly pad) a Tone control (darker below centre, thinner above), and an FX Send: how much of the part goes through the effects, so a bass can stay dry under a pad that swims in reverb (the rest skips straight to the EQ, compressor and master). Each part can play the keys directly, follow the shared arp, or run its own arp pattern, so different parts can play different patterns from the same keys. Part envelopes shape that part on top of the amp envelope.'),
       row(...assigns.map((a) => a.el)),
       ...sections,
     ),
