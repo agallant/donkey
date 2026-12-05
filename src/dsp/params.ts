@@ -377,6 +377,8 @@ function buildParams(): ParamDef[] {
     out.push(choice(`${k}.chan`, 'MIDI Ch', MIDI_CHANNELS, 0));
     out.push(choice(`${k}.voice`, 'Voices', PART_VOICES, 0));
     out.push(p(`${k}.tone`, 'Tone', 'lin', -1, 1, 0, { bipolar: true }));
+    // How much of the part goes through the effects rack; the rest goes straight to the EQ and master.
+    out.push(p(`${k}.fx`, 'FX Send', 'lin', 0, 1, 1));
     out.push(choice(`${k}.arp`, 'Arp', PART_ARPS, 1));
     // The part's own arp: a factory pattern (it sets the mode, step grid, gate and swing) at its own rate.
     out.push(choice(`${k}.pat`, 'Pattern', PATTERN_NAMES, 0));

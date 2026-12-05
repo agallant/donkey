@@ -125,7 +125,8 @@ export class Engine {
     this.ctx = ctx;
     this.node = node;
     this.fx = new FxChain(ctx, (s, d) => compute.ir(s, d, ctx.sampleRate));
-    node.connect(this.fx.input);
+    node.connect(this.fx.input, 0);
+    node.connect(this.fx.direct, 1);
     node.port.onmessage = (e: MessageEvent<FromWorklet>) => this.onStats?.(e.data);
     this.post({ t: 'patch', values: values.slice() });
     this.fx.update(this.read);
@@ -150,7 +151,7 @@ export class Engine {
       const resumed = ctx.resume();
       await ctx.audioWorklet.addModule(workletUrl);
       await resumed;
-      const node = new AudioWorkletNode(ctx, 'donkey', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+      const node = new AudioWorkletNode(ctx, 'donkey', { numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [2, 2] });
       return new Engine(ctx, node, compute, values);
     } catch (err) {
       // Release the audio device before the next attempt makes another context.

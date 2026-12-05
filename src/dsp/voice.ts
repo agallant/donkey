@@ -19,6 +19,7 @@ import {
   OSC_COUNT,
   OSC_TYPE,
   PARAMS,
+  PART_COUNT,
   PITCH_MOD_RANGE,
   SOURCES,
   SHAPE,
@@ -99,6 +100,8 @@ export class Voice {
   private alternate = 1;
   private drift = 0;
   private ampPrev = 0;
+  /** FX send at the end of the last block (-1: none yet, start at the current one). */
+  private sendPrev = -1;
   private noiseLp = 0;
   /** Part Tone filter state for the noise source. */
   private noiseTone = 0;
@@ -165,6 +168,7 @@ export class Voice {
     for (let l = 0; l < LFO_COUNT; l++) this.lfos[l].reset(p[P.lfo[l].phase]);
     if (!wasActive) {
       this.ampPrev = 0;
+      this.sendPrev = -1;
       for (const f of this.filters) f.reset();
     }
     for (let o = 0; o < OSC_COUNT; o++) {
@@ -206,8 +210,28 @@ export class Voice {
     this.mod.fill(0);
   }
 
-  /** Renders n (≤ BLOCK) samples and adds them to outL/outR at offset. */
-  render(host: VoiceHost, outL: Float32Array, outR: Float32Array, offset: number, n: number): void {
+  /**
+   * The share of this voice that goes through the effects: its parts' FX Send. Parts with different
+   * sends get voices of their own (see Synth), so this is one part's value except in a mono voice
+   * shared by parts, where the sends are averaged by part level.
+   */
+  fxSend(p: Float32Array): number {
+    let sum = 0;
+    let weight = 0;
+    for (let q = 0; q < PART_COUNT; q++) {
+      if (!(this.partMask & (1 << q))) continue;
+      const w = p[P.part[q].level] + 1e-3;
+      sum += p[P.part[q].fx] * w;
+      weight += w;
+    }
+    return weight > 0 ? sum / weight : 1;
+  }
+
+  /**
+   * Renders n (≤ BLOCK) samples and adds them to outL/outR at offset. With dry buffers, the share
+   * of the voice outside its FX Send goes to dryL/dryR (the path that skips the effects) instead.
+   */
+  render(host: VoiceHost, outL: Float32Array, outR: Float32Array, offset: number, n: number, dryL?: Float32Array, dryR?: Float32Array): void {
     const p = host.params;
     const norm = host.norm;
     const sr = host.sr;
@@ -596,6 +620,11 @@ export class Voice {
     pan = pan < -1 ? -1 : pan > 1 ? 1 : pan;
     const pl = Math.min(1, 1 - pan);
     const pr = Math.min(1, 1 + pan);
+    const s1 = this.fxSend(p);
+    const s0 = this.sendPrev < 0 ? s1 : this.sendPrev;
+    this.sendPrev = s1;
+    // Everything goes through the effects unless a part sends less (or there is nowhere else to go).
+    const split = dryL !== undefined && dryR !== undefined && (s0 < 1 || s1 < 1);
     // Piecewise-linear between the amp envelope's sub-block points.
     const seg = n / AMP_STEPS;
     let a0 = this.ampPrev;
@@ -612,8 +641,19 @@ export class Voice {
       const a = a1 + (a0 - a1) * ((segEnd - (i + 1)) / seg);
       const l = parallel ? sc.f1L[i] + sc.f2L[i] : sc.f2L[i];
       const r = parallel ? sc.f1R[i] + sc.f2R[i] : sc.f2R[i];
-      outL[offset + i] += (l + sc.dL[i]) * a * pl;
-      outR[offset + i] += (r + sc.dR[i]) * a * pr;
+      const yl = (l + sc.dL[i]) * a * pl;
+      const yr = (r + sc.dR[i]) * a * pr;
+      if (split) {
+        // The send glides across the block so moving it doesn't click.
+        const s = s0 + (s1 - s0) * ((i + 1) / n);
+        outL[offset + i] += yl * s;
+        outR[offset + i] += yr * s;
+        dryL![offset + i] += yl * (1 - s);
+        dryR![offset + i] += yr * (1 - s);
+      } else {
+        outL[offset + i] += yl;
+        outR[offset + i] += yr;
+      }
     }
     this.ampPrev = ampEnd;
 

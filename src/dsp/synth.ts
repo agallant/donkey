@@ -313,10 +313,30 @@ export class Synth implements VoiceHost {
   /**
    * A part joining the shared arp picks up the note of that key the arp is already sounding: a tied
    * or held step wouldn't start it again, so the part would otherwise stay silent until the next one.
+   * It joins a voice only in its own voice group (and, in the poly pool, with its own FX Send); with
+   * none there, it starts its own voice for the step.
    */
   private joinSharedNote(note: number, channel: number, bit: number): void {
-    for (const h of this.stack) if (h.source === 'arp' && h.note === note && h.channel === channel) h.partMask |= bit;
-    for (const v of this.voices) if (v.gate && v.source === 'arp' && v.note === note && v.channel === channel) v.partMask |= bit;
+    const q = 31 - Math.clz32(bit);
+    const group = this.partGroup(q);
+    const same = (h: { source: NoteSource; note: number; channel: number }) => h.source === 'arp' && h.note === note && h.channel === channel;
+    let velocity = -1;
+    for (const h of this.stack) if (same(h)) velocity = h.velocity;
+    for (const v of this.voices) if (v.gate && same(v)) velocity = v.velocity;
+    if (velocity < 0) return; // the arp isn't sounding this key
+    if (group === POLY) {
+      for (const v of this.voices) {
+        if (v.gate && v.group === POLY && same(v) && this.sameSend(v.partMask, bit)) {
+          v.partMask |= bit;
+          return;
+        }
+      }
+      this.playPoly(note, velocity, 'arp', channel, bit);
+      return;
+    }
+    const entry = this.stack.find((h) => h.group === group && same(h));
+    if (entry) entry.partMask |= bit; // syncMono adds it to the sounding voice
+    else this.playMono(group, note, velocity, 'arp', channel, bit);
   }
 
   /** Lets go of the keys held directly (or from the shared arp) on these parts, which now take their notes from elsewhere. */
@@ -417,15 +437,32 @@ export class Synth implements VoiceHost {
   private play(note: number, velocity: number, source: NoteSource = 'arp', channel = 0): void {
     const mask = this.partMask(note, source, channel);
     if (mask === 0) return;
-    // Split the parts into voice groups; each group plays the note its own way.
-    const masks = new Map<number, number>();
-    for (let q = 0; q < PART_COUNT; q++) if (mask & (1 << q)) masks.set(this.partGroup(q), (masks.get(this.partGroup(q)) ?? 0) | (1 << q));
+    // Split the parts into voice groups; each group plays the note its own way. In the poly pool,
+    // parts with different FX Sends also get voices of their own, as a voice has one send.
+    const masks = new Map<string, { group: number; mask: number }>();
+    for (let q = 0; q < PART_COUNT; q++) {
+      if (!(mask & (1 << q))) continue;
+      const group = this.partGroup(q);
+      const key = group === POLY ? `p${this.params[P.part[q].fx]}` : `m${group}`;
+      const entry = masks.get(key) ?? masks.set(key, { group, mask: 0 }).get(key)!;
+      entry.mask |= 1 << q;
+    }
     this.alternate = -this.alternate;
-    for (const [group, groupMask] of masks) {
+    for (const { group, mask: groupMask } of masks.values()) {
       if (group === POLY) this.playPoly(note, velocity, source, channel, groupMask);
       else this.playMono(group, note, velocity, source, channel, groupMask);
     }
     this.lastNote = note;
+  }
+
+  /** The FX Send of a set of parts (by its first part; poly voices only hold parts with one send). */
+  private sendOf(mask: number): number {
+    for (let q = 0; q < PART_COUNT; q++) if (mask & (1 << q)) return this.params[P.part[q].fx];
+    return 1;
+  }
+
+  private sameSend(a: number, b: number): boolean {
+    return this.sendOf(a) === this.sendOf(b);
   }
 
   private playPoly(note: number, velocity: number, source: NoteSource, channel: number, mask: number): void {
@@ -435,8 +472,9 @@ export class Synth implements VoiceHost {
     let voice: Voice | undefined;
     for (let i = start; i < end; i++) {
       const v = this.voices[i];
-      // Another MIDI channel's note on the same key is a different note.
-      if (v.active && v.note === note && v.channel === channel && v.source === source) {
+      // Another MIDI channel's note on the same key is a different note, and parts with another
+      // FX Send play it on a voice of their own.
+      if (v.active && v.note === note && v.channel === channel && v.source === source && this.sameSend(v.partMask, mask)) {
         voice = v;
         break;
       }
@@ -638,10 +676,16 @@ export class Synth implements VoiceHost {
 
   // ---- Audio ------------------------------------------------------------------------------
 
-  /** Renders n samples into outL/outR (overwriting them). */
-  process(outL: Float32Array, outR: Float32Array, n: number): void {
+  /**
+   * Renders n samples into outL/outR (overwriting them). With dryL/dryR, the share of each part
+   * outside its FX Send is written there instead (the path around the effects); without them,
+   * everything goes to outL/outR.
+   */
+  process(outL: Float32Array, outR: Float32Array, n: number, dryL?: Float32Array, dryR?: Float32Array): void {
     outL.fill(0, 0, n);
     outR.fill(0, 0, n);
+    dryL?.fill(0, 0, n);
+    dryR?.fill(0, 0, n);
     const p = this.params;
     const a = this.arpSettings;
     this.fillArp();
@@ -658,11 +702,17 @@ export class Synth implements VoiceHost {
         const beats = syncBeats(p[lp.sync]);
         lfo.advance(dt, beats > 0 ? p[P.tempo] / 60 / beats : p[lp.rate]);
       }
-      for (const v of this.voices) if (v.active) v.render(this, outL, outR, off, len);
+      for (const v of this.voices) if (v.active) v.render(this, outL, outR, off, len, dryL, dryR);
     }
     for (let i = 0; i < n; i++) {
       outL[i] *= OUTPUT_GAIN;
       outR[i] *= OUTPUT_GAIN;
+    }
+    if (dryL && dryR) {
+      for (let i = 0; i < n; i++) {
+        dryL[i] *= OUTPUT_GAIN;
+        dryR[i] *= OUTPUT_GAIN;
+      }
     }
   }
 }
