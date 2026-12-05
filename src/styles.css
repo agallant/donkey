@@ -335,6 +335,33 @@ input {
   color: var(--accent);
 }
 
+.rec {
+  /* 6:1 against the button; the same width whatever it shows (●, 0:00 up to 10:00, …), so
+     recording never shifts or crowds the rest of the bar. */
+  color: #ff8080;
+  white-space: nowrap;
+  width: 44px;
+  overflow: hidden;
+}
+
+.perform-bar .rec.on {
+  border-color: #ff8080;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+a.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.take-audio {
+  width: 100%;
+  margin-bottom: 8px;
+}
+
 .load-mini {
   display: none;
   font-size: 12px;
@@ -1254,6 +1281,19 @@ input {
 @media (max-width: 400px) {
   .top .knob {
     display: none;
+  }
+}
+
+/* Narrow phones: tighten the keyboard bar so Record, the load and Hide all fit. */
+@media (max-width: 420px) {
+  .perform-bar {
+    gap: 3px;
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+  .perform-bar .btn:not(.btn-icon),
+  .perform-bar .toggle {
+    padding: 0 9px;
   }
 }
 

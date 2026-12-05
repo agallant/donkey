@@ -49,6 +49,8 @@ that ties them together. No server, no account: everything runs and stays on you
   "surprise me" randomizer that stays musical: it can mutate the current sound by an amount you
   choose or roll a new one, limited to the oscillators, filters, envelopes, matrix, effects and/or the
   sequence (long-press the 🎲 for its settings).
+- **Record a take**: the ● button in the keyboard bar records what you hear (after the effects) to
+  a 24-bit WAV, up to 10 minutes; listen back, then share it (where the browser can) or save it.
 - **Load meter and overload protection**: the synth's load shows under the voice count. If a slow
   device stays near its limit for a while, the voice limit drops a step until there's room again
   (turn it off under About → Performance).

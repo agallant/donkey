@@ -6,6 +6,7 @@ import { CLASSIC_INDEX, HARMONICS, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, add
 import { type AdditiveSpec, additiveSpec } from '../dsp/wavetables';
 import { FxChain } from './fx';
 import type { FromCompute, FromWorklet, ToCompute, ToWorklet, WorkletStats } from './messages';
+import { Recorder } from './recorder';
 import workletUrl from './worklet.ts?worker&url';
 
 const TABLE_PARAMS = Array.from({ length: OSC_COUNT }, (_, i) => pi(`osc${i + 1}.table`));
@@ -53,10 +54,10 @@ export class Compute {
     return w;
   }
 
-  private ask(job: ToCompute): Promise<FromCompute> {
+  private ask(job: ToCompute, transfer: Transferable[] = []): Promise<FromCompute> {
     return new Promise((resolve, reject) => {
       this.pending.set(job.id, { resolve, reject });
-      this.ensureWorker().postMessage(job);
+      this.ensureWorker().postMessage(job, transfer);
     });
   }
 
@@ -102,6 +103,12 @@ export class Compute {
   async ir(seconds: number, damp: number, sampleRate: number): Promise<{ left: Float32Array; right: Float32Array }> {
     const m = await this.ask({ t: 'ir', id: this.nextId++, seconds, damp, sampleRate });
     return m as Extract<FromCompute, { t: 'ir' }>;
+  }
+
+  /** Encodes a recorded take as a WAV file in the background. The chunks are handed over (and emptied here). */
+  async wav(left: Float32Array[], right: Float32Array[], sampleRate: number): Promise<ArrayBuffer> {
+    const m = await this.ask({ t: 'wav', id: this.nextId++, left, right, sampleRate }, [...left, ...right].map((c) => c.buffer));
+    return (m as Extract<FromCompute, { t: 'wav' }>).data;
   }
 }
 
@@ -263,6 +270,11 @@ export class Engine {
   panic(): void {
     this.post({ t: 'panic' });
   }
+  /** Starts recording what plays. */
+  record(): Recorder {
+    return new Recorder(this.ctx, this.fx.master);
+  }
+
   /** Overload protection on or off. */
   guard(on: boolean): void {
     this.post({ t: 'guard', on });

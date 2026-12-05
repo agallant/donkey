@@ -128,3 +128,50 @@ class DonkeyProcessor extends Base {
 }
 
 registerProcessor('donkey', DonkeyProcessor);
+
+const CHUNK = 8192; // frames per message to the main thread (~170 ms at 48 kHz)
+
+/** Taps the master output while a take is recording (see recorder.ts) and passes it on in chunks. */
+class RecorderProcessor extends Base {
+  private l = new Float32Array(CHUNK);
+  private r = new Float32Array(CHUNK);
+  private n = 0;
+  private on = true;
+
+  constructor() {
+    super();
+    this.port.onmessage = () => {
+      // 'stop': send what's left, then say the take is complete.
+      this.flush();
+      this.on = false;
+      this.port.postMessage({ done: true });
+    };
+  }
+
+  process(inputs: Float32Array[][]): boolean {
+    if (!this.on) return false;
+    const input = inputs[0];
+    const L = input?.[0];
+    const R = input?.[1] ?? L;
+    // An input with no channels is silent (nothing reaching it yet): keep time with zeros.
+    const len = L ? L.length : 128;
+    for (let i = 0; i < len; i++) {
+      this.l[this.n] = L ? L[i] : 0;
+      this.r[this.n] = R ? R[i] : 0;
+      if (++this.n === CHUNK) this.flush();
+    }
+    return true;
+  }
+
+  private flush(): void {
+    if (this.n === 0) return;
+    const l = this.n === CHUNK ? this.l : this.l.slice(0, this.n);
+    const r = this.n === CHUNK ? this.r : this.r.slice(0, this.n);
+    this.port.postMessage({ l, r }, [l.buffer, r.buffer]);
+    this.l = new Float32Array(CHUNK);
+    this.r = new Float32Array(CHUNK);
+    this.n = 0;
+  }
+}
+
+registerProcessor('donkey-recorder', RecorderProcessor);

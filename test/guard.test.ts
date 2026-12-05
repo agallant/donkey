@@ -86,6 +86,13 @@ describe('overload protection', () => {
     expect(poly).toBe(1);
     s.setVoiceCap(2);
     expect(s.voices[1].gate).toBe(true);
+    expect(s.alloc.check()).toEqual([]);
+  });
+
+  it('turning Voices down keeps the poly voice after a global mono voice', () => {
+    const s = makeSynth({ 'voice.mode': 1, 'voice.count': 2, 'osc2.on': 1, 'osc2.part': 1, 'part2.voice': 1 });
+    s.noteOn(60, 1);
+    expect(s.voices[1].gate && s.voices[1].partMask === 2).toBe(true);
     s.setParam(paramIndex('voice.count'), 1);
     expect(s.voices[1].gate).toBe(true);
     expect(s.alloc.check()).toEqual([]);

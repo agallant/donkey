@@ -3,6 +3,7 @@
 import { CLASSIC_INDEX, HARMONICS } from '../dsp/params';
 import { buildAdditive, buildTable } from '../dsp/wavetables';
 import { impulseResponse } from '../dsp/reverb';
+import { encodeWav } from './wav';
 import type { FromCompute, ToCompute } from './messages';
 
 const scope = self as unknown as {
@@ -29,6 +30,11 @@ scope.onmessage = (e) => {
     } else if (m.t === 'ir') {
       const { left, right } = impulseResponse(m.seconds, m.damp, m.sampleRate);
       scope.postMessage({ t: 'ir', id: m.id, left, right }, [left.buffer, right.buffer]);
+    } else if (m.t === 'wav') {
+      const chunks = (x: unknown): x is Float32Array[] => Array.isArray(x) && x.every((c) => c instanceof Float32Array);
+      if (!chunks(m.left) || !chunks(m.right) || m.left.length !== m.right.length || !(m.sampleRate >= 8000 && m.sampleRate <= 384000)) throw new Error('Bad take');
+      const data = encodeWav(m.left, m.right, m.sampleRate);
+      scope.postMessage({ t: 'wav', id: m.id, data }, [data]);
     } else {
       throw new Error('Unknown job');
     }

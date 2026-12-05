@@ -36,10 +36,12 @@ export type FromWorklet = WorkletStats;
 export type ToCompute =
   | { t: 'table'; id: number; index: number }
   | { t: 'additive'; id: number; a: number[]; b: number[]; tilt: number; oddEven: number }
-  | { t: 'ir'; id: number; seconds: number; damp: number; sampleRate: number };
+  | { t: 'ir'; id: number; seconds: number; damp: number; sampleRate: number }
+  | { t: 'wav'; id: number; left: Float32Array[]; right: Float32Array[]; sampleRate: number };
 
 export type FromCompute =
   | { t: 'table'; id: number; index: number; data: Float32Array }
   | { t: 'additive'; id: number; data: Float32Array }
   | { t: 'ir'; id: number; left: Float32Array; right: Float32Array }
+  | { t: 'wav'; id: number; data: ArrayBuffer }
   | { t: 'error'; id: number; message: string };

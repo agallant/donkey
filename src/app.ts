@@ -11,6 +11,8 @@ import { knob } from './ui/controls';
 import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
 import { loadGuardSetting, performancePanel } from './ui/performance';
+import { TakeSheet, formatSeconds, takeFileName } from './ui/take';
+import type { Recorder } from './audio/recorder';
 import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
 import { ExpressionMirror, loadMidiSettings, midiSettingsPanel } from './ui/midi';
@@ -41,6 +43,8 @@ export function startApp(root: HTMLElement): void {
   let guardOn = loadGuardSetting();
   let starting: Promise<Engine> | null = null;
   const queue: ((e: Engine) => void)[] = [];
+  /** Called when sound fails to start, for anything waiting on it to put itself back. */
+  const onStartFail: (() => void)[] = [];
   /** Pedal state the engine last received (it starts released). */
   let sentSustain = false;
   const perf = { bend: 0, wheel: 0, pressure: 0, aux: 0, xy: [0.5, 0.5, 0.5, 0.5], sustain: false };
@@ -107,6 +111,7 @@ export function startApp(root: HTMLElement): void {
         starting = null;
         // Drop what was waiting; the next tap retries from scratch.
         queue.length = 0;
+        for (const fn of onStartFail) fn();
         statusEl.textContent = 'Sound could not start. Tap to retry.';
         console.warn('Audio failed to start', err);
       },
@@ -382,6 +387,76 @@ export function startApp(root: HTMLElement): void {
   const holdBtn = h('button', { type: 'button', class: 'toggle', 'aria-pressed': 'false' }, 'Hold');
   holdBtn.addEventListener('click', () => sink.sustain(!perf.sustain));
   const hideBtn = h('button', { type: 'button', class: 'btn', 'aria-expanded': 'true' }, 'Hide');
+  // Recording: what plays (after the effects and limiter) becomes a WAV take.
+  const takes = new TakeSheet();
+  const recBtn = h('button', { type: 'button', class: 'btn btn-icon rec', 'aria-label': 'Record', 'aria-pressed': 'false' }, '●') as HTMLButtonElement;
+  // idle → starting (sound starting up) → recording → saving (the take is being encoded) → idle.
+  let recState: 'idle' | 'starting' | 'recording' | 'saving' = 'idle';
+  let recorder: Recorder | null = null;
+  let recTimer = 0;
+  const showRec = () => {
+    const busy = recState === 'starting' || recState === 'recording';
+    recBtn.classList.toggle('on', busy);
+    recBtn.setAttribute('aria-pressed', String(busy));
+    recBtn.setAttribute('aria-label', recState === 'saving' ? 'Saving the take' : busy ? 'Stop recording' : 'Record');
+    recBtn.disabled = recState === 'saving';
+    if (recState === 'idle') recBtn.textContent = '●';
+    else if (recState === 'saving') recBtn.textContent = '…';
+    else if (recState === 'starting') recBtn.textContent = '0:00';
+  };
+  // Sound failed to start: the take it was waiting for never began, so the next tap records.
+  onStartFail.push(() => {
+    if (recState !== 'starting') return;
+    recState = 'idle';
+    showRec();
+  });
+  const stopRecording = async () => {
+    const r = recorder;
+    if (!r || recState !== 'recording') return;
+    recorder = null;
+    recState = 'saving';
+    clearInterval(recTimer);
+    showRec();
+    try {
+      const take = await r.stop((left, right, sr) => compute.wav(left, right, sr));
+      takes.show(take, takeFileName(store.name, new Date()));
+    } catch {
+      takes.fail();
+    } finally {
+      recState = 'idle';
+      showRec();
+    }
+  };
+  recBtn.addEventListener('click', () => {
+    if (recState === 'recording') {
+      void stopRecording();
+      return;
+    }
+    if (recState === 'starting') {
+      // Tapped again while sound was still starting: never mind.
+      recState = 'idle';
+      showRec();
+      return;
+    }
+    if (recState !== 'idle') return;
+    recState = 'starting';
+    showRec();
+    withEngine((e) => {
+      if (recState !== 'starting') return;
+      const started = e.record();
+      recorder = started;
+      recState = 'recording';
+      // Only this take's own limit stops it.
+      started.onLimit = () => {
+        if (recorder === started) void stopRecording();
+      };
+      showRec();
+      // While recording, the button shows the take's length; tapping it stops.
+      recTimer = window.setInterval(() => {
+        if (recorder === started) recBtn.textContent = formatSeconds(started.seconds);
+      }, 250);
+    });
+  });
   const perform = h(
     'section',
     { class: 'perform', 'aria-label': 'Keyboard' },
@@ -393,6 +468,7 @@ export function startApp(root: HTMLElement): void {
       h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Octave up', onclick: () => setOctave(keyboard.octave + 1) }, '+'),
       holdBtn,
       h('button', { type: 'button', class: 'btn', onclick: () => withEngine((e) => e.panic()) }, 'Panic'),
+      recBtn,
       h('span', { class: 'spacer' }),
       loadMini,
       hideBtn,
@@ -418,7 +494,7 @@ export function startApp(root: HTMLElement): void {
 
   const releaseKeys = computerKeyboard(sink, () => keyboard.octave, setOctave, (n, on) => keyboard.light(n, on));
 
-  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog);
+  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog);
   const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
   select(start);
 
