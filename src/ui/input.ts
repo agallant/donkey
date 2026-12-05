@@ -96,6 +96,7 @@ export async function connectMidi(
   light: (n: number, on: boolean) => void,
   onStatus: (s: MidiStatus) => void,
   settings: () => MidiSettings = () => DEFAULT_MIDI_SETTINGS,
+  learned?: (cc: number, value: number) => boolean,
 ): Promise<void> {
   const nav = navigator as Navigator & { requestMIDIAccess?: (o?: { sysex?: boolean }) => Promise<MIDIAccess> };
   if (!nav.requestMIDIAccess) {
@@ -120,7 +121,7 @@ export async function connectMidi(
       live.add(input.id);
       let parser = parsers.get(input.id);
       if (!parser) {
-        parser = new MidiParser(sink, light, settings);
+        parser = new MidiParser(sink, light, settings, learned);
         parsers.set(input.id, parser);
       }
       const mine = parser;

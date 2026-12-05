@@ -1349,3 +1349,35 @@ a.btn {
 .midi-settings .input {
   min-height: 44px;
 }
+
+/* ---- MIDI learn ------------------------------------------------------------------------------ */
+
+.midi-learn .knob[data-param] {
+  outline: 1px dashed var(--accent-2);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.midi-learn .knob.learn-target {
+  outline: 2px solid var(--accent-2);
+}
+
+.learn-bar {
+  z-index: 20;
+  width: min(440px, calc(100vw - 24px));
+  justify-content: space-between;
+}
+
+.learn-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+
+.learn-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+}

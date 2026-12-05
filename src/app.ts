@@ -1,7 +1,7 @@
 // Wires the store, audio engine and UI together.
 
 import { Compute, Engine } from './audio/engine';
-import { CLASSIC_INDEX } from './dsp/params';
+import { CLASSIC_INDEX, pi } from './dsp/params';
 import { Library } from './presets/library';
 import type { Patch } from './presets/patch';
 import { PresetBrowser } from './ui/browser';
@@ -11,12 +11,14 @@ import { knob } from './ui/controls';
 import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
 import { loadGuardSetting, performancePanel } from './ui/performance';
+import { learnBar, learnPanel } from './ui/learnbar';
+import { MidiLearn } from './ui/midilearn';
 import { SoundTableSheet } from './ui/soundtable';
 import { TakeSheet, formatSeconds, takeFileName } from './ui/take';
 import type { Recorder } from './audio/recorder';
 import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
-import { ExpressionMirror, loadMidiSettings, midiSettingsPanel } from './ui/midi';
+import { ExpressionMirror, type MidiSettings, loadMidiSettings, midiSettingsPanel } from './ui/midi';
 import { storage } from './ui/storage';
 import { ModMap, setModMap } from './ui/modmap';
 import { Store } from './ui/store';
@@ -241,6 +243,9 @@ export function startApp(root: HTMLElement): void {
     else return;
     e.preventDefault();
   });
+  const midiSettings = loadMidiSettings();
+  // MIDI learn: hardware controls tied to knobs (only offered once a MIDI device is connected).
+  const midiLearn = new MidiLearn((id, v) => store.set(pi(id), v), () => midiSettings.auxCc);
   const aboutDialog = buildAbout(
     sink,
     (n, on) => keyboard.light(n, on),
@@ -249,7 +254,13 @@ export function startApp(root: HTMLElement): void {
       guardOn = on;
       engine?.guard(on);
     },
+    midiSettings,
+    midiLearn,
   );
+  aboutDialog.addEventListener('learn', () => {
+    aboutDialog.close();
+    midiLearn.setActive(true);
+  });
   const header = h(
     'header',
     { class: 'top' },
@@ -502,7 +513,7 @@ export function startApp(root: HTMLElement): void {
 
   const releaseKeys = computerKeyboard(sink, () => keyboard.octave, setOctave, (n, on) => keyboard.light(n, on));
 
-  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog);
+  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog, learnBar(midiLearn, root));
   const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
   select(start);
 
@@ -528,13 +539,22 @@ export function startApp(root: HTMLElement): void {
   compute.peekTable(CLASSIC_INDEX);
 }
 
-function buildAbout(sink: InputSink, light: (n: number, on: boolean) => void, panic: () => void, setGuard: (on: boolean) => void): HTMLDialogElement {
-  const midiSettings = loadMidiSettings();
+function buildAbout(
+  sink: InputSink,
+  light: (n: number, on: boolean) => void,
+  panic: () => void,
+  setGuard: (on: boolean) => void,
+  midiSettings: MidiSettings,
+  learn: MidiLearn,
+): HTMLDialogElement {
+  const learnSection = learnPanel(learn, () => dialog.dispatchEvent(new Event('learn')));
+  learnSection.hidden = true;
   const midiStatus = h('p', { class: 'hint', role: 'status' }, 'Connect a USB or Bluetooth MIDI keyboard, then press Connect.');
   const showMidi = (s: MidiStatus) => {
     if (s.state === 'unsupported') midiStatus.textContent = 'This browser has no Web MIDI (iPhone and iPad Safari don’t). Use the on-screen keys.';
     else if (s.state === 'denied') midiStatus.textContent = `MIDI access was refused: ${s.error}`;
     else midiStatus.textContent = s.inputs.length ? `Listening to: ${s.inputs.join(', ')}` : 'MIDI is on, but no devices are connected yet.';
+    learnSection.hidden = s.state !== 'ready';
   };
   const dialog: HTMLDialogElement = h(
     'dialog',
@@ -545,9 +565,10 @@ function buildAbout(sink: InputSink, light: (n: number, on: boolean) => void, pa
       { class: 'sheet-body prose' },
       h('p', {}, 'A polyphonic wavetable synthesizer: four morphing oscillators with unison and warp, two multimode filters, four envelopes, four LFOs, a 16-slot modulation matrix, XY pads, an arpeggiator and an effects rack.'),
       h('h3', { class: 'sheet-sub' }, 'MIDI'),
-      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: () => void connectMidi(sink, light, showMidi, () => midiSettings) }, 'Connect MIDI'), h('button', { type: 'button', class: 'btn', onclick: panic }, 'All notes off')),
+      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: () => void connectMidi(sink, light, showMidi, () => midiSettings, (cc, v) => learn.handle(cc, v)) }, 'Connect MIDI'), h('button', { type: 'button', class: 'btn', onclick: panic }, 'All notes off')),
       midiStatus,
       midiSettingsPanel(midiSettings),
+      learnSection,
       h('h3', { class: 'sheet-sub' }, 'Playing'),
       h(
         'ul',

@@ -63,6 +63,8 @@ that ties them together. No server, no account: everything runs and stays on you
   extras: polyphonic aftertouch, **MPE** (per-note pitch, pressure and CC74 slide) and one mappable
   **Aux** controller such as a ribbon (set under About). Patches can use Pressure, Slide and Aux in
   the mod matrix; they rest at zero, so every patch still plays on a plain keyboard.
+  With a MIDI device connected, **MIDI learn** (under About) ties its knobs and faders to any
+  knob on screen: tap a knob, move a control. Pairings stay on the device for every patch.
 
 ## Install it
 

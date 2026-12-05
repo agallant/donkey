@@ -100,6 +100,8 @@ export class MidiParser {
     private sink: InputSink,
     private light: (n: number, on: boolean) => void,
     private settings: () => MidiSettings,
+    /** Controllers without a fixed meaning go here first (MIDI learn); true if it used one. */
+    private learned: (cc: number, value: number) => boolean = () => false,
   ) {}
 
   /** Whether the controller is in MPE mode right now. */
@@ -253,6 +255,7 @@ export class MidiParser {
     }
     const aux = this.settings().auxCc;
     if (aux > 0 && cc === aux) this.sink.aux(v / 127);
+    else this.learned(cc, v);
   }
 
   /** Data entry for the selected registered parameter. */

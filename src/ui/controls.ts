@@ -58,6 +58,7 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
     'div',
     {
       class: `knob${opts.small ? ' knob-sm' : ''}`,
+      'data-param': id,
       role: 'slider',
       tabindex: 0,
       'aria-labelledby': labelId,
