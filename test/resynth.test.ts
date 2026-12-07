@@ -78,6 +78,22 @@ describe('custom wavetables from a sound', () => {
     }
   });
 
+  it('the last frames find the pitch the end of the sound has', () => {
+    // 70 ms at 200 Hz, then 30 ms at 400 Hz (phase-continuous): the end must not read as two cycles.
+    const ph = (t: number) => (t < 0.07 ? 200 * t : 200 * 0.07 + 400 * (t - 0.07));
+    const s = analyse(tone(0.1, (t) => 0.8 * Math.sin(2 * Math.PI * ph(t))), SR);
+    expect(amp(s, FRAMES - 1, 1)).toBeGreaterThan(0.9);
+    expect(amp(s, FRAMES - 1, 2)).toBeLessThan(0.05);
+  });
+
+  it('frames still move through a short sound with no pitch', () => {
+    // 30 ms of a curve with no repeating cycle.
+    const s = analyse(tone(0.03, (t) => (t / 0.03) ** 3), SR);
+    let diff = 0;
+    for (let i = 0; i < USER_HARMONICS * 2; i++) diff += Math.abs(s[i] - s[(FRAMES - 1) * USER_HARMONICS * 2 + i]);
+    expect(diff).toBeGreaterThan(0.1);
+  });
+
   it('lines frames up even when the fundamental is missing', () => {
     // 750 Hz and 1125 Hz: a 375 Hz cycle with nothing at 375 Hz. The second half starts elsewhere in it.
     const pair = (t: number) => 0.4 * Math.sin(2 * Math.PI * 750 * t) + 0.4 * Math.sin(2 * Math.PI * 1125 * t + 1);

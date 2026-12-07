@@ -52,6 +52,26 @@ export function detectPeriod(x: Float32Array, at: number, sr: number): number {
   return tau + (den > 0 ? (0.5 * (a - c)) / den : 0);
 }
 
+/**
+ * The cycle length around read point `at`: first from `at` onwards, as far as the sound allows;
+ * then, where that is too little to go on (near the end), from ever longer windows that end
+ * where the sound does, so the pitch found is still the one this part of the sound has.
+ */
+function periodNear(x: Float32Array, at: number, sr: number): number {
+  const p = detectPeriod(x, at, sr);
+  if (p > 0) return p;
+  const longest = Math.min(x.length, 2 * Math.floor(sr / 30) + 2048);
+  for (const span of [1024, 2048, 4096, longest]) {
+    const len = Math.min(span, longest);
+    const start = Math.max(0, Math.min(at, x.length - len));
+    // A view that stops at the window's end, so detection looks no further.
+    const q = detectPeriod(x.subarray(0, start + len), start, sr);
+    if (q > 0) return q;
+    if (len === longest) break;
+  }
+  return 0;
+}
+
 const read = (x: Float32Array, pos: number) => {
   const i = Math.floor(pos);
   if (i < 0 || i + 1 >= x.length) return i >= 0 && i < x.length ? x[i] : 0;
@@ -82,15 +102,13 @@ export function analyse(input: Float32Array, sr: number): Float32Array {
   const re = new Float64Array(TABLE_SIZE);
   const im = new Float64Array(TABLE_SIZE);
   const fade = TABLE_SIZE / 8;
-  // Pitch detection needs a window of up to two of the longest cycles plus 2048 samples. Near the
-  // end of the sound it looks at the last such window instead, so every frame gets a full one.
-  const detectSpan = Math.min(x.length, 2 * Math.floor(sr / 30) + 2048);
   for (let f = 0; f < FRAMES; f++) {
     // Read points spread from the start to the end of the sound, short or long.
     const want = Math.floor((x.length * f) / (FRAMES - 1));
-    let period = detectPeriod(x, Math.min(want, x.length - detectSpan), sr);
-    // No clear pitch (noise, a chord): treat a stretch of the sound as the cycle.
-    if (!(period > 0)) period = Math.min(TABLE_SIZE, x.length);
+    let period = periodNear(x, want, sr);
+    // No clear pitch (noise, a chord, a click): a stretch of the sound is the cycle. It is at most
+    // a quarter of the sound, so the frames still move through a short one.
+    if (!(period > 0)) period = Math.min(TABLE_SIZE, Math.floor(x.length / 4));
     // The whole cycle has to fit: the last frames read the sound's final cycle.
     const at = Math.max(0, Math.min(want, Math.floor(x.length - period)));
     // One cycle, resampled to TABLE_SIZE points. Its end is cross-faded with the stretch just
