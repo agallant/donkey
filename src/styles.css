@@ -1250,6 +1250,8 @@ a.btn {
   border: 1px solid var(--line);
   background: var(--panel-2);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+  /* Centred with left: 50%, so without this it would shrink to half the screen and clip. */
+  width: max-content;
   max-width: calc(100vw - 24px);
 }
 
@@ -1348,4 +1350,42 @@ a.btn {
 .midi-settings .select,
 .midi-settings .input {
   min-height: 44px;
+}
+
+/* ---- MIDI learn ------------------------------------------------------------------------------ */
+
+.midi-learn .knob[data-param] {
+  outline: 1px dashed var(--accent-2);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.midi-learn .knob.learn-target {
+  outline: 2px solid var(--accent-2);
+}
+
+.learn-bar {
+  z-index: 20;
+  width: min(440px, calc(100vw - 24px));
+  justify-content: space-between;
+}
+
+/* An update notice that arrives mid-learn sits above the learn bar, not under it. The bar is
+   at most three lines on a phone (text beside its Done button), so this clears it. */
+.midi-learn ~ .update-toast {
+  bottom: calc(112px + var(--safe-b));
+}
+
+.learn-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+
+.learn-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
 }

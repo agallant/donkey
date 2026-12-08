@@ -63,6 +63,11 @@ that ties them together. No server, no account: everything runs and stays on you
   extras: polyphonic aftertouch, **MPE** (per-note pitch, pressure and CC74 slide) and one mappable
   **Aux** controller such as a ribbon (set under About). Patches can use Pressure, Slide and Aux in
   the mod matrix; they rest at zero, so every patch still plays on a plain keyboard.
+  With a MIDI device connected, **MIDI learn** (under About) ties its knobs and faders to any
+  knob on screen: tap a knob, move a control. Pairings stay on the device for every patch.
+  Controls that already have a job can't be learned: mod wheel (CC1), sustain (CC64), slide
+  (CC74), bank select and RPN data (CC0, 6, 32, 38, 98–101), channel-mode messages (CC120 and
+  up), and whichever CC is set as Aux. Moving one of those while learning leaves the knob waiting.
 
 ## Install it
 
