@@ -17,6 +17,44 @@ use std::time::Instant;
 
 /// Messages that can wait for the audio thread at once (finished jobs and main-thread changes).
 const QUEUE: usize = 256;
+/// Jobs that can wait for the worker at once.
+const JOBS: usize = 1024;
+
+/// The instance's own background thread for wavetables, impulse responses and freeing memory.
+/// (Not nih-plug's background tasks: its worker is shared by every instance and stops for good
+/// when a task arrives for an instance that has gone, which a host does by removing a plugin.)
+struct Worker {
+    jobs: Option<SyncSender<Job>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Worker {
+    fn new(results: SyncSender<Msg>) -> Self {
+        let (jobs, rx) = sync_channel::<Job>(JOBS);
+        let thread = std::thread::Builder::new()
+            .name("donkey-worker".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    if let Some(m) = job.run() {
+                        // The audio thread drains this every block; if it isn't running, nothing waits on it.
+                        let _ = results.try_send(m);
+                    }
+                }
+            })
+            .ok();
+        Self { jobs: Some(jobs), thread }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // Closing the queue ends the thread once the job in hand is done.
+        self.jobs.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
 
 pub struct Donkey {
     params: Arc<DonkeyParams>,
@@ -24,7 +62,7 @@ pub struct Donkey {
     midi: MidiParser,
     /// Each parameter's normalised value as last passed to the engine.
     seen: Vec<f32>,
-    tx: SyncSender<Msg>,
+    worker: Worker,
     /// Held here between engines (each initialize makes a new one).
     rx: Option<Receiver<Msg>>,
     user_gen: Arc<[AtomicU32; OSC_COUNT]>,
@@ -38,7 +76,7 @@ impl Default for Donkey {
             engine: None,
             midi: MidiParser::default(),
             seen: vec![f32::NAN; PARAM_COUNT],
-            tx,
+            worker: Worker::new(tx),
             rx: Some(rx),
             user_gen: Arc::new(Default::default()),
         }
@@ -90,20 +128,10 @@ impl Plugin for Donkey {
     const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
 
     type SysExMessage = ();
-    type BackgroundTask = Job;
+    type BackgroundTask = ();
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
-    }
-
-    fn task_executor(&mut self) -> TaskExecutor<Self> {
-        let tx = self.tx.clone();
-        Box::new(move |job: Job| {
-            if let Some(m) = job.run() {
-                // The audio thread drains this every block; if it isn't running, nothing waits on it.
-                let _ = tx.try_send(m);
-            }
-        })
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
@@ -151,7 +179,12 @@ impl Plugin for Donkey {
             }
         }
         engine.set_host_tempo(context.transport().tempo);
-        engine.request(n, &mut |job| context.execute_background(job));
+        if let Some(jobs) = &self.worker.jobs {
+            // A full queue drops the job (it is asked for again when its setting next changes).
+            engine.request(n, &mut |job| {
+                let _ = jobs.try_send(job);
+            });
+        }
 
         let mut pos = 0;
         while let Some(event) = context.next_event() {
