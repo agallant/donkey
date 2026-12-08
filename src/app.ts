@@ -63,6 +63,15 @@ export function startApp(root: HTMLElement): void {
   const loadMini = h('span', { class: 'load-mini', 'aria-label': 'Synth load' }, '');
 
   const expressionMirror = new ExpressionMirror();
+  /** A start attempt failed: drop what was waiting so the next tap retries from scratch. */
+  const startFailed = (err: unknown) => {
+    starting = null;
+    startingCtx = null;
+    queue.length = 0;
+    for (const fn of onStartFail) fn();
+    statusEl.textContent = 'Sound could not start. Tap to retry.';
+    console.warn('Audio failed to start', err);
+  };
   const ensureEngine = () => {
     if (engine) {
       if (engine.ctx.state !== 'running') void engine.ctx.resume().catch(() => undefined);
@@ -78,8 +87,7 @@ export function startApp(root: HTMLElement): void {
     try {
       ctx = Engine.context();
     } catch (err) {
-      statusEl.textContent = 'Sound could not start. Tap to retry.';
-      console.warn('Audio failed to start', err);
+      startFailed(err);
       return;
     }
     startingCtx = ctx;
@@ -130,15 +138,7 @@ export function startApp(root: HTMLElement): void {
         e.ctx.addEventListener('statechange', showState);
         showState();
       },
-      (err: unknown) => {
-        starting = null;
-        startingCtx = null;
-        // Drop what was waiting; the next tap retries from scratch.
-        queue.length = 0;
-        for (const fn of onStartFail) fn();
-        statusEl.textContent = 'Sound could not start. Tap to retry.';
-        console.warn('Audio failed to start', err);
-      },
+      startFailed,
     );
   };
   const withEngine = (fn: (e: Engine) => void) => {
