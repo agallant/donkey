@@ -11,7 +11,9 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
-    "levels": "rolldown tools/levels.ts --file node_modules/.cache/levels.mjs --format esm --platform node && node node_modules/.cache/levels.mjs"
+    "levels": "rolldown tools/levels.ts --file node_modules/.cache/levels.mjs --format esm --platform node && node node_modules/.cache/levels.mjs",
+    "plugin:spec": "rolldown tools/plugin-spec.ts --file node_modules/.cache/plugin-spec.mjs --format esm --platform node && node node_modules/.cache/plugin-spec.mjs",
+    "plugin:golden": "rolldown tools/golden.ts --file node_modules/.cache/golden.mjs --format esm --platform node && node node_modules/.cache/golden.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
