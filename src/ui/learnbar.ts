@@ -35,11 +35,23 @@ export function learnBar(learn: MidiLearn, root: HTMLElement): HTMLElement {
   const bar = h('div', { class: 'toast learn-bar' }, text, h('button', { type: 'button', class: 'btn btn-primary', onclick: () => learn.setActive(false) }, 'Done'));
   bar.hidden = true;
   let marked: Element | null = null;
+  // The knob tapped to pick a parameter. Another knob can share its parameter (one hidden), so
+  // the highlight goes on the one tapped, or else on a visible one.
+  let picked: HTMLElement | null = null;
+  const pick = (knob: HTMLElement) => {
+    picked = knob;
+    learn.select(knob.dataset.param ?? '');
+  };
+  const knobFor = (id: string): Element | null => {
+    if (picked?.isConnected && picked.dataset.param === id) return picked;
+    const all = [...root.querySelectorAll(`.knob[data-param="${CSS.escape(id)}"]`)];
+    return all.find((k) => k.getClientRects().length > 0) ?? all[0] ?? null;
+  };
   const render = () => {
     bar.hidden = !learn.active;
     root.classList.toggle('midi-learn', learn.active);
     marked?.classList.remove('learn-target');
-    marked = learn.target ? root.querySelector(`.knob[data-param="${CSS.escape(learn.target)}"]`) : null;
+    marked = learn.target ? knobFor(learn.target) : null;
     marked?.classList.add('learn-target');
     if (learn.target) text.textContent = `${paramName(learn.target)}: now move a control`;
     else if (learn.last) text.textContent = `CC ${learn.last.cc} → ${paramName(learn.last.id)}. Tap another knob, or Done.`;
@@ -55,7 +67,7 @@ export function learnBar(learn: MidiLearn, root: HTMLElement): HTMLElement {
       if (!knob) return;
       e.preventDefault();
       e.stopPropagation();
-      learn.select((knob as HTMLElement).dataset.param ?? '');
+      pick(knob as HTMLElement);
     },
     { capture: true },
   );
@@ -66,7 +78,7 @@ export function learnBar(learn: MidiLearn, root: HTMLElement): HTMLElement {
       const knob = (e.target as Element | null)?.closest?.('.knob[data-param]');
       if (!knob) return;
       e.preventDefault();
-      learn.select((knob as HTMLElement).dataset.param ?? '');
+      pick(knob as HTMLElement);
     },
     { capture: true },
   );

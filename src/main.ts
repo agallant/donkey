@@ -12,10 +12,10 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
     console.warn('Service worker registration failed', err);
   });
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController || document.querySelector('.toast')) return;
+    if (!hadController || document.querySelector('.update-toast')) return;
     const toast = h(
       'div',
-      { class: 'toast', role: 'status' },
+      { class: 'toast update-toast', role: 'status' },
       'Donkey has been updated.',
       h('button', { type: 'button', class: 'btn btn-primary', onclick: () => location.reload() }, 'Reload'),
       h('button', { type: 'button', class: 'btn', 'aria-label': 'Dismiss', onclick: () => toast.remove() }, '✕'),
