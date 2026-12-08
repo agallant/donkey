@@ -95,3 +95,10 @@ export function tuningTable(scale: Scale | null, root = 0): Float32Array {
   }
   return out;
 }
+
+/** Which built-in scale this is, or -1. Name and steps must both match: a file may borrow a name. */
+export function builtinIndex(scale: Scale): number {
+  return SCALES.findIndex(
+    (s) => s.name === scale.name && s.cents.length === scale.cents.length && s.cents.every((c, i) => Math.abs(c - scale.cents[i]) < 1e-6),
+  );
+}

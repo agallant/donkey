@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_STEPS, SCALES, cleanScale, parseScl, tuningTable } from '../src/dsp/tuning';
+import { MAX_STEPS, SCALES, builtinIndex, cleanScale, parseScl, tuningTable } from '../src/dsp/tuning';
 import { makeSynth } from './helpers';
 
 const JUST = SCALES.find((s) => s.name === 'Just intonation')!;
@@ -35,6 +35,16 @@ describe('Scala files', () => {
     expect(cleanScale({ name: 'x', cents: [100, 'y'] })).toBeNull();
     expect(cleanScale({ name: 'x', cents: [100, -5] })).toBeNull();
     expect(cleanScale('x')).toBeNull();
+  });
+});
+
+describe('built-in scales', () => {
+  it('are recognised by their steps, not just their name', () => {
+    SCALES.forEach((s, i) => expect(builtinIndex(cleanScale(JSON.parse(JSON.stringify(s)))!)).toBe(i));
+    // A one-step file that calls itself "Just intonation" isn't the built-in.
+    const impostor = parseScl('Just intonation\n1\n2/1\n', 'x');
+    expect(impostor.name).toBe(SCALES.find((s) => s.name === 'Just intonation')?.name);
+    expect(builtinIndex(impostor)).toBe(-1);
   });
 });
 

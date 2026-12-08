@@ -1,7 +1,7 @@
 // Device setting for microtuning: equal temperament unless the player picks a built-in scale or
 // loads a Scala .scl file. It applies to every patch on this device, like the MIDI settings.
 
-import { SCALES, type Scale, cleanScale, parseScl, tuningTable } from '../dsp/tuning';
+import { SCALES, type Scale, builtinIndex, cleanScale, parseScl, tuningTable } from '../dsp/tuning';
 import { h } from './dom';
 import { storage } from './storage';
 
@@ -35,13 +35,15 @@ export function tuningPanel(onChange: (pitches: Float32Array | null) => void): H
 
   const fill = () => {
     scaleSel.replaceChildren(h('option', { value: 'equal' }, 'Equal (12-TET)'), ...SCALES.map((s, i) => h('option', { value: `b${i}` }, s.name)));
-    const builtin = setting.scale ? SCALES.findIndex((s) => s.name === setting.scale?.name) : -1;
+    const builtin = setting.scale ? builtinIndex(setting.scale) : -1;
     if (setting.scale && builtin < 0) scaleSel.append(h('option', { value: 'file' }, setting.scale.name));
     scaleSel.append(h('option', { value: 'load' }, 'Load a Scala file…'));
     scaleSel.value = !setting.scale ? 'equal' : builtin >= 0 ? `b${builtin}` : 'file';
     rootSel.value = String(setting.root);
     rootRow.hidden = !setting.scale;
   };
+  // Bumped by every scale choice and file read, so a slow read can't undo a later choice.
+  let generation = 0;
   const apply = (next: TuningSetting) => {
     setting = next;
     storage.set(KEY, next.scale ? next : null);
@@ -55,27 +57,36 @@ export function tuningPanel(onChange: (pitches: Float32Array | null) => void): H
     if (v === 'load') {
       fill(); // back to the current choice until a file is read
       file.click();
-    } else if (v === 'equal') apply({ scale: null, root: setting.root });
-    else if (v.startsWith('b')) apply({ scale: SCALES[Number(v.slice(1))], root: setting.root });
+    } else if (v === 'equal') {
+      generation++;
+      apply({ scale: null, root: setting.root });
+    } else if (v.startsWith('b')) {
+      generation++;
+      apply({ scale: SCALES[Number(v.slice(1))], root: setting.root });
+    }
   });
   rootSel.addEventListener('change', () => apply({ scale: setting.scale, root: Number(rootSel.value) }));
   file.addEventListener('change', () => {
     const f = file.files?.[0];
     file.value = '';
     if (!f) return;
+    const mine = ++generation;
     if (f.size > 256e3) {
       status.textContent = 'That file is too big for a scale.';
       return;
     }
-    void f.text().then((text) => {
-      try {
+    f.text()
+      .then((text) => {
+        if (mine !== generation) return;
         const scale = parseScl(text, f.name.replace(/\.scl$/i, ''));
         apply({ scale, root: setting.root });
         status.textContent = `Loaded ${scale.name} (${scale.cents.length} steps).`;
-      } catch (err) {
-        status.textContent = err instanceof Error ? err.message : 'That file couldn’t be read.';
-      }
-    });
+      })
+      .catch((err: unknown) => {
+        if (mine !== generation) return;
+        // parseScl's errors are written for the player; a failed read isn't.
+        status.textContent = err instanceof Error && !(err instanceof DOMException) ? err.message : 'That file couldn’t be read.';
+      });
   });
   fill();
 
