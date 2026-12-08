@@ -380,4 +380,9 @@ export class Engine {
   guard(on: boolean): void {
     this.post({ t: 'guard', on });
   }
+
+  /** Microtuning: each key's pitch in semitones (src/dsp/tuning.ts), or null for equal temperament. */
+  tuning(pitches: ArrayLike<number> | null): void {
+    this.post({ t: 'tuning', pitches: pitches ? Array.from(pitches) : null });
+  }
 }
