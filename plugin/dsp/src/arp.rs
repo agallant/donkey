@@ -1,0 +1,389 @@
+//! Arpeggiator and step sequencer (src/dsp/arp.ts), clocked in samples by the synth.
+
+use crate::rng::Rng;
+
+pub mod mode {
+    pub const OFF: usize = 0;
+    pub const UP: usize = 1;
+    pub const DOWN: usize = 2;
+    pub const UP_DOWN: usize = 3;
+    pub const RANDOM: usize = 4;
+    pub const PLAYED: usize = 5;
+    pub const CHORD: usize = 6;
+    pub const SEQ: usize = 7;
+}
+
+use crate::generated::ARP_STEPS;
+
+#[derive(Clone, Debug)]
+pub struct ArpSettings {
+    pub mode: usize,
+    /// Step length in beats.
+    pub beats: f64,
+    pub octaves: usize,
+    pub gate: f64,
+    pub swing: f64,
+    pub latch: bool,
+    pub tempo: f64,
+    pub steps: usize,
+    pub step_on: [f32; ARP_STEPS],
+    pub step_transpose: [f32; ARP_STEPS],
+    pub step_velocity: [f32; ARP_STEPS],
+    pub step_gate: [f32; ARP_STEPS],
+    pub step_prob: [f32; ARP_STEPS],
+    pub step_ratchet: [f32; ARP_STEPS],
+    pub step_tie: [f32; ARP_STEPS],
+}
+
+impl ArpSettings {
+    pub fn new(mode: usize) -> Self {
+        Self {
+            mode,
+            beats: 0.25,
+            octaves: 1,
+            gate: 0.5,
+            swing: 0.0,
+            latch: false,
+            tempo: 120.0,
+            steps: ARP_STEPS,
+            step_on: [0.0; ARP_STEPS],
+            step_transpose: [0.0; ARP_STEPS],
+            step_velocity: [0.0; ARP_STEPS],
+            step_gate: [0.0; ARP_STEPS],
+            step_prob: [0.0; ARP_STEPS],
+            step_ratchet: [0.0; ARP_STEPS],
+            step_tie: [0.0; ARP_STEPS],
+        }
+    }
+}
+
+/// Where an arp's notes go, and who decides each pass's pattern.
+pub trait ArpHost {
+    /// `channel` is the MIDI channel the key came from (0 when it didn't come from MIDI).
+    fn on(&mut self, note: i32, velocity: f64, channel: i32);
+    fn off(&mut self, note: i32, channel: i32);
+    /// A new pass through the pattern is about to start (`first` for the first after starting).
+    fn on_cycle(&mut self, _first: bool, _s: &mut ArpSettings) {}
+    fn rng(&mut self) -> &mut Rng;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Held {
+    note: i32,
+    velocity: f64,
+    channel: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sounding {
+    note: i32,
+    channel: i32,
+}
+
+#[inline]
+fn key_id(note: i32, channel: i32) -> i32 {
+    channel * 128 + note
+}
+
+/// Shortest gate, in samples.
+pub const MIN_GATE: f64 = 64.0;
+
+#[derive(Clone, Debug)]
+pub struct Arp {
+    held: Vec<Held>,
+    /// Keys physically down (insertion order is irrelevant: only membership is asked).
+    down: Vec<i32>,
+    sounding: Vec<Sounding>,
+    step: u64,
+    pos: usize,
+    seq_index: usize,
+    to_next: f64,
+    to_off: f64,
+    repeats: usize,
+    repeat_len: f64,
+    repeat_gate: f64,
+    repeat_notes: Vec<Held>,
+    tied: bool,
+    running: bool,
+    cache: Option<(usize, usize)>,
+    seq: Vec<Held>,
+    scratch: Vec<Held>,
+    keep: Vec<i32>,
+}
+
+impl Default for Arp {
+    fn default() -> Self {
+        Self {
+            held: Vec::with_capacity(64),
+            down: Vec::with_capacity(64),
+            sounding: Vec::with_capacity(64),
+            step: 0,
+            pos: 0,
+            seq_index: 0,
+            to_next: 0.0,
+            to_off: -1.0,
+            repeats: 0,
+            repeat_len: 0.0,
+            repeat_gate: 0.0,
+            repeat_notes: Vec::with_capacity(64),
+            tied: false,
+            running: false,
+            cache: None,
+            seq: Vec::with_capacity(256),
+            scratch: Vec::with_capacity(256),
+            keep: Vec::with_capacity(64),
+        }
+    }
+}
+
+impl Arp {
+    pub fn active(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    pub fn key_down(&mut self, note: i32, velocity: f64, latch: bool, channel: i32) {
+        if latch && self.down.is_empty() {
+            self.held.clear();
+        }
+        let id = key_id(note, channel);
+        if !self.down.contains(&id) {
+            self.down.push(id);
+        }
+        if let Some(h) = self.held.iter_mut().find(|h| h.note == note && h.channel == channel) {
+            h.velocity = velocity;
+        } else {
+            self.held.push(Held { note, velocity, channel });
+        }
+        self.cache = None;
+    }
+
+    pub fn key_up(&mut self, note: i32, latch: bool, channel: i32) {
+        let id = key_id(note, channel);
+        self.down.retain(|&k| k != id);
+        if !latch {
+            self.held.retain(|h| !(h.note == note && h.channel == channel));
+            self.cache = None;
+        }
+    }
+
+    pub fn unlatch(&mut self) {
+        let down = &self.down;
+        self.held.retain(|h| down.contains(&key_id(h.note, h.channel)));
+        self.cache = None;
+    }
+
+    pub fn clear(&mut self, out: &mut dyn ArpHost) {
+        self.held.clear();
+        self.down.clear();
+        self.cache = None;
+        self.silence(out);
+        self.running = false;
+    }
+
+    fn silence(&mut self, out: &mut dyn ArpHost) {
+        for n in self.sounding.drain(..) {
+            out.off(n.note, n.channel);
+        }
+        self.to_off = -1.0;
+        self.tied = false;
+        self.repeats = 0;
+    }
+
+    /// The note pattern for one cycle, across octaves (left in `self.seq`).
+    fn sequence(&mut self, mode: usize, octaves: usize) {
+        if self.cache == Some((mode, octaves)) {
+            return;
+        }
+        let all = &mut self.scratch;
+        all.clear();
+        for o in 0..octaves {
+            for h in &self.held {
+                all.push(Held { note: h.note + 12 * o as i32, velocity: h.velocity, channel: h.channel });
+            }
+        }
+        let seq = &mut self.seq;
+        seq.clear();
+        if mode == mode::PLAYED {
+            seq.extend_from_slice(all);
+        } else {
+            // A stable sort, as Array.prototype.sort is.
+            all.sort_by(|a, b| a.note.cmp(&b.note).then(a.channel.cmp(&b.channel)));
+            for (i, h) in all.iter().enumerate() {
+                if i == 0 || all[i - 1].note != h.note || all[i - 1].channel != h.channel {
+                    seq.push(*h);
+                }
+            }
+            if mode == mode::DOWN {
+                seq.reverse();
+            } else if mode == mode::UP_DOWN && seq.len() > 2 {
+                let n = seq.len();
+                for i in (1..n - 1).rev() {
+                    let h = seq[i];
+                    seq.push(h);
+                }
+            }
+        }
+        self.cache = Some((mode, octaves));
+    }
+
+    /// Advances the clock by n samples, emitting note events that fall in this span.
+    pub fn process(&mut self, n: f64, sr: f64, s: &mut ArpSettings, out: &mut dyn ArpHost) {
+        if s.mode == mode::OFF || self.held.is_empty() {
+            self.silence(out);
+            self.running = false;
+            return;
+        }
+        if !self.running {
+            self.running = true;
+            self.step = 0;
+            self.pos = 0;
+            self.seq_index = 0;
+            self.to_next = 0.0;
+        }
+        let mut left = n;
+        while left > 0.0 {
+            if self.to_off >= 0.0 && self.to_off <= self.to_next && self.to_off < left {
+                left -= self.to_off;
+                self.to_next -= self.to_off;
+                self.keep.clear();
+                self.release(out);
+                self.to_off = -1.0;
+                continue;
+            }
+            if self.to_next >= left {
+                self.to_next -= left;
+                if self.to_off >= 0.0 {
+                    self.to_off -= left;
+                }
+                return;
+            }
+            left -= self.to_next;
+            if self.to_off >= 0.0 {
+                self.to_off -= self.to_next;
+            }
+            if self.repeats > 0 {
+                self.repeats -= 1;
+                for n in self.sounding.drain(..) {
+                    out.off(n.note, n.channel);
+                }
+                for h in &self.repeat_notes {
+                    out.on(h.note, h.velocity, h.channel);
+                    self.sounding.push(Sounding { note: h.note, channel: h.channel });
+                }
+                self.to_next = self.repeat_len;
+                self.to_off = if self.repeats == 0 && self.tied {
+                    -1.0
+                } else {
+                    (self.repeat_len - 1.0).min(MIN_GATE.max(self.repeat_len * self.repeat_gate - 1.0))
+                };
+                continue;
+            }
+            if self.pos % s.steps.max(1) == 0 {
+                out.on_cycle(self.step == 0, s);
+                self.pos = 0;
+            }
+            let step_len = (60.0 / s.tempo) * s.beats * sr;
+            let ps = self.pos % s.steps.max(1);
+            let fired = self.fire(s, out);
+            let swing = if self.step % 2 == 1 { 1.0 + s.swing } else { 1.0 - s.swing };
+            let len = (step_len * swing).max(1.0);
+            let ratchet = if fired { crate::js::round(s.step_ratchet[ps] as f64).min(4.0).max(1.0) } else { 1.0 };
+            let gate = s.gate * s.step_gate[ps] as f64;
+            let slice = len / ratchet;
+            self.repeats = ratchet as usize - 1;
+            self.repeat_len = slice;
+            self.repeat_gate = gate;
+            self.to_next = slice;
+            self.to_off = if fired && self.tied { -1.0 } else { (slice - 1.0).min(MIN_GATE.max(slice * gate - 1.0)) };
+        }
+    }
+
+    /// Releases the sounding notes, except those in `self.keep`.
+    fn release(&mut self, out: &mut dyn ArpHost) {
+        let keep = &self.keep;
+        self.sounding.retain(|n| {
+            if keep.contains(&key_id(n.note, n.channel)) {
+                return true;
+            }
+            out.off(n.note, n.channel);
+            false
+        });
+    }
+
+    /// Plays the next pattern step. Returns whether it played anything.
+    fn fire(&mut self, s: &ArpSettings, out: &mut dyn ArpHost) -> bool {
+        let ps = self.pos % s.steps.max(1);
+        self.pos = ps + 1;
+        self.step += 1;
+        let was_tied = self.tied;
+        self.tied = false;
+        self.keep.clear();
+        if s.step_on[ps] == 0.0 {
+            self.release(out);
+            return false;
+        }
+        let prob = s.step_prob[ps] as f64;
+        if prob < 1.0 && out.rng().next() >= prob {
+            self.release(out);
+            return false;
+        }
+        let tr = s.step_transpose[ps] as f64;
+        let accent = s.step_velocity[ps] as f64;
+        let mut notes = std::mem::take(&mut self.repeat_notes);
+        notes.clear();
+        let add = |notes: &mut Vec<Held>, note: i32, velocity: f64, channel: i32| {
+            if accent <= 0.0 {
+                return;
+            }
+            let n = (note as f64 + tr).min(127.0).max(0.0);
+            notes.push(Held { note: n as i32, velocity: (velocity * accent).max(0.01), channel });
+        };
+        if s.mode == mode::CHORD {
+            for o in 0..s.octaves {
+                for h in &self.held {
+                    add(&mut notes, h.note + 12 * o as i32, h.velocity, h.channel);
+                }
+            }
+        } else if s.mode == mode::SEQ {
+            let mut root = self.held[0];
+            for h in &self.held {
+                if h.note < root.note {
+                    root = *h;
+                }
+            }
+            add(&mut notes, root.note, root.velocity, root.channel);
+        } else {
+            self.sequence(s.mode, s.octaves);
+            if self.seq.is_empty() {
+                self.repeat_notes = notes;
+                self.release(out);
+                return false;
+            }
+            let h = if s.mode == mode::RANDOM {
+                let i = (out.rng().next() * self.seq.len() as f64).floor() as usize;
+                self.seq[i]
+            } else {
+                self.seq[self.seq_index % self.seq.len()]
+            };
+            self.seq_index += 1;
+            add(&mut notes, h.note, h.velocity, h.channel);
+        }
+        let tie = s.step_tie[ps] != 0.0 && !notes.is_empty();
+        if was_tied {
+            for n in &notes {
+                self.keep.push(key_id(n.note, n.channel));
+            }
+        }
+        self.release(out);
+        for n in &notes {
+            if !self.sounding.iter().any(|s| s.note == n.note && s.channel == n.channel) {
+                out.on(n.note, n.velocity, n.channel);
+                self.sounding.push(Sounding { note: n.note, channel: n.channel });
+            }
+        }
+        let played = !notes.is_empty();
+        self.repeat_notes = notes;
+        self.tied = tie;
+        played
+    }
+}

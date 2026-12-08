@@ -26,6 +26,10 @@ pub mod patterns;
 pub mod resynth;
 pub mod rng;
 pub mod tuning;
+pub mod voice;
+pub mod alloc;
+pub mod synth;
+pub mod arp;
 pub mod guard;
 pub mod wavetables;
 
