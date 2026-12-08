@@ -44,8 +44,14 @@ export function detectPeriod(x: Float32Array, at: number, sr: number): number {
     }
   }
   if (tau < 0) return 0;
-  // Still falling at the edge of the search: the real dip lies beyond it, so this isn't the period.
-  if (tau === maxLag && d[maxLag] < d[maxLag - 1]) return 0;
+  // A dip at the edge of the search counts only if it is a real minimum. Where the sound goes one
+  // lag further, check that the curve rises again there; where it doesn't, a curve still falling
+  // into the edge means the real dip lies beyond it. Either way, longer windows get a try.
+  if (tau === maxLag) {
+    const falling =
+      at + w + maxLag < x.length ? d[maxLag + 1] < d[maxLag] : d[maxLag] < d[maxLag - 1];
+    if (falling) return 0;
+  }
   // Parabolic interpolation between neighbouring lags for a fractional period.
   const a = d[tau - 1];
   const b = d[tau];
