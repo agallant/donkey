@@ -1250,6 +1250,8 @@ a.btn {
   border: 1px solid var(--line);
   background: var(--panel-2);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+  /* Centred with left: 50%, so without this it would shrink to half the screen and clip. */
+  width: max-content;
   max-width: calc(100vw - 24px);
 }
 
@@ -1366,6 +1368,12 @@ a.btn {
   z-index: 20;
   width: min(440px, calc(100vw - 24px));
   justify-content: space-between;
+}
+
+/* An update notice that arrives mid-learn sits above the learn bar, not under it. The bar is
+   at most three lines on a phone (text beside its Done button), so this clears it. */
+.midi-learn ~ .update-toast {
+  bottom: calc(112px + var(--safe-b));
 }
 
 .learn-list {
