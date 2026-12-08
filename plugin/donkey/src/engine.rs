@@ -1,0 +1,707 @@
+//! The sound engine as the plugin runs it: the synth and the effects rack, driven the way the web
+//! app's worklet and engine.ts drive them, with the slow work (wavetables, reverb impulse
+//! responses) handed to a background thread.
+//!
+//! The effects run in 128-frame quanta, like Web Audio, so the output is one quantum behind the
+//! input (the plugin reports that latency to the host). The synth itself renders up to each event's
+//! exact frame, so notes and controller changes stay sample-accurate.
+
+use donkey_dsp::fx::{reverb_ir, Convolver, FxChain, ReverbRequest, QUANTUM};
+use donkey_dsp::generated::{src, CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, OSC_COUNT, P, PARAMS, PARAM_COUNT, TABLE_SLOTS};
+use donkey_dsp::guard::LoadGuard;
+use donkey_dsp::params::{index_of, sanitize, to_norm};
+use donkey_dsp::rng::Rng;
+use donkey_dsp::synth::Synth;
+use donkey_dsp::voice::BLOCK;
+use donkey_dsp::wavetables::{build_additive, build_table, build_user, sine_table, AdditiveSpec};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
+
+const OSC_TYPE_TABLE: f32 = 1.0;
+const OSC_TYPE_ADDITIVE: f32 = 3.0;
+/// The web app waits this long after the last edit to an additive oscillator before rebuilding its
+/// table (the bars are dragged continuously); automation can move them just as fast.
+const ADDITIVE_DEBOUNCE: f64 = 0.06;
+/// Quanta between load readings and stats updates (as in the worklet: ~32 ms at 48 kHz).
+const STATS_EVERY: usize = 12;
+/// Host tempos outside this range are clamped (the tempo knob itself covers 40–240).
+const HOST_TEMPO: (f64, f64) = (20.0, 999.0);
+
+/// Additive oscillator slot (`osc` 0-based), as params.ts numbers them.
+pub const fn additive_index(osc: usize) -> usize {
+    CLASSIC_INDEX + 1 + osc
+}
+
+/// Custom (user) table slot (`osc` 0-based).
+pub const fn user_index(osc: usize) -> usize {
+    CLASSIC_INDEX + 1 + OSC_COUNT + osc
+}
+
+/// Work for the background thread.
+pub enum Job {
+    Table(usize),
+    Additive { osc: usize, seq: u32, spec: Box<AdditiveSpec> },
+    /// An impulse response at this sample rate.
+    Reverb(ReverbRequest, f64),
+    /// Something the audio thread let go of, to be freed here instead.
+    Drop(Garbage),
+}
+
+pub enum Garbage {
+    Table(Arc<[f32]>),
+    Reverb(Box<Convolver>),
+    Tuning(Box<[f64]>),
+}
+
+/// Messages to the audio thread: finished background work, and changes from the main thread.
+pub enum Msg {
+    Table(usize, Arc<[f32]>),
+    Additive { osc: usize, seq: u32, data: Arc<[f32]> },
+    Reverb(ReverbRequest, Box<Convolver>),
+    /// Oscillator `osc`'s custom table (None for the plain sine an empty slot holds), built for the
+    /// main thread's generation `gen` of that slot.
+    User { osc: usize, gen: u32, data: Option<Arc<[f32]>> },
+    /// 128 key pitches in semitones, or None for equal temperament.
+    Tuning(Option<Box<[f64]>>),
+    /// Every parameter at once (a patch load): resets the voices, like the web app.
+    Patch(Box<[f32]>),
+    Guard(bool),
+    Panic,
+}
+
+impl Job {
+    /// Does the work; returns what the audio thread should receive, if anything.
+    pub fn run(self) -> Option<Msg> {
+        match self {
+            Job::Table(index) => Some(Msg::Table(index, build_table(index).into())),
+            Job::Additive { osc, seq, spec } => Some(Msg::Additive { osc, seq, data: build_additive(&spec).into() }),
+            Job::Reverb(req, sr) => {
+                let mut rng = Rng::from_time();
+                let (l, r) = reverb_ir::impulse_response(req.size, req.damp, sr, || rng.next());
+                Some(Msg::Reverb(req, Box::new(Convolver::new(&l, &r))))
+            }
+            Job::Drop(g) => {
+                drop(g);
+                None
+            }
+        }
+    }
+}
+
+/// Builds oscillator `osc`'s custom table from its patch string (resynth.rs), off the audio thread.
+pub fn user_table(data: &str) -> Option<Arc<[f32]>> {
+    let spectra = donkey_dsp::resynth::decode_user_table(data)?;
+    Some(build_user(&spectra, donkey_dsp::resynth::USER_HARMONICS).into())
+}
+
+/// What the interface shows about the engine, updated from the audio thread.
+#[derive(Default)]
+pub struct Stats {
+    pub voices: AtomicU32,
+    /// f32 bits: the smoothed share of real time spent rendering.
+    pub load: AtomicU32,
+    pub cap: AtomicU32,
+    /// f32 bits: Env 1-4 then LFO 1-4 of the most recently started voice.
+    pub mods: [AtomicU32; 8],
+    /// Bumped on every update.
+    pub seq: AtomicU32,
+}
+
+/// Per-parameter roles, worked out once.
+#[derive(Clone, Copy, Default)]
+struct Role {
+    /// Read by the effects rack (fx.* and master.volume), not the synth.
+    fx: bool,
+    /// An oscillator's type or table: which wavetables must be loaded.
+    tables: bool,
+    /// Shapes this oscillator's additive table (osc + 1; 0 = none).
+    additive: u8,
+}
+
+struct AdditiveIds {
+    a: [usize; HARMONICS],
+    b: [usize; HARMONICS],
+    tilt: usize,
+    odd: usize,
+}
+
+pub struct Engine {
+    sr: f64,
+    pub synth: Synth,
+    fx: FxChain,
+    /// Every parameter as last set (the tempo param keeps its own value under host tempo).
+    values: Vec<f32>,
+    /// What the effects rack sees: `values` with the tempo in effect.
+    fx_values: Vec<f32>,
+    roles: Vec<Role>,
+    additive_ids: Vec<AdditiveIds>,
+    host_tempo: Option<f64>,
+    fx_dirty: bool,
+    tables_dirty: bool,
+    requested: [bool; TABLE_SLOTS],
+    additive_seq: [u32; OSC_COUNT],
+    /// Frames left before an edited additive table is rebuilt (None = nothing pending).
+    additive_wait: [Option<usize>; OSC_COUNT],
+    reverb_pending: Option<(i64, i64)>,
+    user_gen: Arc<[AtomicU32; OSC_COUNT]>,
+    rx: Receiver<Msg>,
+    garbage: Vec<Garbage>,
+    sine: Arc<[f32]>,
+    // One quantum of synth output on its way to the effects.
+    in_l: Vec<f32>,
+    in_r: Vec<f32>,
+    dry_l: Vec<f32>,
+    dry_r: Vec<f32>,
+    out_l: Vec<f32>,
+    out_r: Vec<f32>,
+    fill: usize,
+    /// Frames of time passed that the synth hasn't rendered yet (less than one block).
+    waiting: usize,
+    // Rendered audio waiting for the host: always one quantum ahead.
+    ring_l: Vec<f32>,
+    ring_r: Vec<f32>,
+    ring_read: usize,
+    ring_len: usize,
+    guard: LoadGuard,
+    busy: f64,
+    frames: usize,
+    quanta: usize,
+    pub stats: Arc<Stats>,
+}
+
+impl Engine {
+    /// `max_block` is the largest buffer the host will ask for. `rx` receives finished background
+    /// work and main-thread changes; `user_gen` tells which custom-table builds are current.
+    pub fn new(sr: f64, max_block: usize, values: &[f32], rx: Receiver<Msg>, user_gen: Arc<[AtomicU32; OSC_COUNT]>) -> Self {
+        Self::with_rng(sr, max_block, values, rx, user_gen, Rng::from_time())
+    }
+
+    /// As [`Engine::new`], with the synth's random source given (for repeatable renders).
+    pub fn with_rng(sr: f64, max_block: usize, values: &[f32], rx: Receiver<Msg>, user_gen: Arc<[AtomicU32; OSC_COUNT]>, rng: Rng) -> Self {
+        let mut roles = vec![Role::default(); PARAM_COUNT];
+        for (i, d) in PARAMS.iter().enumerate() {
+            roles[i].fx = d.id.starts_with("fx.") || d.id == "master.volume";
+        }
+        let id = |s: String| index_of(&s).unwrap_or_else(|| panic!("no parameter {s}"));
+        let mut additive_ids = Vec::with_capacity(OSC_COUNT);
+        for o in 0..OSC_COUNT {
+            roles[P.osc[o].kind].tables = true;
+            roles[P.osc[o].table].tables = true;
+            let k = format!("osc{}", o + 1);
+            let ids = AdditiveIds {
+                a: std::array::from_fn(|h| id(format!("{k}.addA{}", h + 1))),
+                b: std::array::from_fn(|h| id(format!("{k}.addB{}", h + 1))),
+                tilt: id(format!("{k}.addTilt")),
+                odd: id(format!("{k}.addOdd")),
+            };
+            for &i in ids.a.iter().chain(ids.b.iter()).chain([ids.tilt, ids.odd, P.osc[o].kind].iter()) {
+                roles[i].additive = o as u8 + 1;
+            }
+            additive_ids.push(ids);
+        }
+        let mut v = donkey_dsp::params::default_values();
+        for (i, x) in values.iter().take(PARAM_COUNT).enumerate() {
+            v[i] = sanitize(&PARAMS[i], *x as f64) as f32;
+        }
+        let mut synth = Synth::new(sr, rng);
+        synth.set_all(&v);
+        let ring = QUANTUM * 2 + max_block.max(1);
+        let mut e = Self {
+            sr,
+            synth,
+            fx: FxChain::new(sr),
+            fx_values: v.clone(),
+            values: v,
+            roles,
+            additive_ids,
+            host_tempo: None,
+            fx_dirty: true,
+            tables_dirty: true,
+            requested: [false; TABLE_SLOTS],
+            additive_seq: [0; OSC_COUNT],
+            additive_wait: [Some(0); OSC_COUNT],
+            reverb_pending: None,
+            user_gen,
+            rx,
+            garbage: Vec::with_capacity(64),
+            sine: sine_table().into(),
+            in_l: vec![0.0; QUANTUM],
+            in_r: vec![0.0; QUANTUM],
+            dry_l: vec![0.0; QUANTUM],
+            dry_r: vec![0.0; QUANTUM],
+            out_l: vec![0.0; QUANTUM],
+            out_r: vec![0.0; QUANTUM],
+            fill: 0,
+            waiting: 0,
+            ring_l: vec![0.0; ring],
+            ring_r: vec![0.0; ring],
+            ring_read: 0,
+            ring_len: QUANTUM,
+            guard: LoadGuard::default(),
+            busy: 0.0,
+            frames: 0,
+            quanta: 0,
+            stats: Arc::new(Stats::default()),
+        };
+        e.fx.update(&e.fx_values);
+        e.fx.snap();
+        e.fx_dirty = false;
+        e
+    }
+
+    /// Gives back the message queue, for the next engine.
+    pub fn into_receiver(self) -> Receiver<Msg> {
+        self.rx
+    }
+
+    pub fn sample_rate(&self) -> f64 {
+        self.sr
+    }
+
+    /// Frames of delay the engine adds (the host compensates for it).
+    pub const LATENCY: usize = QUANTUM;
+
+    pub fn value(&self, index: usize) -> f32 {
+        self.values[index]
+    }
+
+    pub fn values(&self) -> &[f32] {
+        &self.values
+    }
+
+    /// One parameter changed (host automation, the interface, or a restored state).
+    pub fn set_param(&mut self, index: usize, value: f64) {
+        let Some(def) = PARAMS.get(index) else { return };
+        let v = sanitize(def, value) as f32;
+        if self.values[index] == v {
+            return;
+        }
+        self.values[index] = v;
+        let role = self.roles[index];
+        if role.fx {
+            self.fx_values[index] = v;
+            self.fx_dirty = true;
+            return;
+        }
+        if index == P.tempo {
+            if self.host_tempo.is_some() {
+                return;
+            }
+            self.fx_values[index] = v;
+            self.fx_dirty = true;
+        }
+        self.synth.set_param(index, v as f64);
+        if role.tables {
+            self.tables_dirty = true;
+        }
+        if role.additive > 0 {
+            self.edit_additive(role.additive as usize - 1);
+        }
+    }
+
+    /// Every parameter at once (a patch load).
+    pub fn set_all(&mut self, values: &[f32]) {
+        for i in 0..PARAM_COUNT.min(values.len()) {
+            self.values[i] = sanitize(&PARAMS[i], values[i] as f64) as f32;
+        }
+        self.fx_values.copy_from_slice(&self.values);
+        self.synth.set_all(&self.values);
+        if let Some(t) = self.host_tempo {
+            self.apply_tempo(t);
+        }
+        self.fx_dirty = true;
+        self.tables_dirty = true;
+        for o in 0..OSC_COUNT {
+            self.additive_seq[o] = self.additive_seq[o].wrapping_add(1);
+            self.additive_wait[o] = Some(0);
+        }
+    }
+
+    /// The host's tempo, when it has one: it overrides the tempo knob (arpeggiator, synced LFOs
+    /// and delay) while it is there.
+    pub fn set_host_tempo(&mut self, bpm: Option<f64>) {
+        let bpm = bpm.filter(|b| b.is_finite() && *b > 0.0).map(|b| b.clamp(HOST_TEMPO.0, HOST_TEMPO.1));
+        if bpm == self.host_tempo {
+            return;
+        }
+        self.host_tempo = bpm;
+        match bpm {
+            Some(t) => self.apply_tempo(t),
+            None => {
+                let v = self.values[P.tempo];
+                self.fx_values[P.tempo] = v;
+                self.synth.set_param(P.tempo, v as f64);
+            }
+        }
+        self.fx_dirty = true;
+    }
+
+    fn apply_tempo(&mut self, bpm: f64) {
+        // Written straight in: the knob's own range (whole bpm, 40–240) doesn't bind the host.
+        self.synth.ctx.params[P.tempo] = bpm as f32;
+        self.synth.ctx.norm[P.tempo] = to_norm(&PARAMS[P.tempo], bpm) as f32;
+        self.fx_values[P.tempo] = bpm as f32;
+    }
+
+    fn edit_additive(&mut self, osc: usize) {
+        // Any edit makes builds already under way out of date.
+        self.additive_seq[osc] = self.additive_seq[osc].wrapping_add(1);
+        if self.values[P.osc[osc].kind] == OSC_TYPE_ADDITIVE {
+            self.additive_wait[osc] = Some((ADDITIVE_DEBOUNCE * self.sr) as usize);
+        } else {
+            self.additive_wait[osc] = None;
+        }
+    }
+
+    fn additive_spec(&self, osc: usize) -> AdditiveSpec {
+        let ids = &self.additive_ids[osc];
+        let v = &self.values;
+        AdditiveSpec {
+            a: std::array::from_fn(|h| v[ids.a[h]] as f64),
+            b: std::array::from_fn(|h| v[ids.b[h]] as f64),
+            tilt: v[ids.tilt] as f64,
+            odd_even: v[ids.odd] as f64,
+        }
+    }
+
+    /// Takes in what the background and main threads have sent.
+    pub fn receive(&mut self) {
+        while let Ok(m) = self.rx.try_recv() {
+            self.apply(m);
+        }
+    }
+
+    pub fn apply(&mut self, m: Msg) {
+        match m {
+            Msg::Table(i, data) => self.install(i, data),
+            Msg::Additive { osc, seq, data } => {
+                // A newer edit has happened since this build was asked for: this one is out of date.
+                if seq == self.additive_seq[osc] {
+                    self.install(additive_index(osc), data);
+                } else {
+                    self.discard(Garbage::Table(data));
+                }
+            }
+            Msg::User { osc, gen, data } => {
+                if osc < OSC_COUNT && gen == self.user_gen[osc].load(Ordering::Acquire) {
+                    let data = data.unwrap_or_else(|| self.sine.clone());
+                    self.install(user_index(osc), data);
+                } else if let Some(d) = data {
+                    self.discard(Garbage::Table(d));
+                }
+            }
+            Msg::Reverb(req, conv) => {
+                if self.reverb_pending == Some(req.key) {
+                    self.reverb_pending = None;
+                }
+                if let Some(old) = self.fx.set_reverb(req, conv) {
+                    self.discard(Garbage::Reverb(old));
+                }
+            }
+            Msg::Tuning(pitches) => {
+                self.synth.set_tuning(pitches.as_deref());
+                if let Some(p) = pitches {
+                    self.discard(Garbage::Tuning(p));
+                }
+            }
+            Msg::Patch(values) => self.set_all(&values),
+            Msg::Guard(on) => {
+                self.guard.set_enabled(on);
+                if !on {
+                    self.synth.set_voice_cap(0);
+                }
+            }
+            Msg::Panic => self.panic(),
+        }
+    }
+
+    fn install(&mut self, index: usize, data: Arc<[f32]>) {
+        if index >= TABLE_SLOTS {
+            return;
+        }
+        let old = self.synth.ctx.tables[index].clone();
+        self.synth.set_table(index, data);
+        self.discard(Garbage::Table(old));
+    }
+
+    fn discard(&mut self, g: Garbage) {
+        // The list has room for a burst; past that, freeing here is the lesser evil.
+        if self.garbage.len() < self.garbage.capacity() {
+            self.garbage.push(g);
+        }
+    }
+
+    /// Asks for whatever the current settings need that isn't there yet, and hands back garbage.
+    /// `elapsed` frames have passed since the last call (for the additive debounce).
+    pub fn request(&mut self, elapsed: usize, jobs: &mut dyn FnMut(Job)) {
+        for g in self.garbage.drain(..) {
+            jobs(Job::Drop(g));
+        }
+        if self.fx_dirty {
+            self.fx_dirty = false;
+            self.fx.update(&self.fx_values);
+        }
+        if let Some(req) = self.fx.wanted_reverb() {
+            if self.reverb_pending != Some(req.key) {
+                self.reverb_pending = Some(req.key);
+                jobs(Job::Reverb(req, self.sr));
+            }
+        }
+        if self.tables_dirty {
+            self.tables_dirty = false;
+            for o in 0..OSC_COUNT {
+                // Basic and FM oscillators share one small table; only Table oscillators need
+                // their wavetable. Additive and custom tables have slots of their own.
+                let kind = self.values[P.osc[o].kind];
+                let table = self.values[P.osc[o].table];
+                if kind == OSC_TYPE_ADDITIVE || (kind == OSC_TYPE_TABLE && table as usize == CUSTOM_TABLE) {
+                    continue;
+                }
+                let index = if kind == OSC_TYPE_TABLE { table as usize } else { CLASSIC_INDEX };
+                if index < TABLE_SLOTS && !self.requested[index] {
+                    self.requested[index] = true;
+                    jobs(Job::Table(index));
+                }
+            }
+        }
+        for o in 0..OSC_COUNT {
+            if let Some(w) = self.additive_wait[o] {
+                if w > elapsed {
+                    self.additive_wait[o] = Some(w - elapsed);
+                    continue;
+                }
+                self.additive_wait[o] = None;
+                if self.values[P.osc[o].kind] == OSC_TYPE_ADDITIVE {
+                    jobs(Job::Additive { osc: o, seq: self.additive_seq[o], spec: Box::new(self.additive_spec(o)) });
+                }
+            }
+        }
+    }
+
+    /// Builds everything the current settings need right here (before playback starts, so the
+    /// first notes already have their tables and reverb).
+    pub fn prepare(&mut self) {
+        self.receive();
+        let mut pending = Vec::new();
+        for o in 0..OSC_COUNT {
+            self.additive_wait[o] = self.additive_wait[o].map(|_| 0);
+        }
+        self.request(0, &mut |j| pending.push(j));
+        for j in pending {
+            if let Some(m) = j.run() {
+                self.apply(m);
+            }
+        }
+        self.garbage.clear();
+        self.fx.snap();
+    }
+
+    // ---- Playing ------------------------------------------------------------------------------
+
+    pub fn note_on(&mut self, note: i32, velocity: f64, channel: i32) {
+        self.synth.note_on(note, velocity, channel);
+    }
+
+    pub fn note_off(&mut self, note: i32, channel: i32) {
+        self.synth.note_off(note, channel);
+    }
+
+    pub fn panic(&mut self) {
+        self.synth.all_notes_off(true);
+        self.synth.reset_expression();
+    }
+
+    // ---- Rendering ----------------------------------------------------------------------------
+
+    /// Moves time on by `n` frames. The synth renders in whole control blocks (32 frames), as it
+    /// does in the browser, so its sound doesn't depend on the host's buffer size: frames short of
+    /// a whole block wait for the next call, and an event that arrives meanwhile takes effect at
+    /// the start of that block (at most 31 frames early). Every full quantum then goes through the
+    /// effects.
+    pub fn render(&mut self, n: usize) {
+        self.waiting += n;
+        while self.waiting >= BLOCK {
+            self.waiting -= BLOCK;
+            let f = self.fill;
+            self.synth.process(
+                &mut self.in_l[f..f + BLOCK],
+                &mut self.in_r[f..f + BLOCK],
+                BLOCK,
+                Some((&mut self.dry_l[f..f + BLOCK], &mut self.dry_r[f..f + BLOCK])),
+            );
+            self.fill += BLOCK;
+            if self.fill == QUANTUM {
+                self.fill = 0;
+                self.fx.process(&self.in_l, &self.in_r, &self.dry_l, &self.dry_r, &mut self.out_l, &mut self.out_r);
+                let cap = self.ring_l.len();
+                let mut w = (self.ring_read + self.ring_len) % cap;
+                for i in 0..QUANTUM {
+                    self.ring_l[w] = self.out_l[i];
+                    self.ring_r[w] = self.out_r[i];
+                    w += 1;
+                    if w == cap {
+                        w = 0;
+                    }
+                }
+                self.ring_len += QUANTUM;
+                self.quantum_done();
+            }
+        }
+    }
+
+    /// Hands the host `out_l.len()` frames, after rendering exactly that many with [`render`].
+    pub fn read(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        let n = out_l.len().min(out_r.len()).min(self.ring_len);
+        let cap = self.ring_l.len();
+        let mut r = self.ring_read;
+        for i in 0..n {
+            out_l[i] = self.ring_l[r];
+            out_r[i] = self.ring_r[r];
+            r += 1;
+            if r == cap {
+                r = 0;
+            }
+        }
+        self.ring_read = r;
+        self.ring_len -= n;
+        out_l[n..].fill(0.0);
+        out_r[n..].fill(0.0);
+    }
+
+    /// Time spent rendering `frames` frames, for the load guard.
+    pub fn account(&mut self, busy_seconds: f64, frames: usize) {
+        self.busy += busy_seconds;
+        self.frames += frames;
+    }
+
+    fn quantum_done(&mut self) {
+        self.quanta += 1;
+        if self.quanta < STATS_EVERY {
+            return;
+        }
+        self.quanta = 0;
+        if self.frames > 0 {
+            let cap = self.guard.update(self.busy, self.frames as f64 / self.sr, self.synth.active_voices());
+            if cap != self.synth.voice_cap() {
+                self.synth.set_voice_cap(cap);
+            }
+        }
+        self.busy = 0.0;
+        self.frames = 0;
+        let s = &self.stats;
+        s.voices.store(self.synth.active_voices() as u32, Ordering::Relaxed);
+        s.load.store((self.guard.load as f32).to_bits(), Ordering::Relaxed);
+        s.cap.store(self.synth.voice_cap() as u32, Ordering::Relaxed);
+        let newest = self.synth.newest();
+        for i in 0..4 {
+            let env = newest.map_or(0.0, |v| v.src[src::ENV1 + i]);
+            let lfo = newest.map_or(0.0, |v| v.src[src::LFO1 + i]);
+            s.mods[i].store(env.to_bits(), Ordering::Relaxed);
+            s.mods[4 + i].store(lfo.to_bits(), Ordering::Relaxed);
+        }
+        s.seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// Silences everything and empties the pipeline (the host restarted playback).
+    pub fn reset(&mut self) {
+        self.panic();
+        self.fill = 0;
+        self.waiting = 0;
+        self.ring_read = 0;
+        self.ring_len = QUANTUM;
+        self.ring_l.fill(0.0);
+        self.ring_r.fill(0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::sync_channel;
+
+    fn engine(max_block: usize) -> Engine {
+        let (_tx, rx) = sync_channel(64);
+        let mut e = Engine::with_rng(48000.0, max_block, &donkey_dsp::params::default_values(), rx, Arc::new(Default::default()), Rng::new(7));
+        e.prepare();
+        e
+    }
+
+    /// Renders `frames` in host blocks of `block`, with a note on at frame `at`.
+    fn play(block: usize, frames: usize, at: usize) -> Vec<f32> {
+        let mut e = engine(block);
+        let mut out = Vec::new();
+        let (mut l, mut r) = (vec![0.0; block], vec![0.0; block]);
+        let mut t = 0;
+        while t < frames {
+            let n = block.min(frames - t);
+            if at >= t && at < t + n {
+                e.render(at - t);
+                e.note_on(60, 0.8, 0);
+                e.render(t + n - at);
+            } else {
+                e.render(n);
+            }
+            e.read(&mut l[..n], &mut r[..n]);
+            out.extend_from_slice(&l[..n]);
+            t += n;
+        }
+        out
+    }
+
+    #[test]
+    fn output_is_one_quantum_late_and_independent_of_block_size() {
+        let a = play(128, 4800, 300);
+        // The note lands on its control block (frame 288) and comes out one quantum later.
+        assert!(a[..288 + QUANTUM].iter().all(|x| *x == 0.0), "nothing before the note (plus latency)");
+        // A note one control block later comes out exactly one block later.
+        let onset = |x: &[f32]| x.iter().position(|v| *v != 0.0).expect("the note sounds");
+        assert_eq!(onset(&play(128, 4800, 330)), onset(&a) + BLOCK);
+        // Same notes, any host block size: exactly the same sound.
+        for block in [1, 31, 64, 441, 512, 1024] {
+            assert!(play(block, 4800, 300) == a, "block {block} sounds different");
+        }
+    }
+
+    #[test]
+    fn tables_and_reverb_are_ready_after_prepare() {
+        let mut values = donkey_dsp::params::default_values();
+        values[P.osc[0].kind] = OSC_TYPE_TABLE;
+        values[P.osc[0].table] = 3.0;
+        values[P.osc[1].kind] = OSC_TYPE_ADDITIVE;
+        values[index_of("fx.reverb.on").unwrap()] = 1.0;
+        let (_tx, rx) = sync_channel(64);
+        let mut e = Engine::new(48000.0, 512, &values, rx, Arc::new(Default::default()));
+        e.prepare();
+        assert!(e.synth.has_table(3));
+        assert!(e.synth.has_table(additive_index(1)));
+        assert!(e.fx.wanted_reverb().is_none(), "the reverb has its impulse response");
+    }
+
+    #[test]
+    fn host_tempo_overrides_the_knob_and_gives_it_back() {
+        let mut e = engine(256);
+        e.set_param(P.tempo, 100.0);
+        e.set_host_tempo(Some(87.5));
+        assert_eq!(e.synth.params()[P.tempo], 87.5);
+        e.set_param(P.tempo, 140.0);
+        assert_eq!(e.synth.params()[P.tempo], 87.5, "the host still wins");
+        e.set_host_tempo(None);
+        assert_eq!(e.synth.params()[P.tempo], 140.0, "the knob's latest value comes back");
+    }
+
+    #[test]
+    fn additive_edits_are_debounced_and_stale_builds_ignored() {
+        let mut e = engine(256);
+        e.set_param(P.osc[0].kind, OSC_TYPE_ADDITIVE as f64);
+        let mut jobs = Vec::new();
+        e.request(0, &mut |j| jobs.push(j));
+        assert!(!jobs.iter().any(|j| matches!(j, Job::Additive { .. })), "waits for the edits to settle");
+        e.request(48000, &mut |j| jobs.push(j));
+        let job = jobs.into_iter().find(|j| matches!(j, Job::Additive { .. })).expect("then builds");
+        // Another edit before the build lands: the build is out of date.
+        e.set_param(e.additive_ids[0].a[3], 0.5);
+        e.apply(job.run().unwrap());
+        assert!(!e.synth.has_table(additive_index(0)));
+    }
+}
