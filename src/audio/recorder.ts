@@ -1,5 +1,6 @@
-// Records the master output (after the limiter, exactly what you hear) into a WAV take. The tap
-// only exists while recording, so it costs nothing the rest of the time.
+// Records an audio node: the master output (after the limiter, exactly what you hear) for a WAV
+// take, or the microphone for a custom wavetable. The tap only exists while recording, so it
+// costs nothing the rest of the time.
 
 /** Longest take, in seconds (10 minutes of 24-bit stereo at 48 kHz is about 170 MB). */
 export const MAX_TAKE_SECONDS = 600;
@@ -56,20 +57,42 @@ export class Recorder {
     return this.frames / this.ctx.sampleRate;
   }
 
+  /** Ends the recording and hands back what it caught, one channel's chunks joined into one array. */
+  async stopSamples(): Promise<{ left: Float32Array; right: Float32Array; sampleRate: number }> {
+    const join = (chunks: Float32Array[]) => {
+      const out = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
+      let at = 0;
+      for (const c of chunks) {
+        out.set(c, at);
+        at += c.length;
+      }
+      return out;
+    };
+    await this.finish();
+    const res = { left: join(this.left), right: join(this.right), sampleRate: this.ctx.sampleRate };
+    this.left = [];
+    this.right = [];
+    return res;
+  }
+
   /**
    * Ends the take and encodes it with `encode`: a long take is tens of millions of samples, so
    * the app hands them to its background worker rather than packing them on the page.
    */
   async stop(encode: (left: Float32Array[], right: Float32Array[], sampleRate: number) => Promise<ArrayBuffer>): Promise<Take> {
-    this.node.port.postMessage('stop');
-    await this.finished;
-    this.source.disconnect(this.node);
-    this.node.disconnect();
+    await this.finish();
     const seconds = this.seconds;
     const { left, right } = this;
     this.left = [];
     this.right = [];
     const wav = new Blob([await encode(left, right, this.ctx.sampleRate)], { type: 'audio/wav' });
     return { wav, seconds };
+  }
+
+  private async finish(): Promise<void> {
+    this.node.port.postMessage('stop');
+    await this.finished;
+    this.source.disconnect(this.node);
+    this.node.disconnect();
   }
 }

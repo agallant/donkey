@@ -9,6 +9,7 @@ import {
   DESTS,
   ENV_COUNT,
   additiveIndex,
+  tableSlot,
   FM_MAX_INDEX,
   FM_RATIOS,
   CLASSIC_INDEX,
@@ -350,7 +351,7 @@ export class Voice {
       const shape = p[op.shape];
       // Basic: sine / triangle / saw are frames of one shared table; a square is two saws apart.
       const pulse = basic && shape === SHAPE.square;
-      const table = host.tables[basic || fm ? CLASSIC_INDEX : additive ? additiveIndex(o) : p[op.table]];
+      const table = host.tables[basic || fm ? CLASSIC_INDEX : additive ? additiveIndex(o) : tableSlot(p[op.table], o)];
       let pos = norm[op.pos] + mod[dm.pos];
       pos = pos < 0 ? 0 : pos > 1 ? 1 : pos;
       const fpos = basic || fm ? 0 : pos * (FRAMES - 1);

@@ -2,8 +2,8 @@
 // rack and the background worker that builds wavetables. The AudioContext is only created from
 // a user gesture (browsers, iOS Safari above all, keep audio locked until then).
 
-import { CLASSIC_INDEX, HARMONICS, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, additiveIndex, pi } from '../dsp/params';
-import { type AdditiveSpec, additiveSpec } from '../dsp/wavetables';
+import { CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, additiveIndex, pi, userIndex } from '../dsp/params';
+import { type AdditiveSpec, additiveSpec, sineTable } from '../dsp/wavetables';
 import { FxChain } from './fx';
 import type { FromCompute, FromWorklet, ToCompute, ToWorklet, WorkletStats } from './messages';
 import { Recorder } from './recorder';
@@ -88,6 +88,60 @@ export class Compute {
     return (m as Extract<FromCompute, { t: 'additive' }>).data;
   }
 
+  /** Custom tables built from their patch strings, newest last (a few are kept for undo and preset browsing). */
+  private users = new Map<string, Promise<Float32Array>>();
+  private usersReady = new Map<string, Float32Array>();
+
+  /** Builds a custom table from its patch string (resynth.ts). */
+  user(data: string): Promise<Float32Array> {
+    let p = this.users.get(data);
+    if (p) {
+      // Most recently used last, so the oldest is the one let go.
+      this.users.delete(data);
+      this.users.set(data, p);
+      return p;
+    }
+    p = this.ask({ t: 'user', id: this.nextId++, data }).then(
+      (m) => {
+        const table = (m as Extract<FromCompute, { t: 'user' }>).data;
+        // Let go of while it was being built: hand it to its caller, but don't keep it.
+        if (this.users.get(data) === p) this.usersReady.set(data, table);
+        for (const l of this.userListeners) l();
+        return table;
+      },
+      (err: unknown) => {
+        this.users.delete(data);
+        throw err;
+      },
+    );
+    this.users.set(data, p);
+    while (this.users.size > 8) {
+      const oldest = this.users.keys().next().value as string;
+      this.users.delete(oldest);
+      this.usersReady.delete(oldest);
+    }
+    return p;
+  }
+
+  /** A custom table if it's already built (for drawing), else undefined (and starts building it). */
+  peekUser(data: string): Float32Array | undefined {
+    const t = this.usersReady.get(data);
+    if (!t) this.user(data).catch(() => undefined);
+    return t;
+  }
+
+  private userListeners = new Set<() => void>();
+  onUser(cb: () => void): () => void {
+    this.userListeners.add(cb);
+    return () => this.userListeners.delete(cb);
+  }
+
+  /** Turns a sound into a custom table's patch string. Rejects with a readable message. */
+  async analyse(samples: Float32Array, sampleRate: number): Promise<string> {
+    const m = await this.ask({ t: 'analyse', id: this.nextId++, samples, sampleRate });
+    return (m as Extract<FromCompute, { t: 'analysed' }>).data;
+  }
+
   /** The table if it's already built (for drawing), else undefined (and starts building it). */
   peekTable(index: number): Float32Array | undefined {
     const t = this.ready.get(index);
@@ -128,6 +182,7 @@ export class Engine {
     node: AudioWorkletNode,
     private compute: Compute,
     private values: Float32Array,
+    private userTables: () => readonly string[],
   ) {
     this.ctx = ctx;
     this.node = node;
@@ -143,7 +198,7 @@ export class Engine {
   }
 
   /** Must be called from a user gesture handler (it resumes the context synchronously first). */
-  static async start(compute: Compute, values: Float32Array): Promise<Engine> {
+  static async start(compute: Compute, values: Float32Array, userTables: () => readonly string[]): Promise<Engine> {
     // Lets iOS play sound with the ringer switch on silent.
     const nav = navigator as Navigator & AudioSessionNavigator;
     if (nav.audioSession) {
@@ -159,7 +214,7 @@ export class Engine {
       await ctx.audioWorklet.addModule(workletUrl);
       await resumed;
       const node = new AudioWorkletNode(ctx, 'donkey', { numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [2, 2] });
-      return new Engine(ctx, node, compute, values);
+      return new Engine(ctx, node, compute, values, userTables);
     } catch (err) {
       // Release the audio device before the next attempt makes another context.
       await ctx.close().catch(() => undefined);
@@ -178,6 +233,10 @@ export class Engine {
       // Basic oscillators share one small table; only Table oscillators need their wavetable.
       const type = this.values[TYPE_PARAMS[o]];
       if (type === OSC_TYPE.additive) continue; // built from its own spectra by syncAdditive
+      if (type === OSC_TYPE.table && this.values[TABLE_PARAMS[o]] === CUSTOM_TABLE) {
+        this.syncUser(o);
+        continue;
+      }
       const index = type !== OSC_TYPE.table ? CLASSIC_INDEX : this.values[TABLE_PARAMS[o]];
       if (this.sentTables.has(index)) continue;
       this.sentTables.add(index);
@@ -190,6 +249,48 @@ export class Engine {
         },
       );
     }
+  }
+
+  /** The fallback table, made when first needed. */
+  private sine: Float32Array | undefined;
+
+  /** The custom table each oscillator's slot holds in the worklet (its patch string). */
+  private sentUser: string[] = Array.from({ length: OSC_COUNT }, () => '');
+
+  /** Sends oscillator `o` its custom table, if it uses one that the worklet doesn't have yet. */
+  private syncUser(o: number): void {
+    const data = this.userTables()[o] ?? '';
+    if (data === this.sentUser[o]) return;
+    this.sentUser[o] = data;
+    if (!data) {
+      // No sound in this slot any more (a preset without one was loaded): any build still under
+      // way is out of date.
+      this.resetUser(o);
+      return;
+    }
+    this.compute.user(data).then(
+      (table) => {
+        // Changed again while this one was being built: the newer one is on its way.
+        if (this.sentUser[o] === data) this.post({ t: 'table', i: userIndex(o), data: table });
+      },
+      (err: unknown) => {
+        // Back to the sine (what an empty slot holds), so the previous table can't keep playing;
+        // the next sync tries this one again.
+        if (this.sentUser[o] === data) this.resetUser(o);
+        console.warn(`Custom table ${o + 1} could not be built`, err);
+      },
+    );
+  }
+
+  /** Puts oscillator `o`'s slot back to the plain sine a fresh engine starts with. */
+  private resetUser(o: number): void {
+    this.sentUser[o] = '';
+    this.post({ t: 'table', i: userIndex(o), data: (this.sine ??= sineTable()) });
+  }
+
+  /** Call after oscillator `o`'s custom table has changed. */
+  userTableChanged(o: number): void {
+    if (this.values[TYPE_PARAMS[o]] === OSC_TYPE.table && this.values[TABLE_PARAMS[o]] === CUSTOM_TABLE) this.syncUser(o);
   }
 
   private additiveTimers: (ReturnType<typeof setTimeout> | undefined)[] = [];

@@ -11,6 +11,7 @@ import { knob } from './ui/controls';
 import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
 import { loadGuardSetting, performancePanel } from './ui/performance';
+import { SoundTableSheet } from './ui/soundtable';
 import { TakeSheet, formatSeconds, takeFileName } from './ui/take';
 import type { Recorder } from './audio/recorder';
 import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
@@ -63,7 +64,7 @@ export function startApp(root: HTMLElement): void {
     if (starting) return;
     // Pedal state when this attempt began; later changes are queued and replay in order.
     const initialSustain = perf.sustain;
-    starting = Engine.start(compute, store.values);
+    starting = Engine.start(compute, store.values, () => store.userTables);
     starting.then(
       (e) => {
         engine = e;
@@ -130,6 +131,11 @@ export function startApp(root: HTMLElement): void {
   document.addEventListener('keydown', unlock, { capture: true });
 
   store.onParam((i) => engine?.paramChanged(i));
+  store.onTables((o) => {
+    engine?.userTableChanged(o);
+    // A new table can change no parameter (Custom at Position 0 already), but the preset has changed.
+    renderName();
+  });
   store.onPatch(() => {
     engine?.patchChanged();
     renderName();
@@ -329,7 +335,7 @@ export function startApp(root: HTMLElement): void {
     h('p', { class: 'hint' }, 'Route X 1, Y 1, X 2 and Y 2 to anything in the Matrix tab.'),
   );
   const tabs: [string, string, () => HTMLElement][] = [
-    ['osc', 'Osc', () => oscView(store, compute)],
+    ['osc', 'Osc', () => oscView(store, compute, (o) => soundTables.open(o))],
     ['filter', 'Filter', () => filterView(store)],
     ['mod', 'Mod', () => mod.el],
     ['matrix', 'Matrix', () => matrixView(store)],
@@ -389,6 +395,7 @@ export function startApp(root: HTMLElement): void {
   const hideBtn = h('button', { type: 'button', class: 'btn', 'aria-expanded': 'true' }, 'Hide');
   // Recording: what plays (after the effects and limiter) becomes a WAV take.
   const takes = new TakeSheet();
+  const soundTables = new SoundTableSheet(store, compute, withEngine);
   const recBtn = h('button', { type: 'button', class: 'btn btn-icon rec', 'aria-label': 'Record', 'aria-pressed': 'false' }, '●') as HTMLButtonElement;
   // idle → starting (sound starting up) → recording → saving (the take is being encoded) → idle.
   let recState: 'idle' | 'starting' | 'recording' | 'saving' = 'idle';
@@ -404,6 +411,7 @@ export function startApp(root: HTMLElement): void {
     else if (recState === 'saving') recBtn.textContent = '…';
     else if (recState === 'starting') recBtn.textContent = '0:00';
   };
+  onStartFail.push(() => soundTables.startFailed());
   // Sound failed to start: the take it was waiting for never began, so the next tap records.
   onStartFail.push(() => {
     if (recState !== 'starting') return;
@@ -494,7 +502,7 @@ export function startApp(root: HTMLElement): void {
 
   const releaseKeys = computerKeyboard(sink, () => keyboard.octave, setOctave, (n, on) => keyboard.light(n, on));
 
-  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog);
+  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog);
   const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
   select(start);
 

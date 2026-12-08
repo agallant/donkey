@@ -1,7 +1,7 @@
 // Canvas displays: the wavetable view on each oscillator and the envelope shape view.
 
 import { Envelope, type EnvParams } from '../dsp/envelope';
-import { BASIC_SHAPES, CLASSIC_INDEX, FM_MAX_INDEX, FM_RATIOS, HARMONICS, OSC_TYPE, SHAPE, WARP, paramDef, pi, tableCaption, toNorm } from '../dsp/params';
+import { BASIC_SHAPES, CLASSIC_INDEX, CUSTOM_TABLE, FM_MAX_INDEX, FM_RATIOS, HARMONICS, OSC_TYPE, SHAPE, WARP, paramDef, pi, tableCaption, toNorm } from '../dsp/params';
 import { combine, filterResponse, magnitude } from '../dsp/response';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE, additiveAmps, additiveSpec } from '../dsp/wavetables';
 import type { Compute } from '../audio/engine';
@@ -60,7 +60,9 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
     const isFm = store.values[ids[5]] === OSC_TYPE.fm;
     const isAdd = store.values[ids[5]] === OSC_TYPE.additive;
     const tableIndex = basic || isFm ? CLASSIC_INDEX : store.values[ids[0]];
-    const data = compute.peekTable(tableIndex);
+    const custom = !basic && !isFm && !isAdd && tableIndex === CUSTOM_TABLE;
+    const userData = store.userTables[osc - 1];
+    const data = custom ? (userData ? compute.peekUser(userData) : undefined) : compute.peekTable(tableIndex);
     const on = store.values[ids[4]] > 0.5;
     if (isAdd) {
       // The real spectrum, summed as sines: drawn here so it follows the bars instantly.
@@ -182,6 +184,11 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
   for (const name of ['addTilt', 'addOdd']) store.watch(pi(`${k}.${name}`), redraw);
   for (let n = 1; n <= HARMONICS; n++) for (const snap of ['A', 'B']) store.watch(pi(`${k}.add${snap}${n}`), redraw);
   compute.onTable(() => redraw());
+  compute.onUser(() => redraw());
+  store.onTables(() => {
+    redraw();
+    setCaption();
+  });
   const caption = h('span', { class: 'wave-caption' });
   const setCaption = () => {
     if (store.values[ids[5]] === OSC_TYPE.additive) {
@@ -193,6 +200,9 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
       const shape = store.values[ids[6]];
       caption.textContent =
         shape === SHAPE.square ? `Square ${Math.round((0.05 + 0.9 * store.values[ids[7]]) * 100)}%` : BASIC_SHAPES[shape];
+    } else if (store.values[ids[0]] === CUSTOM_TABLE) {
+      const pos = store.values[ids[1]];
+      caption.textContent = !store.userTables[osc - 1] ? 'No sound yet: load or record one' : pos < 0.035 ? 'Start of the sound' : pos > 0.965 ? 'End of the sound' : `Through the sound ${Math.round(pos * 100)}%`;
     } else {
       caption.textContent = tableCaption(store.values[ids[0]], store.values[ids[1]]);
     }
