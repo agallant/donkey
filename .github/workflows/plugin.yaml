@@ -1,6 +1,7 @@
 # Plugin: checks the native plugin's sound engine (plugin/) against the web app's on each desktop
 # platform. The TypeScript engine renders reference audio and the Rust port must match it sample
-# by sample.
+# by sample; on Linux the browser's own effect nodes (in the runner's Chrome) are rendered too, and
+# the native effects rack must stay close to them.
 name: Plugin
 
 on:
@@ -47,6 +48,11 @@ jobs:
       - name: Render reference audio
         run: npm run plugin:golden
 
+      - name: Render the browser's effects
+        if: runner.os == 'Linux'
+        run: |
+          npm install --no-save --ignore-scripts playwright-core@1.65.1
+          CHROME_PATH="$(command -v google-chrome)" PLAYWRIGHT_MODULE=playwright-core npm run plugin:fx-golden
 
       - name: Set up Rust
         run: |
@@ -57,4 +63,5 @@ jobs:
         working-directory: plugin
         run: |
           export GOLDEN_REQUIRED=1
+          if [ "$RUNNER_OS" = Linux ]; then export FX_GOLDEN_REQUIRED=1; fi
           cargo test --release --locked
