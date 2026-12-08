@@ -44,6 +44,8 @@ export function detectPeriod(x: Float32Array, at: number, sr: number): number {
     }
   }
   if (tau < 0) return 0;
+  // Still falling at the edge of the search: the real dip lies beyond it, so this isn't the period.
+  if (tau === maxLag && d[maxLag] < d[maxLag - 1]) return 0;
   // Parabolic interpolation between neighbouring lags for a fractional period.
   const a = d[tau - 1];
   const b = d[tau];

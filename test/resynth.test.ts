@@ -69,12 +69,14 @@ describe('custom wavetables from a sound', () => {
   });
 
   it('a short low note stays pure to the last frame (pitch is found near the end too)', () => {
-    // 60 ms of 100 Hz: barely six cycles.
-    const s = analyse(tone(0.06, (t) => 0.8 * Math.sin(2 * Math.PI * 100 * t)), SR);
-    for (let f = 0; f < FRAMES; f++) {
-      let rest = 0;
-      for (let h = 2; h <= USER_HARMONICS; h++) rest += amp(s, f, h) ** 2;
-      expect(Math.sqrt(rest)).toBeLessThan(0.02);
+    // 60 ms of 100 Hz is barely six cycles; at 280 ms a late frame has less than two cycles after it.
+    for (const seconds of [0.06, 0.28]) {
+      const s = analyse(tone(seconds, (t) => 0.8 * Math.sin(2 * Math.PI * 100 * t)), SR);
+      for (let f = 0; f < FRAMES; f++) {
+        let rest = 0;
+        for (let h = 2; h <= USER_HARMONICS; h++) rest += amp(s, f, h) ** 2;
+        expect(Math.sqrt(rest)).toBeLessThan(0.02);
+      }
     }
   });
 
