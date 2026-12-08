@@ -197,8 +197,12 @@ export class Engine {
     for (let o = 0; o < OSC_COUNT; o++) this.syncAdditive(o, true);
   }
 
-  /** Must be called from a user gesture handler (it resumes the context synchronously first). */
-  static async start(compute: Compute, values: Float32Array, userTables: () => readonly string[]): Promise<Engine> {
+  /**
+   * Makes the AudioContext and asks it to start. Call it from a user gesture handler, and call
+   * `resume()` again from later gestures until it runs: on touch screens a press doesn't count as
+   * a gesture for audio, only the release, and iOS can hold a context "interrupted" for a while.
+   */
+  static context(): AudioContext {
     // Lets iOS play sound with the ringer switch on silent.
     const nav = navigator as Navigator & AudioSessionNavigator;
     if (nav.audioSession) {
@@ -209,10 +213,17 @@ export class Engine {
       }
     }
     const ctx = new AudioContext({ latencyHint: 'interactive' });
+    void ctx.resume().catch(() => undefined);
+    return ctx;
+  }
+
+  /**
+   * Loads the synth into a context from `Engine.context()`. It doesn't wait for the context to
+   * run: a resume that the browser hasn't allowed yet stays pending until a later gesture.
+   */
+  static async start(ctx: AudioContext, compute: Compute, values: Float32Array, userTables: () => readonly string[]): Promise<Engine> {
     try {
-      const resumed = ctx.resume();
       await ctx.audioWorklet.addModule(workletUrl);
-      await resumed;
       const node = new AudioWorkletNode(ctx, 'donkey', { numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [2, 2] });
       return new Engine(ctx, node, compute, values, userTables);
     } catch (err) {

@@ -48,6 +48,8 @@ export function startApp(root: HTMLElement): void {
   /** Microtuning (each key's pitch, or null for equal temperament), kept here for the same reason. */
   let tuning = loadTuning();
   let starting: Promise<Engine> | null = null;
+  /** The context sound is starting in, so later gestures can keep asking it to run. */
+  let startingCtx: AudioContext | null = null;
   const queue: ((e: Engine) => void)[] = [];
   /** Called when sound fails to start, for anything waiting on it to put itself back. */
   const onStartFail: (() => void)[] = [];
@@ -63,15 +65,29 @@ export function startApp(root: HTMLElement): void {
   const expressionMirror = new ExpressionMirror();
   const ensureEngine = () => {
     if (engine) {
-      if (engine.ctx.state !== 'running') void engine.ctx.resume();
+      if (engine.ctx.state !== 'running') void engine.ctx.resume().catch(() => undefined);
       return;
     }
-    if (starting) return;
+    if (starting) {
+      if (startingCtx && startingCtx.state !== 'running') void startingCtx.resume().catch(() => undefined);
+      return;
+    }
     // Pedal state when this attempt began; later changes are queued and replay in order.
     const initialSustain = perf.sustain;
-    starting = Engine.start(compute, store.values, () => store.userTables);
+    let ctx: AudioContext;
+    try {
+      ctx = Engine.context();
+    } catch (err) {
+      statusEl.textContent = 'Sound could not start. Tap to retry.';
+      console.warn('Audio failed to start', err);
+      return;
+    }
+    startingCtx = ctx;
+    statusEl.textContent = 'Starting sound…';
+    starting = Engine.start(ctx, compute, store.values, () => store.userTables);
     starting.then(
       (e) => {
+        startingCtx = null;
         engine = e;
         e.bend(perf.bend);
         e.wheel(perf.wheel);
@@ -116,6 +132,7 @@ export function startApp(root: HTMLElement): void {
       },
       (err: unknown) => {
         starting = null;
+        startingCtx = null;
         // Drop what was waiting; the next tap retries from scratch.
         queue.length = 0;
         for (const fn of onStartFail) fn();
@@ -131,10 +148,13 @@ export function startApp(root: HTMLElement): void {
       ensureEngine();
     }
   };
-  // Browsers only allow audio to start from a user gesture.
+  // Browsers only allow audio to start from a user gesture. On touch screens that's the release
+  // (pointerup, touchend, click), not the press, so listen for both: the press starts loading the
+  // synth straight away and the release lets it make sound.
   const unlock = () => ensureEngine();
-  document.addEventListener('pointerdown', unlock, { capture: true });
-  document.addEventListener('keydown', unlock, { capture: true });
+  for (const type of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown']) {
+    document.addEventListener(type, unlock, { capture: true, passive: true });
+  }
 
   store.onParam((i) => engine?.paramChanged(i));
   store.onTables((o) => {
