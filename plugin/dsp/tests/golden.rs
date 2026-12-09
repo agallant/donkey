@@ -152,6 +152,8 @@ fn scenarios_match() {
     let mut worst = 0f32;
     for sc in &m.scenarios {
         let want = read_f32(d.join(&sc.file));
+        assert_eq!(sc.frames % q, 0, "{}: frames must be whole quanta", sc.file);
+        assert_eq!(want.len(), sc.frames * 4, "{}: reference has the wrong length", sc.file);
         let mut s = Synth::new(m.sr, Rng::new(sc.seed));
         s.set_all(&sc.values);
         load_tables(&mut s, &tables, &sc.tables);
