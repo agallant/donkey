@@ -424,7 +424,9 @@ impl Synth {
             self.part_arps[q].key_up(note, self.ctx.params[P.part[q].latch] > 0.5, channel);
         }
         self.alloc.stop(&mut self.ctx, note, channel, Some(Source::Direct));
-        if !self.alloc.sounding(note, channel) {
+        // The key's expression stays while anything can still play it: a voice or stack entry,
+        // or an arp that keeps the key (latched) for its next steps.
+        if !self.alloc.sounding(note, channel) && !self.arp.holds(note, channel) && !self.part_arps.iter().any(|a| a.holds(note, channel)) {
             let k = channel * 128 + note;
             if (0..self.ctx.key_expr.len() as i32).contains(&k) {
                 self.ctx.key_expr[k as usize] = [f64::NAN; 3];
@@ -438,10 +440,11 @@ impl Synth {
     pub fn choke(&mut self, note: i32, channel: i32) {
         let k = channel * 128 + note;
         self.sustained.retain(|&x| x != k);
-        // Out of the arps even when latched: a choke is not a key being let go.
-        self.arp.key_up(note, false, channel);
+        // Out of the arps even when latched, ratchets still to come included: a choke is not a
+        // key being let go.
+        self.arp.forget_key(note, channel);
         for q in 0..PART_COUNT {
-            self.part_arps[q].key_up(note, false, channel);
+            self.part_arps[q].forget_key(note, channel);
         }
         self.alloc.stop(&mut self.ctx, note, channel, None);
         for v in self.alloc.voices.iter_mut() {

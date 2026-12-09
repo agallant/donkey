@@ -38,6 +38,10 @@ impl Worker {
             .name("donkey-worker".into())
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
+                    // Shutting down: skip whatever is still queued rather than build it.
+                    if stopping.load(Ordering::Acquire) {
+                        break;
+                    }
                     let Some(mut m) = job.run() else { continue };
                     // A result is never dropped (the engine asks for a table or an impulse response
                     // only once): if the audio thread is behind, or not running, it waits for room.

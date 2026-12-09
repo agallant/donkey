@@ -293,8 +293,10 @@ export class Synth implements AllocHost {
     // A key only ends the notes it played itself: an arp's notes end on its gate, tie and clear
     // events (a latched, tied note must outlive the key).
     this.stop(note, channel, 'direct');
-    // The key's expression stays while something an arp started on it is still sounding or queued.
-    if (!this.alloc.sounding(note, channel)) this.keyExpr.delete(channel * 128 + note);
+    // The key's expression stays while anything can still play it: a voice or stack entry, or an
+    // arp that keeps the key (latched) for its next steps.
+    const kept = this.alloc.sounding(note, channel) || this.arp.holds(note, channel) || this.partArps.some((a) => a.holds(note, channel));
+    if (!kept) this.keyExpr.delete(channel * 128 + note);
   }
 
   setSustain(on: boolean): void {

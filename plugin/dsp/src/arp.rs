@@ -72,6 +72,9 @@ struct Held {
     note: i32,
     velocity: f64,
     channel: i32,
+    /// The key this note comes from (`note` itself for a held key; an octave copy or a step's
+    /// transposition keeps its key's), so a choked key's pending ratchets can be found.
+    key: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,7 +155,7 @@ impl Arp {
         if let Some(h) = self.held.iter_mut().find(|h| h.note == note && h.channel == channel) {
             h.velocity = velocity;
         } else {
-            self.held.push(Held { note, velocity, channel });
+            self.held.push(Held { note, velocity, channel, key: note });
         }
         self.cache = None;
     }
@@ -164,6 +167,18 @@ impl Arp {
             self.held.retain(|h| !(h.note == note && h.channel == channel));
             self.cache = None;
         }
+    }
+
+    /// Whether the arp still plays this key (held, or kept by the latch).
+    pub fn holds(&self, note: i32, channel: i32) -> bool {
+        self.held.iter().any(|h| h.note == note && h.channel == channel)
+    }
+
+    /// Drops a key outright (a host's choke): out of the held keys even when latched, and out of
+    /// the current step's pending ratchets, so it doesn't sound again. Other keys play on.
+    pub fn forget_key(&mut self, note: i32, channel: i32) {
+        self.key_up(note, false, channel);
+        self.repeat_notes.retain(|h| !(h.key == note && h.channel == channel));
     }
 
     pub fn unlatch(&mut self) {
@@ -198,7 +213,7 @@ impl Arp {
         all.clear();
         for o in 0..octaves {
             for h in &self.held {
-                all.push(Held { note: h.note + 12 * o as i32, velocity: h.velocity, channel: h.channel });
+                all.push(Held { note: h.note + 12 * o as i32, velocity: h.velocity, channel: h.channel, key: h.key });
             }
         }
         let seq = &mut self.seq;
@@ -331,7 +346,7 @@ impl Arp {
         let accent = s.step_velocity[ps] as f64;
         let mut notes = std::mem::take(&mut self.repeat_notes);
         notes.clear();
-        let add = |notes: &mut Vec<Held>, note: i32, velocity: f64, channel: i32| {
+        let add = |notes: &mut Vec<Held>, note: i32, velocity: f64, channel: i32, key: i32| {
             if accent <= 0.0 {
                 return;
             }
@@ -340,12 +355,12 @@ impl Arp {
             if notes.iter().any(|x| x.note == n && x.channel == channel) {
                 return;
             }
-            notes.push(Held { note: n, velocity: (velocity * accent).max(0.01), channel });
+            notes.push(Held { note: n, velocity: (velocity * accent).max(0.01), channel, key });
         };
         if s.mode == mode::CHORD {
             for o in 0..s.octaves {
                 for h in &self.held {
-                    add(&mut notes, h.note + 12 * o as i32, h.velocity, h.channel);
+                    add(&mut notes, h.note + 12 * o as i32, h.velocity, h.channel, h.key);
                 }
             }
         } else if s.mode == mode::SEQ {
@@ -355,7 +370,7 @@ impl Arp {
                     root = *h;
                 }
             }
-            add(&mut notes, root.note, root.velocity, root.channel);
+            add(&mut notes, root.note, root.velocity, root.channel, root.key);
         } else {
             self.sequence(s.mode, s.octaves);
             if self.seq.is_empty() {
@@ -370,7 +385,7 @@ impl Arp {
                 self.seq[self.seq_index % self.seq.len()]
             };
             self.seq_index += 1;
-            add(&mut notes, h.note, h.velocity, h.channel);
+            add(&mut notes, h.note, h.velocity, h.channel, h.key);
         }
         let tie = s.step_tie[ps] != 0.0 && !notes.is_empty();
         if was_tied {
@@ -389,5 +404,47 @@ impl Arp {
         self.repeat_notes = notes;
         self.tied = tie;
         played
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Log {
+        ons: Vec<i32>,
+        rng: Rng,
+    }
+    impl ArpHost for Log {
+        fn on(&mut self, note: i32, _velocity: f64, _channel: i32) {
+            self.ons.push(note);
+        }
+        fn off(&mut self, _note: i32, _channel: i32) {}
+        fn rng(&mut self) -> &mut Rng {
+            &mut self.rng
+        }
+    }
+
+    #[test]
+    fn a_forgotten_key_plays_none_of_its_pending_ratchets() {
+        let mut s = ArpSettings::new(mode::CHORD);
+        s.steps = 1;
+        s.step_on[0] = 1.0;
+        s.step_velocity[0] = 1.0;
+        s.step_gate[0] = 1.0;
+        s.step_prob[0] = 1.0;
+        s.step_ratchet[0] = 4.0;
+        let mut a = Arp::default();
+        let mut out = Log { ons: Vec::new(), rng: Rng::new(1) };
+        a.key_down(60, 1.0, false, 0);
+        a.key_down(64, 1.0, false, 0);
+        a.process(10.0, 48_000.0, &mut s, &mut out); // the step's first hit
+        assert_eq!(out.ons, [60, 64]);
+        out.ons.clear();
+        a.forget_key(60, 0);
+        assert!(!a.holds(60, 0));
+        // The rest of the step (a sixteenth at 120 bpm is 6000 samples): three more hits, 64 only.
+        a.process(5_000.0, 48_000.0, &mut s, &mut out);
+        assert_eq!(out.ons, [64, 64, 64]);
     }
 }

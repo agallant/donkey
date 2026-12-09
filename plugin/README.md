@@ -32,6 +32,8 @@ How the plugin plays:
 - The host's tempo drives the arpeggiator, synced LFOs and delay while the host reports one.
 - Effects run in 128-frame blocks like Web Audio, and the output limiter looks 6 ms ahead, so the
   plugin reports 128 frames plus 6 ms of latency (416 frames at 48 kHz) for the host to compensate.
+  The compressor's own look-ahead delays only its wet signal, as in the web app, so it isn't
+  reported.
   The synth renders in its 32-frame control blocks whatever the host's buffer size, so a patch
   sounds the same at any buffer size; each note starts at the beginning of its block (at most
   0.7 ms early at 48 kHz).

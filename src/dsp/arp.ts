@@ -102,6 +102,11 @@ export class Arp {
     }
   }
 
+  /** Whether the arp still plays this key (held, or kept by the latch). */
+  holds(note: number, channel = 0): boolean {
+    return this.held.some((h) => h.note === note && h.channel === channel);
+  }
+
   /** Latch switched off: drop notes whose keys are no longer down. */
   unlatch(): void {
     this.held = this.held.filter((h) => this.down.has(keyId(h.note, h.channel)));

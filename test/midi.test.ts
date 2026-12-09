@@ -351,6 +351,22 @@ describe('expression in the synth', () => {
     expect(s.voices.filter((x) => x.active).every((x) => x.exprBend === -1)).toBe(true);
   });
 
+  it('a latched arp key let go between steps keeps its own pitch and slide', () => {
+    const s = makeSynth({ ...BASIC, 'arp.mode': ArpMode.up, 'arp.latch': 1 });
+    s.noteOn(60, 1, 2);
+    s.expression('bend', 2, 0.5, 60);
+    s.expression('slide', 2, 0.25, 60);
+    render(s, 0.09); // past the first step's gate, before the next step
+    s.noteOff(60, 2);
+    render(s, 0.5); // later steps, played by the latch alone
+    const v = s.voices.filter((x) => x.active && x.note === 60);
+    expect(v.length).toBeGreaterThan(0);
+    for (const x of v) {
+      expect(x.exprBend).toBe(0.5);
+      expect(x.exprSlide).toBe(0.25);
+    }
+  });
+
   it('mono: releasing a key keeps its pressure for an arp note still sounding on it', () => {
     // Part A plays the keys directly, part B is arpeggiated: a key has a direct and an arp entry.
     const s = makeSynth({ ...BASIC, 'osc2.on': 1, 'osc2.part': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1, 'arp.mode': ArpMode.up });
