@@ -16,6 +16,8 @@ pub struct HeldNote {
     pub channel: i32,
     pub source: Source,
     pub group: i32,
+    /// The key it plays for (see `Voice::key`).
+    pub key: i32,
 }
 
 /// A key held directly (see `held_direct`).
@@ -114,7 +116,8 @@ impl Allocator {
         (start, count.max(start + 1))
     }
 
-    pub fn play(&mut self, ctx: &mut Ctx, note: i32, velocity: f64, source: Source, channel: i32, mask: u32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn play(&mut self, ctx: &mut Ctx, note: i32, velocity: f64, source: Source, channel: i32, key: i32, mask: u32) {
         if mask == 0 {
             return;
         }
@@ -137,15 +140,16 @@ impl Allocator {
         self.alternate = -self.alternate;
         for &(group, _, m) in &groups[..ng] {
             if group == POLY {
-                self.play_poly(ctx, note, velocity, source, channel, m);
+                self.play_poly(ctx, note, velocity, source, channel, key, m);
             } else {
-                self.play_mono(ctx, group, note, velocity, source, channel, m);
+                self.play_mono(ctx, group, note, velocity, source, channel, key, m);
             }
         }
         self.last_note = note;
     }
 
-    fn play_poly(&mut self, ctx: &mut Ctx, note: i32, velocity: f64, source: Source, channel: i32, mask: u32) {
+    #[allow(clippy::too_many_arguments)]
+    fn play_poly(&mut self, ctx: &mut Ctx, note: i32, velocity: f64, source: Source, channel: i32, key: i32, mask: u32) {
         let (start, end) = self.pool(ctx);
         let mut voice = None;
         for i in start..end {
@@ -166,15 +170,16 @@ impl Allocator {
         v.start(ctx, note, velocity, from, true, order, alt, mask);
         v.channel = channel;
         v.source = source;
+        v.key = key;
         v.group = POLY;
         prime(ctx, v, channel, note);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn play_mono(&mut self, ctx: &mut Ctx, group: i32, note: i32, velocity: f64, source: Source, channel: i32, mask: u32) {
+    fn play_mono(&mut self, ctx: &mut Ctx, group: i32, note: i32, velocity: f64, source: Source, channel: i32, key: i32, mask: u32) {
         let own = if group == GLOBAL_MONO { ctx.p(P.voice_mode) } else { ctx.p(P.part[group as usize].voice) - 1.0 };
         self.stack.retain(|h| !(h.group == group && h.note == note && h.channel == channel && h.source == source));
-        self.stack.push(HeldNote { note, velocity, part_mask: mask, channel, source, group });
+        self.stack.push(HeldNote { note, velocity, part_mask: mask, channel, source, group, key });
         let vi = self.group_voice(ctx, group);
         let mut voice_mask = mask;
         for h in &self.stack {
@@ -191,6 +196,7 @@ impl Allocator {
         v.start(ctx, note, velocity, from, !legato, order, alt, voice_mask);
         v.channel = channel;
         v.source = source;
+        v.key = key;
         v.group = group;
         prime(ctx, v, channel, note);
     }
@@ -268,15 +274,15 @@ impl Allocator {
         let bit = 1u32 << q;
         let group = part_group(ctx, q);
         let same = |s: Source, n: i32, c: i32| s == Source::Arp && n == note && c == channel;
-        let mut velocity = -1.0;
+        let (mut velocity, mut key) = (-1.0, note);
         for h in &self.stack {
             if same(h.source, h.note, h.channel) {
-                velocity = h.velocity;
+                (velocity, key) = (h.velocity, h.key);
             }
         }
         for v in &self.voices {
             if v.gate && v.group == POLY && same(v.source, v.note, v.channel) {
-                velocity = v.velocity;
+                (velocity, key) = (v.velocity, v.key);
             }
         }
         if velocity < 0.0 {
@@ -290,7 +296,7 @@ impl Allocator {
             if let Some(i) = found {
                 self.voices[i].part_mask |= bit;
             } else {
-                self.play_poly(ctx, note, velocity, Source::Arp, channel, bit);
+                self.play_poly(ctx, note, velocity, Source::Arp, channel, key, bit);
             }
             return;
         }
@@ -298,7 +304,7 @@ impl Allocator {
             e.part_mask |= bit;
             self.sync(ctx, group);
         } else {
-            self.play_mono(ctx, group, note, velocity, Source::Arp, channel, bit);
+            self.play_mono(ctx, group, note, velocity, Source::Arp, channel, key, bit);
         }
     }
 
@@ -371,6 +377,7 @@ impl Allocator {
             v.part_mask = mask;
             v.velocity = top.velocity;
         }
+        v.key = top.key;
     }
 
     /// The allocation invariants, as a list of what is broken (empty when they all hold).

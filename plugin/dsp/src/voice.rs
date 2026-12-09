@@ -160,6 +160,9 @@ pub struct Voice {
     tone_l: [f32; OSC_COUNT],
     tone_r: [f32; OSC_COUNT],
     pub source: Source,
+    /// The key it plays for: the note itself, or the key an arp note comes from (a step can
+    /// transpose it). What a host's choke names.
+    pub key: i32,
 }
 
 #[inline]
@@ -229,6 +232,7 @@ impl Voice {
             tone_l: [0.0; OSC_COUNT],
             tone_r: [0.0; OSC_COUNT],
             source: Source::Direct,
+            key: 0,
         }
     }
 

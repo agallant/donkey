@@ -60,7 +60,8 @@ impl ArpSettings {
 /// Where an arp's notes go, and who decides each pass's pattern.
 pub trait ArpHost {
     /// `channel` is the MIDI channel the key came from (0 when it didn't come from MIDI).
-    fn on(&mut self, note: i32, velocity: f64, channel: i32);
+    /// `key` is the held key the note comes from (a step can transpose it).
+    fn on(&mut self, note: i32, velocity: f64, channel: i32, key: i32);
     fn off(&mut self, note: i32, channel: i32);
     /// A new pass through the pattern is about to start (`first` for the first after starting).
     fn on_cycle(&mut self, _first: bool, _s: &mut ArpSettings) {}
@@ -128,7 +129,7 @@ impl Default for Arp {
             repeats: 0,
             repeat_len: 0.0,
             repeat_gate: 0.0,
-            repeat_notes: Vec::with_capacity(64),
+            repeat_notes: Vec::with_capacity(256),
             tied: false,
             running: false,
             cache: None,
@@ -176,9 +177,20 @@ impl Arp {
 
     /// Drops a key outright (a host's choke): out of the held keys even when latched, and out of
     /// the current step's pending ratchets, so it doesn't sound again. Other keys play on.
+    /// The notes it was sounding for that key alone are no longer its own: the caller stops them.
     pub fn forget_key(&mut self, note: i32, channel: i32) {
         self.key_up(note, false, channel);
         self.repeat_notes.retain(|h| !(h.key == note && h.channel == channel));
+        let notes = &self.repeat_notes;
+        self.sounding.retain(|s| notes.iter().any(|h| h.note == s.note && h.channel == s.channel));
+    }
+
+    /// The key a note it's sounding now comes from (the first, when several land on it).
+    pub fn source_of(&self, note: i32, channel: i32) -> Option<i32> {
+        if !self.sounding.iter().any(|s| s.note == note && s.channel == channel) {
+            return None;
+        }
+        self.repeat_notes.iter().find(|h| h.note == note && h.channel == channel).map(|h| h.key)
     }
 
     pub fn unlatch(&mut self) {
@@ -282,7 +294,11 @@ impl Arp {
                     out.off(n.note, n.channel);
                 }
                 for h in &self.repeat_notes {
-                    out.on(h.note, h.velocity, h.channel);
+                    // Keys that land on the same note play it once (the first key's).
+                    if self.sounding.iter().any(|s| s.note == h.note && s.channel == h.channel) {
+                        continue;
+                    }
+                    out.on(h.note, h.velocity, h.channel, h.key);
                     self.sounding.push(Sounding { note: h.note, channel: h.channel });
                 }
                 self.to_next = self.repeat_len;
@@ -351,10 +367,9 @@ impl Arp {
                 return;
             }
             let n = (note as f64 + tr).min(127.0).max(0.0) as i32;
-            // Keys that land on the same note (at the edge of the range) play it once, as do its ratchets.
-            if notes.iter().any(|x| x.note == n && x.channel == channel) {
-                return;
-            }
+            // Keys that land on the same note (an octave copy, or at the edge of the range) play it
+            // once, as do its ratchets; each stays listed as playing it, so a choke of one leaves
+            // the note to the others.
             notes.push(Held { note: n, velocity: (velocity * accent).max(0.01), channel, key });
         };
         if s.mode == mode::CHORD {
@@ -396,7 +411,7 @@ impl Arp {
         self.release(out);
         for n in &notes {
             if !self.sounding.iter().any(|s| s.note == n.note && s.channel == n.channel) {
-                out.on(n.note, n.velocity, n.channel);
+                out.on(n.note, n.velocity, n.channel, n.key);
                 self.sounding.push(Sounding { note: n.note, channel: n.channel });
             }
         }
@@ -416,7 +431,7 @@ mod tests {
         rng: Rng,
     }
     impl ArpHost for Log {
-        fn on(&mut self, note: i32, _velocity: f64, _channel: i32) {
+        fn on(&mut self, note: i32, _velocity: f64, _channel: i32, _key: i32) {
             self.ons.push(note);
         }
         fn off(&mut self, _note: i32, _channel: i32) {}
@@ -446,5 +461,30 @@ mod tests {
         // The rest of the step (a sixteenth at 120 bpm is 6000 samples): three more hits, 64 only.
         a.process(5_000.0, 48_000.0, &mut s, &mut out);
         assert_eq!(out.ons, [64, 64, 64]);
+    }
+
+    #[test]
+    fn a_note_two_keys_land_on_stays_with_the_one_not_forgotten() {
+        let mut s = ArpSettings::new(mode::CHORD);
+        s.octaves = 2;
+        s.steps = 1;
+        s.step_on[0] = 1.0;
+        s.step_velocity[0] = 1.0;
+        s.step_gate[0] = 1.0;
+        s.step_prob[0] = 1.0;
+        s.step_ratchet[0] = 3.0;
+        for (forget, left) in [(72, [60, 72]), (60, [72, 84])] {
+            let mut a = Arp::default();
+            let mut out = Log { ons: Vec::new(), rng: Rng::new(1) };
+            a.key_down(60, 1.0, false, 2);
+            a.key_down(72, 1.0, false, 2);
+            a.process(10.0, 48_000.0, &mut s, &mut out);
+            assert_eq!(out.ons, [60, 72, 84]); // 72 once, though both keys land on it
+            out.ons.clear();
+            a.forget_key(forget, 2);
+            assert_eq!(a.source_of(72, 2), Some(if forget == 72 { 60 } else { 72 }));
+            a.process(5_000.0, 48_000.0, &mut s, &mut out);
+            assert_eq!(out.ons, [left, left].concat());
+        }
     }
 }

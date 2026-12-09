@@ -73,9 +73,9 @@ fn part_mask(ctx: &Ctx, note: i32, source: Source, channel: i32) -> u32 {
     mask
 }
 
-fn play(ctx: &mut Ctx, alloc: &mut Allocator, note: i32, velocity: f64, source: Source, channel: i32) {
+fn play(ctx: &mut Ctx, alloc: &mut Allocator, note: i32, velocity: f64, source: Source, channel: i32, key: i32) {
     let mask = part_mask(ctx, note, source, channel);
-    alloc.play(ctx, note, velocity, source, channel, mask);
+    alloc.play(ctx, note, velocity, source, channel, key, mask);
 }
 
 fn chain_pattern(params: &[f32], chain: &Chain) -> Option<&'static PatternData> {
@@ -153,8 +153,8 @@ struct Host<'a> {
 }
 
 impl ArpHost for Host<'_> {
-    fn on(&mut self, note: i32, velocity: f64, channel: i32) {
-        play(self.ctx, self.alloc, note, velocity, self.source, channel);
+    fn on(&mut self, note: i32, velocity: f64, channel: i32, key: i32) {
+        play(self.ctx, self.alloc, note, velocity, self.source, channel, key);
     }
     fn off(&mut self, note: i32, channel: i32) {
         self.alloc.stop(self.ctx, note, channel, Some(self.source));
@@ -394,7 +394,7 @@ impl Synth {
                 self.part_arps[q].key_down(note, velocity, latch, channel);
             }
         }
-        play(&mut self.ctx, &mut self.alloc, note, velocity, Source::Direct, channel);
+        play(&mut self.ctx, &mut self.alloc, note, velocity, Source::Direct, channel, note);
     }
 
     fn arped_parts(&self) -> u32 {
@@ -446,10 +446,29 @@ impl Synth {
         for q in 0..PART_COUNT {
             self.part_arps[q].forget_key(note, channel);
         }
-        self.alloc.stop(&mut self.ctx, note, channel, None);
+        // What the key sounds is found by the key a voice or mono entry plays for, not its pitch (an
+        // arp step can transpose it). A note another key's arp also lands on carries on for that key.
+        let (arp, part_arps) = (&self.arp, &self.part_arps);
+        let heir = |source: Source, n: i32| match source {
+            Source::Direct => None,
+            Source::Arp => arp.source_of(n, channel),
+            Source::Part(q) => part_arps[q].source_of(n, channel),
+        };
+        self.alloc.stack.retain_mut(|h| {
+            if h.key != note || h.channel != channel {
+                return true;
+            }
+            heir(h.source, h.note).map(|key| h.key = key).is_some()
+        });
+        // A mono voice falls back to what its lane still holds before anything is stopped.
+        self.alloc.sync_all(&mut self.ctx);
         for v in self.alloc.voices.iter_mut() {
-            if v.active && v.note == note && v.channel == channel {
-                v.kill();
+            if !v.active || v.key != note || v.channel != channel {
+                continue;
+            }
+            match heir(v.source, v.note) {
+                Some(key) if v.gate => v.key = key,
+                _ => v.kill(),
             }
         }
         if (0..self.ctx.key_expr.len() as i32).contains(&k) {
@@ -695,5 +714,41 @@ mod tests {
         let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
         s.process(&mut l, &mut r, BLOCK, None);
         assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+    }
+
+    fn sounding(s: &Synth) -> Vec<i32> {
+        let mut v: Vec<i32> = s.alloc.voices.iter().filter(|v| v.active).map(|v| v.note).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_choke_stops_what_its_key_plays_through_the_arp() {
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        // A step transposes the key: its voice plays another note.
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.arp.mode, arp_mode::UP as f64);
+        s.set_param(P.arp.steps, 1.0);
+        s.set_param(P.arp.step[0].tr, 12.0);
+        s.note_on(60, 1.0, 2);
+        s.process(&mut l, &mut r, BLOCK, None);
+        assert_eq!(sounding(&s), [72]);
+        s.choke(60, 2);
+        assert!(sounding(&s).is_empty());
+        // Two keys land on one note: choking either leaves it to the other.
+        for (first, second) in [(60, 72), (72, 60)] {
+            let mut s = Synth::new(48_000.0, Rng::new(1));
+            s.set_param(P.arp.mode, arp_mode::CHORD as f64);
+            s.set_param(P.arp.octaves, 2.0);
+            s.set_param(P.arp.steps, 1.0);
+            s.note_on(60, 1.0, 2);
+            s.note_on(72, 1.0, 2);
+            s.process(&mut l, &mut r, BLOCK, None);
+            assert_eq!(sounding(&s), [60, 72, 84]);
+            s.choke(first, 2);
+            assert_eq!(sounding(&s), if first == 60 { [72, 84] } else { [60, 72] });
+            s.choke(second, 2);
+            assert!(sounding(&s).is_empty());
+        }
     }
 }
