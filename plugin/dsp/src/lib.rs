@@ -1,7 +1,9 @@
-//! Donkey's sound engine, ported from the TypeScript in `src/dsp` (and the effects rack in
-//! `src/audio/fx.ts`) for the native plugin. The port follows the original line by line, down to
-//! where values are rounded to 32-bit floats, so golden tests can compare the two sample by
-//! sample (see `tests/golden.rs`). A change to the TypeScript engine needs the same change here.
+//! Donkey's sound engine, ported from the TypeScript in `src/dsp` for the native plugin. So far
+//! this holds the building blocks: parameters (including the effects' parameter list; the effects
+//! rack itself comes in a later step), envelopes, LFOs, filters, wavetables, tuning and the load
+//! guard. The port follows the original line by line, down to where values are rounded to 32-bit
+//! floats, so the two can be compared sample by sample: `tests/golden.rs` checks the built-in
+//! wavetables against the TypeScript's, and comparisons of whole renders follow with the synth.
 
 // The port mirrors the TypeScript closely: index loops stay index loops, and min/max chains keep
 // JavaScript's NaN behaviour (which `clamp` doesn't share). Published constants keep their digits.

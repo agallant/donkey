@@ -47,8 +47,9 @@ fn clamp01(x: f64) -> f64 {
 /// Knob position (0..1) for a plain value.
 pub fn to_norm(d: &ParamDef, v: f64) -> f64 {
     match d.kind {
-        ParamKind::Exp => clamp01((v.max(d.min) / d.min).ln() / (d.max / d.min).ln()),
-        ParamKind::Pow => clamp01(((v - d.min) / (d.max - d.min)).max(0.0).powf(1.0 / d.power)),
+        // `js::max` keeps NaN, as Math.max does (f64::max would drop it).
+        ParamKind::Exp => clamp01((js::max(v, d.min) / d.min).ln() / (d.max / d.min).ln()),
+        ParamKind::Pow => clamp01(js::max((v - d.min) / (d.max - d.min), 0.0).powf(1.0 / d.power)),
         _ => {
             if d.max == d.min {
                 0.0
@@ -109,3 +110,17 @@ pub fn sync_beats(index: f64) -> f64 {
 }
 
 pub const _ASSERT: () = assert!(PARAM_COUNT > 0);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nan_stays_nan_as_in_the_web_app() {
+        for d in PARAMS.iter().filter(|d| matches!(d.kind, ParamKind::Lin | ParamKind::Exp | ParamKind::Pow) && d.max > d.min) {
+            assert!(to_norm(d, f64::NAN).is_nan(), "{}", d.id);
+            assert!((to_norm(d, d.max) - 1.0).abs() < 1e-12, "{}", d.id);
+            assert_eq!(to_norm(d, d.min - 1.0), 0.0, "{}", d.id);
+        }
+    }
+}

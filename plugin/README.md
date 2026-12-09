@@ -13,6 +13,8 @@ floats, so the two can be compared sample by sample:
 - `npm run plugin:spec` regenerates `dsp/src/generated.rs` (the parameter list and layout) from
   `src/dsp/params.ts`. CI fails if it is out of date.
 - `npm run plugin:golden` renders reference output from the TypeScript engine into
-  `target/golden`, and `cargo test --release` (run here) compares the port with it.
+  `target/golden`, and `cargo test --release` (run here) compares the port with it. For now that
+  covers the built-in wavetables; comparing whole renders comes with the synth's port.
 
-A change to the TypeScript engine needs the same change in `dsp`, or the golden tests fail.
+A change to the TypeScript engine needs the same change in `dsp`. The golden tests catch it where
+they compare that part of the engine.

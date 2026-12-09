@@ -26,6 +26,7 @@ fn dir() -> Option<PathBuf> {
 
 fn read_f32(path: PathBuf) -> Vec<f32> {
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(bytes.len() % 4, 0, "{} is not a whole number of samples", path.display());
     bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
 }
 
@@ -40,6 +41,8 @@ fn wavetables_match() {
     for i in 0..m.tables {
         let want = read_f32(d.join(format!("table-{i}.f32")));
         let got = build_table(i);
+        assert_eq!(got.len(), want.len(), "table {i} has the wrong length");
+        assert!(got.iter().all(|v| v.is_finite()), "table {i} has a sample that isn't a finite number");
         let err = want.iter().zip(&got).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
         assert!(err < 1e-5, "table {i} differs by {err}");
     }
