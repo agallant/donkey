@@ -1,13 +1,17 @@
 //! Donkey as a plugin: the web app's synth and effects (donkey-dsp) behind nih-plug's CLAP
 //! wrapper. The VST3 and AU builds wrap the CLAP one with clap-wrapper.
 
+pub mod bridge;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod editor;
 pub mod engine;
 pub mod midi;
 pub mod params;
 
 use donkey_dsp::generated::{OSC_COUNT, PARAMS, PARAM_COUNT};
+use bridge::Bridge;
 use engine::{user_table, Engine, Job, Msg};
-use midi::{MidiParser, MpeMode};
+use midi::MidiParser;
 use nih_plug::prelude::*;
 use params::{plain, DonkeyParams, Extra};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -81,6 +85,8 @@ pub struct Donkey {
     /// Each parameter's normalised value as last passed to the engine.
     seen: Vec<f32>,
     worker: Worker,
+    /// The interface's side (main thread).
+    bridge: Arc<Bridge>,
     /// Held here between engines (each initialize makes a new one).
     rx: Option<Receiver<Msg>>,
     user_gen: Arc<[AtomicU32; OSC_COUNT]>,
@@ -89,23 +95,18 @@ pub struct Donkey {
 impl Default for Donkey {
     fn default() -> Self {
         let (tx, rx) = sync_channel(QUEUE);
+        let params = Arc::new(DonkeyParams::new());
+        let user_gen: Arc<[AtomicU32; OSC_COUNT]> = Arc::new(Default::default());
         Self {
-            params: Arc::new(DonkeyParams::new()),
+            bridge: Arc::new(Bridge::new(params.clone(), tx.clone(), user_gen.clone())),
+            params,
             engine: None,
             midi: MidiParser::default(),
             seen: vec![f32::NAN; PARAM_COUNT],
             worker: Worker::new(tx),
             rx: Some(rx),
-            user_gen: Arc::new(Default::default()),
+            user_gen,
         }
-    }
-}
-
-fn mpe_mode(s: &str) -> MpeMode {
-    match s {
-        "on" => MpeMode::On,
-        "off" => MpeMode::Off,
-        _ => MpeMode::Auto,
     }
 }
 
@@ -115,11 +116,19 @@ fn seven(v: f32) -> u8 {
 }
 
 impl Donkey {
+    /// Takes up MIDI settings changed in the interface (or restored with a project).
+    fn follow_midi_settings(&mut self) {
+        let m = self.bridge.midi.load(Ordering::Acquire);
+        let (mpe, aux) = bridge::unpack_midi(m);
+        self.midi.mpe_mode = mpe;
+        self.midi.aux_cc = aux;
+    }
+
     /// Applies the non-parameter state: MIDI settings, overload protection, tuning and custom
     /// tables (built right here, as this runs before playback).
     fn apply_extra(&mut self, extra: &Extra) {
-        self.midi.mpe_mode = mpe_mode(&extra.mpe);
-        self.midi.aux_cc = if midi::valid_aux_cc(extra.aux_cc) { extra.aux_cc } else { 0 };
+        self.bridge.set_midi(&extra.mpe, extra.aux_cc);
+        self.follow_midi_settings();
         let Some(engine) = self.engine.as_mut() else { return };
         engine.apply(Msg::Guard(!extra.guard_off));
         engine.apply(Msg::Tuning(extra.tuning.as_ref().filter(|t| t.len() == 128).map(|t| t.clone().into_boxed_slice())));
@@ -152,6 +161,11 @@ impl Plugin for Donkey {
         self.params.clone()
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn editor(&mut self, _executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        Some(Box::new(editor::WebEditor { bridge: self.bridge.clone() }))
+    }
+
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
         let rx = match (self.rx.take(), self.engine.take()) {
             (Some(rx), _) => rx,
@@ -167,7 +181,10 @@ impl Plugin for Donkey {
             values[i] = plain(&PARAMS[i], n) as f32;
         }
         let max_block = config.max_buffer_size as usize;
-        self.engine = Some(Engine::new(config.sample_rate as f64, max_block, &values, rx, self.user_gen.clone()));
+        let mut engine = Engine::new(config.sample_rate as f64, max_block, &values, rx, self.user_gen.clone());
+        engine.stats = self.bridge.stats.clone();
+        self.bridge.sample_rate.store(config.sample_rate.to_bits(), Ordering::Release);
+        self.engine = Some(engine);
         let extra = self.params.extra.lock().map(|e| e.clone()).unwrap_or_default();
         self.apply_extra(&extra);
         if let Some(e) = self.engine.as_mut() {
@@ -185,6 +202,10 @@ impl Plugin for Donkey {
     }
 
     fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.engine.is_none() {
+            return ProcessStatus::Normal;
+        }
+        self.follow_midi_settings();
         let Some(engine) = self.engine.as_mut() else { return ProcessStatus::Normal };
         let started = Instant::now();
         let n = buffer.samples();

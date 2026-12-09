@@ -5,7 +5,8 @@ import { SCALES, type Scale, builtinIndex, cleanScale, parseScl, tuningTable } f
 import { h } from './dom';
 import { storage } from './storage';
 
-const KEY = 'donkey.tuning';
+export const TUNING_KEY = 'donkey.tuning';
+const KEY = TUNING_KEY;
 const NOTE_NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
 
 interface TuningSetting {

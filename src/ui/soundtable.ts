@@ -2,7 +2,7 @@
 // microphone, and the oscillator gets a custom table made from it (resynth.ts). Position then
 // sweeps through the sound from its start to its end.
 
-import type { Compute, Engine } from '../audio/engine';
+import type { Compute, SoundEngine } from '../audio/engine';
 import { Recorder } from '../audio/recorder';
 import { h } from './dom';
 import type { Store } from './store';
@@ -53,7 +53,7 @@ export class SoundTableSheet {
   constructor(
     private store: Store,
     private compute: Compute,
-    private withEngine: (fn: (e: Engine) => void) => void,
+    private withEngine: (fn: (e: SoundEngine) => void) => void,
   ) {
     this.dialog = h(
       'dialog',
@@ -149,6 +149,12 @@ export class SoundTableSheet {
     this.withEngine((e) => {
       if (this.waiting === job) this.waiting = null;
       if (job.session !== this.session) return;
+      const ctx = e.micContext;
+      if (!ctx) {
+        this.status.textContent = 'The microphone isn’t available here: use a WAV file instead.';
+        this.setBusy(false);
+        return;
+      }
       void (async () => {
         let stream: MediaStream;
         try {
@@ -165,7 +171,7 @@ export class SoundTableSheet {
           for (const t of stream.getTracks()) t.stop();
           return;
         }
-        const recorder = new Recorder(e.ctx, e.ctx.createMediaStreamSource(stream));
+        const recorder = new Recorder(ctx, ctx.createMediaStreamSource(stream));
         const started = Date.now();
         const timer = window.setInterval(() => {
           const left = MIC_SECONDS - (Date.now() - started) / 1000;

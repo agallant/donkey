@@ -69,6 +69,24 @@ pub enum Msg {
     Patch(Box<[f32]>),
     Guard(bool),
     Panic,
+    /// Playing from the interface (its keyboard, wheels and pads).
+    Live(Live),
+}
+
+/// What the interface plays: the web app's worklet messages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Live {
+    On { note: i32, vel: f64, ch: i32 },
+    Off { note: i32, ch: i32 },
+    Bend(f64),
+    Wheel(f64),
+    Pressure(f64),
+    /// k: 0 pitch offset (semitones), 1 pressure, 2 slide; `note` -1 for a whole channel.
+    Expr { k: usize, ch: i32, v: f64, note: i32 },
+    ExprReset,
+    Aux(f64),
+    Xy(usize, f64),
+    Sustain(bool),
 }
 
 impl Job {
@@ -423,6 +441,7 @@ impl Engine {
                 }
             }
             Msg::Panic => self.panic(),
+            Msg::Live(l) => self.play(l),
         }
     }
 
@@ -533,6 +552,26 @@ impl Engine {
     /// Stops a note at once (a host's choke), even one held by the pedal or ringing out.
     pub fn choke(&mut self, note: i32, channel: i32) {
         self.synth.choke(note, channel);
+    }
+
+    pub fn play(&mut self, l: Live) {
+        let s = &mut self.synth;
+        match l {
+            Live::On { note, vel, ch } => s.note_on(note, vel, ch),
+            Live::Off { note, ch } => s.note_off(note, ch),
+            Live::Bend(v) => s.set_bend(v),
+            Live::Wheel(v) => s.set_mod_wheel(v),
+            Live::Pressure(v) => s.set_pressure(v),
+            Live::Expr { k, ch, v, note } => s.expression(k, ch, v, note),
+            Live::ExprReset => s.reset_expression(),
+            Live::Aux(v) => s.set_aux(v),
+            Live::Xy(i, v) => {
+                if i < 4 {
+                    s.set_xy(i, v);
+                }
+            }
+            Live::Sustain(on) => s.set_sustain(on),
+        }
     }
 
     pub fn panic(&mut self) {

@@ -6,7 +6,7 @@
 //! host shows the same text ("1.20 kHz", "350 ms"). Whole-number and choice parameters are exposed
 //! as integers, switches as booleans.
 
-use donkey_dsp::generated::PARAMS;
+use donkey_dsp::generated::{INIT, PARAMS};
 use donkey_dsp::params::{from_norm, to_norm, ParamDef, ParamKind};
 use nih_plug::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -20,11 +20,20 @@ pub enum AnyParam {
 }
 
 impl AnyParam {
-    fn ptr(&self) -> ParamPtr {
+    pub fn ptr(&self) -> ParamPtr {
         match self {
             AnyParam::Float(p) => p.as_ptr(),
             AnyParam::Int(p) => p.as_ptr(),
             AnyParam::Bool(p) => p.as_ptr(),
+        }
+    }
+
+    /// Normalised value as the host set it (without modulation).
+    pub fn normalized_unmodulated(&self) -> f32 {
+        match self {
+            AnyParam::Float(p) => p.unmodulated_normalized_value(),
+            AnyParam::Int(p) => p.unmodulated_normalized_value(),
+            AnyParam::Bool(p) => p.unmodulated_normalized_value(),
         }
     }
 
@@ -215,7 +224,8 @@ pub struct Extra {
     pub user_tables: Vec<String>,
     /// 128 key pitches in semitones, or None for equal temperament.
     pub tuning: Option<Vec<f64>>,
-    pub tuning_name: String,
+    /// The interface's description of the tuning (its scale and root, as JSON).
+    pub tuning_setting: String,
     /// "auto", "on" or "off".
     pub mpe: String,
     pub aux_cc: u8,
@@ -237,18 +247,20 @@ impl DonkeyParams {
     pub fn new() -> Self {
         let mut list = Vec::with_capacity(PARAMS.len());
         let mut groups = Vec::with_capacity(PARAMS.len());
-        for d in PARAMS.iter() {
+        for (i, d) in PARAMS.iter().enumerate() {
             let def: &'static ParamDef = d;
+            // A new instance starts on the Init sound, as the web app does.
+            let start = INIT.iter().find(|&&(j, _)| j == i).map_or(d.def, |&(_, v)| v);
             let (group, name) = group_and_name(d);
             let p = match d.kind {
                 ParamKind::Lin | ParamKind::Exp | ParamKind::Pow => AnyParam::Float(
-                    FloatParam::new(name, to_norm(d, d.def) as f32, FloatRange::Linear { min: 0.0, max: 1.0 })
+                    FloatParam::new(name, to_norm(d, start) as f32, FloatRange::Linear { min: 0.0, max: 1.0 })
                         .with_value_to_string(Arc::new(move |n| format_value(def, from_norm(def, n as f64))))
                         .with_string_to_value(Arc::new(move |s| parse_value(def, s).map(|v| to_norm(def, v) as f32))),
                 ),
-                ParamKind::Bool => AnyParam::Bool(BoolParam::new(name, d.def >= 0.5)),
+                ParamKind::Bool => AnyParam::Bool(BoolParam::new(name, start >= 0.5)),
                 ParamKind::Int | ParamKind::Choice => AnyParam::Int(
-                    IntParam::new(name, d.def as i32, IntRange::Linear { min: d.min as i32, max: d.max as i32 })
+                    IntParam::new(name, start.round() as i32, IntRange::Linear { min: d.min as i32, max: d.max as i32 })
                         .with_value_to_string(Arc::new(move |v| format_value(def, v as f64)))
                         .with_string_to_value(Arc::new(move |s| parse_value(def, s).map(|v| v.round() as i32))),
                 ),

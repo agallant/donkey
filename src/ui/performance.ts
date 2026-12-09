@@ -3,7 +3,8 @@
 import { h } from './dom';
 import { storage } from './storage';
 
-const KEY = 'donkey.guard';
+export const GUARD_KEY = 'donkey.guard';
+const KEY = GUARD_KEY;
 
 /** Whether overload protection is on (it is unless the player turned it off). */
 export function loadGuardSetting(): boolean {

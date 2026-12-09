@@ -1,9 +1,11 @@
 // Wires the store, audio engine and UI together.
 
-import { Compute, Engine } from './audio/engine';
+import { Compute, Engine, type SoundEngine } from './audio/engine';
+import { PluginEngine, type PluginInit, pluginEvents, savedUi } from './audio/plugin';
 import { CLASSIC_INDEX, pi } from './dsp/params';
 import { Library } from './presets/library';
 import type { Patch } from './presets/patch';
+import { INIT } from './presets/factory';
 import { PresetBrowser } from './ui/browser';
 import { PatternDialog } from './ui/patterns';
 import { RandomizerDialog } from './ui/randomizer';
@@ -32,7 +34,8 @@ interface UiPrefs {
 }
 const PREFS_KEY = 'donkey.v1.ui';
 
-export function startApp(root: HTMLElement): void {
+/** Starts the app in `root`; `pluginInit` is the plugin's state when it runs inside the plugin. */
+export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null): void {
   const prefs: UiPrefs = storage.get<UiPrefs>(PREFS_KEY) ?? {};
   const savePrefs = () => storage.set(PREFS_KEY, prefs);
   const store = new Store();
@@ -42,21 +45,25 @@ export function startApp(root: HTMLElement): void {
   const scope = new Scope();
 
   // ---- Audio engine, started on the first gesture --------------------------------------------
-  let engine: Engine | null = null;
+  // Inside the native plugin, the plugin makes the sound and the host owns the parameters.
+  const plugin = pluginInit !== null;
+  let pluginEngine: PluginEngine | null = null;
+  root.classList.toggle('in-plugin', plugin);
+  let engine: SoundEngine | null = null;
   /** Overload protection on or off: kept here as well as in storage, so a change made while sound starts up (or with storage blocked) still holds. */
   let guardOn = loadGuardSetting();
   /** Microtuning (each key's pitch, or null for equal temperament), kept here for the same reason. */
   let tuning = loadTuning();
-  let starting: Promise<Engine> | null = null;
+  let starting: Promise<SoundEngine> | null = null;
   /** The context sound is starting in, so later gestures can keep asking it to run. */
   let startingCtx: AudioContext | null = null;
-  const queue: ((e: Engine) => void)[] = [];
+  const queue: ((e: SoundEngine) => void)[] = [];
   /** Called when sound fails to start, for anything waiting on it to put itself back. */
   const onStartFail: (() => void)[] = [];
   /** Pedal state the engine last received (it starts released). */
   let sentSustain = false;
   const perf = { bend: 0, wheel: 0, pressure: 0, aux: 0, xy: [0.5, 0.5, 0.5, 0.5], sustain: false };
-  const statusEl = h('span', { class: 'status', role: 'status' }, 'Tap to start sound');
+  const statusEl = h('span', { class: 'status', role: 'status' }, plugin ? '' : 'Tap to start sound');
   const voicesEl = h('span', { class: 'voices', 'aria-label': 'Active voices' }, '0');
   const loadEl = h('span', { class: 'load', 'aria-label': 'Synth load' }, '');
   // Phones hide the scope: the same readings sit in the keyboard bar there.
@@ -72,9 +79,26 @@ export function startApp(root: HTMLElement): void {
     statusEl.textContent = 'Sound could not start. Tap to retry.';
     console.warn('Audio failed to start', err);
   };
+  /** Connects to the plugin and takes over the state it keeps with the project. */
+  const startPlugin = (init: PluginInit): Promise<SoundEngine> => {
+    const pe = new PluginEngine(init.sampleRate, store.values, init.values, () => store.userTables);
+    pluginEvents.onParams = (changes) => {
+      for (const [i, v] of changes) {
+        pe.hostChanged(i, v);
+        store.setFromHost(i, v);
+      }
+    };
+    pluginEvents.onStats = (s) => pe.onStats?.(s);
+    // The project's sound: the host's values, with the name, tags, macro names and tables the
+    // interface kept alongside them (a new instance has none, and starts on Init).
+    store.adopt(savedUi<Patch & { dirty?: boolean }>(init) ?? INIT, init.values);
+    store.onSave((state) => pe.saveUi(JSON.stringify(state)));
+    pluginEngine = pe;
+    return Promise.resolve(pe);
+  };
   const ensureEngine = () => {
     if (engine) {
-      if (engine.ctx.state !== 'running') void engine.ctx.resume().catch(() => undefined);
+      if (!engine.running) void engine.resume().catch(() => undefined);
       return;
     }
     if (starting) {
@@ -83,16 +107,20 @@ export function startApp(root: HTMLElement): void {
     }
     // Pedal state when this attempt began; later changes are queued and replay in order.
     const initialSustain = perf.sustain;
-    let ctx: AudioContext;
-    try {
-      ctx = Engine.context();
-    } catch (err) {
-      startFailed(err);
-      return;
+    if (pluginInit) {
+      starting = startPlugin(pluginInit);
+    } else {
+      let ctx: AudioContext;
+      try {
+        ctx = Engine.context();
+      } catch (err) {
+        startFailed(err);
+        return;
+      }
+      startingCtx = ctx;
+      statusEl.textContent = 'Starting sound…';
+      starting = Engine.start(ctx, compute, store.values, () => store.userTables);
     }
-    startingCtx = ctx;
-    statusEl.textContent = 'Starting sound…';
-    starting = Engine.start(ctx, compute, store.values, () => store.userTables);
     starting.then(
       (e) => {
         startingCtx = null;
@@ -108,17 +136,23 @@ export function startApp(root: HTMLElement): void {
         // in the order they happened, then make sure the pedal ends up where the player left it.
         sentSustain = initialSustain;
         e.sustain(initialSustain);
-        e.guard(guardOn);
-        if (tuning) e.tuning(tuning);
+        // The plugin keeps these with the project; only changes made here are sent to it.
+        if (!plugin) {
+          e.guard(guardOn);
+          if (tuning) e.tuning(tuning);
+        } else {
+          // Anything the project's state differs in from what the plugin holds.
+          pluginEngine?.sync();
+        }
         for (const fn of queue.splice(0)) fn(e);
         if (sentSustain !== perf.sustain) e.sustain(perf.sustain);
-        scope.attach(e.fx.analyser);
-        setResponseSampleRate(e.ctx.sampleRate);
+        if (e.analyser) scope.attach(e.analyser);
+        setResponseSampleRate(e.sampleRate);
         if (document.hidden) {
           // Hidden while starting up: don't keep playing in the background.
           e.panic();
           scope.stop();
-          void e.ctx.suspend();
+          void e.suspend();
         }
         e.onStats = (s) => {
           // Under overload protection the count shows the limit too, in amber.
@@ -132,16 +166,16 @@ export function startApp(root: HTMLElement): void {
           meters.update(s.mods);
         };
         const showState = () => {
-          statusEl.textContent = e.ctx.state === 'running' ? '' : 'Tap to resume sound';
-          root.classList.toggle('audio-on', e.ctx.state === 'running');
+          statusEl.textContent = e.running ? '' : 'Tap to resume sound';
+          root.classList.toggle('audio-on', e.running);
         };
-        e.ctx.addEventListener('statechange', showState);
+        e.onStateChange(showState);
         showState();
       },
       startFailed,
     );
   };
-  const withEngine = (fn: (e: Engine) => void) => {
+  const withEngine = (fn: (e: SoundEngine) => void) => {
     if (engine) fn(engine);
     else {
       queue.push(fn);
@@ -283,6 +317,7 @@ export function startApp(root: HTMLElement): void {
       engine?.tuning(pitches);
     },
     midiSettings,
+    (s) => pluginEngine?.midiSettings(s),
     midiLearn,
   );
   aboutDialog.addEventListener('learn', () => {
@@ -491,6 +526,11 @@ export function startApp(root: HTMLElement): void {
     withEngine((e) => {
       if (recState !== 'starting') return;
       const started = e.record();
+      if (!started) {
+        recState = 'idle';
+        showRec();
+        return;
+      }
       recorder = started;
       recState = 'recording';
       // Only this take's own limit stops it.
@@ -545,21 +585,26 @@ export function startApp(root: HTMLElement): void {
   const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
   select(start);
 
-  // Stop sound and save battery when the app is hidden; resume on return.
+  // Stop sound and save battery when the app is hidden; resume on return. (The plugin keeps
+  // playing what the host sends with its window closed.)
   document.addEventListener('visibilitychange', () => {
+    if (plugin) return;
     if (document.hidden) {
       keyboard.releaseAll();
       releaseKeys();
       scope.stop();
       if (engine) {
         engine.panic();
-        void engine.ctx.suspend();
+        void engine.suspend();
       }
     } else if (engine) {
       scope.start();
-      void engine.ctx.resume().catch(() => undefined);
+      void engine.resume().catch(() => undefined);
     }
   });
+
+  // Inside the plugin there is no gesture to wait for: connect right away.
+  if (plugin) ensureEngine();
 
   // Make sure the first preset's tables are on their way before the first note.
   for (let o = 1; o <= 4; o++) compute.peekTable(store.get(`osc${o}.table`));
@@ -574,6 +619,7 @@ function buildAbout(
   setGuard: (on: boolean) => void,
   setTuning: (pitches: Float32Array | null) => void,
   midiSettings: MidiSettings,
+  onMidiSettings: (s: MidiSettings) => void,
   learn: MidiLearn,
 ): HTMLDialogElement {
   const learnSection = learnPanel(learn, () => dialog.dispatchEvent(new Event('learn')));
@@ -594,9 +640,9 @@ function buildAbout(
       { class: 'sheet-body prose' },
       h('p', {}, 'A polyphonic wavetable synthesizer: four morphing oscillators with unison and warp, two multimode filters, four envelopes, four LFOs, a 16-slot modulation matrix, XY pads, an arpeggiator and an effects rack.'),
       h('h3', { class: 'sheet-sub' }, 'MIDI'),
-      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: () => void connectMidi(sink, light, showMidi, () => midiSettings, (cc, v) => learn.handle(cc, v)) }, 'Connect MIDI'), h('button', { type: 'button', class: 'btn', onclick: panic }, 'All notes off')),
+      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary web-only', onclick: () => void connectMidi(sink, light, showMidi, () => midiSettings, (cc, v) => learn.handle(cc, v)) }, 'Connect MIDI'), h('button', { type: 'button', class: 'btn', onclick: panic }, 'All notes off')),
       midiStatus,
-      midiSettingsPanel(midiSettings),
+      midiSettingsPanel(midiSettings, onMidiSettings),
       learnSection,
       h('h3', { class: 'sheet-sub' }, 'Playing'),
       h(

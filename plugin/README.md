@@ -12,6 +12,7 @@ This folder is a Cargo workspace:
 ## Building the plugin
 
 ```sh
+npm run build   # the interface, embedded in the plugin on macOS and Windows
 cd plugin && cargo build --release -p donkey && cd ..
 npm run plugin:bundle -- plugin/target/release/libdonkey.so plugin/target/bundle   # .dylib on macOS, donkey.dll on Windows
 ```
@@ -39,6 +40,25 @@ How the plugin plays:
   0.7 ms early at 48 kHz).
 - Wavetables and reverb impulse responses are built on a background thread; nothing on the
   audio thread waits for them.
+- A new instance starts on the Init sound. The MIDI settings, overload protection and tuning,
+  which the web app keeps on the device, are kept with the project here.
+
+## The interface
+
+On macOS and Windows the plugin's window is the web app itself (`src/`), running in the system's
+webview (WebKit, or WebView2 on Windows) through `wry`. `donkey/build.rs` embeds the app from
+`dist/` (run `npm run build` first; without it the window explains what's missing), and
+`donkey/src/editor.rs` serves it from a private `donkey://` address with no network access. The
+app sees `window.__DONKEY_PLUGIN__` and uses `src/audio/plugin.ts` in place of Web Audio:
+
+- Knob edits become host parameter changes (`donkey/src/bridge.rs`), so they can be automated
+  and undone in the DAW; host automation moves the knobs.
+- The on-screen keyboard, wheels and pads play the plugin's engine directly.
+- The patch's name, tags, macro names and custom tables are saved with the project. When the
+  host loads another state, the window reloads from it.
+- Recording, the microphone, Web MIDI and the service worker are left out: the host records and
+  sends MIDI. Linux hosts get the plugin without a window, with every parameter in the host's
+  own editor.
 
 ## Keeping the port in step
 
