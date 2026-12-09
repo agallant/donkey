@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
 
       - id: setup
-        uses: ./.github/actions/setup
+        uses: $/.github/actions/setup
 
       - name: Generated parameter code is current
         if: runner.os == 'Linux'
