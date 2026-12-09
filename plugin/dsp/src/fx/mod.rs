@@ -452,6 +452,33 @@ impl FxChain {
         self.volume.snap();
     }
 
+    /// Frames the rack always delays its output by: the output limiter's look-ahead. (The
+    /// compressor adds its own look-ahead to its wet path, but only while it's on.)
+    pub fn latency(&self) -> usize {
+        self.limiter.latency()
+    }
+
+    /// Clears every effect's signal history (echoes, reverb tail, filter and detector state) so
+    /// the rack starts from silence, keeping its settings, curves and impulse response. Doesn't
+    /// allocate, and costs about the same whatever the delay and reverb lengths.
+    pub fn reset(&mut self) {
+        self.dist_pre.iter_mut().for_each(Shaper::reset);
+        self.dist_tone.reset();
+        self.chorus_d.iter_mut().for_each(DelayLine::reset);
+        self.phaser_stages.iter_mut().for_each(Filter::reset);
+        self.phaser_loop.iter_mut().for_each(DelayLine::reset);
+        self.delay_d.iter_mut().for_each(DelayLine::reset);
+        self.delay_tone.iter_mut().for_each(Filter::reset);
+        self.delay_stale.iter_mut().for_each(|s| s.fill(0.0));
+        self.reverb_pre.iter_mut().for_each(DelayLine::reset);
+        if let Some(c) = &mut self.reverb_conv {
+            c.reset();
+        }
+        self.eq_bands.iter_mut().for_each(Filter::reset);
+        self.comp_node.reset();
+        self.limiter.reset();
+    }
+
     /// The impulse response the reverb is waiting for, if any. Build a [`Convolver`] from
     /// [`reverb_ir::impulse_response`] and pass it to [`FxChain::set_reverb`].
     pub fn wanted_reverb(&self) -> Option<ReverbRequest> {
@@ -719,5 +746,59 @@ impl FxChain {
             }
         }
         Self::finish_block(&mut self.comp, &self.a, &self.b, l, r);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::Rng;
+
+    /// A rack with every effect on whose state doesn't depend on a free-running LFO.
+    fn rack(sr: f64) -> FxChain {
+        let mut v = crate::params::default_values();
+        for id in ["fx.dist.on", "fx.delay.on", "fx.reverb.on", "fx.eq.on", "fx.comp.on"] {
+            v[index_of(id).unwrap()] = 1.0;
+        }
+        let mut fx = FxChain::new(sr);
+        fx.update(&v);
+        let req = fx.wanted_reverb().expect("the reverb asks for a response");
+        let mut rng = Rng::new(3);
+        let (l, r) = reverb_ir::impulse_response(req.size, req.damp, sr, || rng.next());
+        assert!(fx.set_reverb(req, Box::new(Convolver::new(&l, &r))).is_none());
+        fx.snap();
+        fx
+    }
+
+    fn run(fx: &mut FxChain, quanta: usize, seed: u32) -> Vec<f32> {
+        let mut rng = Rng::new(seed);
+        let mut out = Vec::new();
+        let (mut ol, mut or) = ([0f32; QUANTUM], [0f32; QUANTUM]);
+        let silence = [0f32; QUANTUM];
+        for _ in 0..quanta {
+            let x: Vec<f32> = (0..QUANTUM).map(|_| (rng.next() * 2.0 - 1.0) as f32 * 0.5).collect();
+            fx.process(&x, &x, &silence, &silence, &mut ol, &mut or);
+            out.extend_from_slice(&ol);
+            out.extend_from_slice(&or);
+        }
+        out
+    }
+
+    /// After a reset, the rack plays no trace of what went through it before: it sounds exactly
+    /// like a new one with the same settings.
+    #[test]
+    fn a_reset_rack_matches_a_new_one() {
+        let sr = 48000.0;
+        let mut used = rack(sr);
+        run(&mut used, 400, 1);
+        used.reset();
+        let mut fresh = rack(sr);
+        assert!(run(&mut used, 400, 2) == run(&mut fresh, 400, 2));
+    }
+
+    #[test]
+    fn latency_is_the_limiter_look_ahead() {
+        assert_eq!(FxChain::new(48000.0).latency(), 288);
+        assert_eq!(FxChain::new(44100.0).latency(), 264);
     }
 }

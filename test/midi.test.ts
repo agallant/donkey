@@ -334,6 +334,23 @@ describe('expression in the synth', () => {
     expect(arpVoice.exprPressure).toBeCloseTo(0.7);
   });
 
+  it('an arp voice takes its key\'s own pitch and slide, sent before the arp played it', () => {
+    // A plugin host sends a note's expression with its note-on, before the arp's first step.
+    const s = makeSynth({ ...BASIC, 'arp.mode': ArpMode.up });
+    s.noteOn(60, 1, 2);
+    s.expression('bend', 2, 0.5, 60);
+    s.expression('slide', 2, 0.25, 60);
+    expect(s.voices.some((v) => v.active)).toBe(false);
+    render(s, 0.05);
+    const v = s.voices.find((x) => x.active && x.note === 60)!;
+    expect(v.exprBend).toBe(0.5);
+    expect(v.exprSlide).toBe(0.25);
+    // A channel-wide bend replaces the key's own for the notes that follow, too.
+    s.expression('bend', 2, -1);
+    render(s, 1);
+    expect(s.voices.filter((x) => x.active).every((x) => x.exprBend === -1)).toBe(true);
+  });
+
   it('mono: releasing a key keeps its pressure for an arp note still sounding on it', () => {
     // Part A plays the keys directly, part B is arpeggiated: a key has a direct and an arp entry.
     const s = makeSynth({ ...BASIC, 'osc2.on': 1, 'osc2.part': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1, 'arp.mode': ArpMode.up });

@@ -106,8 +106,9 @@ pub struct Ctx {
     pub voice_cap: usize,
     /// Per-channel expression (bend, pressure, slide) for channels 0..=16.
     pub chan_expr: [[f64; 3]; 17],
-    /// Polyphonic pressure on held keys (channel * 128 + note), NaN where there is none.
-    pub key_pressure: Vec<f64>,
+    /// Per-note expression (bend, pressure, slide) on held keys (channel * 128 + note), NaN where
+    /// the key has none of its own: a voice that starts on the key later (an arp step) takes it.
+    pub key_expr: Vec<[f64; 3]>,
     pub noise_modulated: bool,
     pub rng: Rng,
 }

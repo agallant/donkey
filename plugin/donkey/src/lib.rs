@@ -10,10 +10,10 @@ use engine::{user_table, Engine, Job, Msg};
 use midi::{MidiParser, MpeMode};
 use nih_plug::prelude::*;
 use params::{plain, DonkeyParams, Extra};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Messages that can wait for the audio thread at once (finished jobs and main-thread changes).
 const QUEUE: usize = 256;
@@ -26,29 +26,43 @@ const JOBS: usize = 1024;
 struct Worker {
     jobs: Option<SyncSender<Job>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
 }
 
 impl Worker {
     fn new(results: SyncSender<Msg>) -> Self {
         let (jobs, rx) = sync_channel::<Job>(JOBS);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
         let thread = std::thread::Builder::new()
             .name("donkey-worker".into())
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
-                    if let Some(m) = job.run() {
-                        // The audio thread drains this every block; if it isn't running, nothing waits on it.
-                        let _ = results.try_send(m);
+                    let Some(mut m) = job.run() else { continue };
+                    // A result is never dropped (the engine asks for a table or an impulse response
+                    // only once): if the audio thread is behind, or not running, it waits for room.
+                    loop {
+                        match results.try_send(m) {
+                            Ok(()) => break,
+                            Err(TrySendError::Full(back)) if !stopping.load(Ordering::Acquire) => {
+                                m = back;
+                                std::thread::sleep(Duration::from_millis(2));
+                            }
+                            Err(_) => break,
+                        }
                     }
                 }
             })
             .ok();
-        Self { jobs: Some(jobs), thread }
+        Self { jobs: Some(jobs), thread, stop }
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // Closing the queue ends the thread once the job in hand is done.
+        // Closing the queue ends the thread once the job in hand is done (and stops it waiting
+        // for room to deliver one).
+        self.stop.store(true, Ordering::Release);
         self.jobs.take();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -154,8 +168,8 @@ impl Plugin for Donkey {
         self.apply_extra(&extra);
         if let Some(e) = self.engine.as_mut() {
             e.prepare();
+            context.set_latency_samples(e.latency() as u32);
         }
-        context.set_latency_samples(Engine::LATENCY as u32);
         true
     }
 
@@ -180,9 +194,10 @@ impl Plugin for Donkey {
         }
         engine.set_host_tempo(context.transport().tempo);
         if let Some(jobs) = &self.worker.jobs {
-            // A full queue drops the job (it is asked for again when its setting next changes).
-            engine.request(n, &mut |job| {
-                let _ = jobs.try_send(job);
+            // A job the queue can't take now is handed back, and asked for again next block.
+            engine.request(n, &mut |job| match jobs.try_send(job) {
+                Ok(()) => None,
+                Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => Some(job),
             });
         }
 
@@ -196,7 +211,11 @@ impl Plugin for Donkey {
             let midi = &mut self.midi;
             match event {
                 NoteEvent::NoteOn { channel, note, velocity, .. } => midi.handle(0x90 | channel, note, seven(velocity).max(1), engine),
-                NoteEvent::NoteOff { channel, note, .. } | NoteEvent::Choke { channel, note, .. } => midi.handle(0x80 | channel, note, 0, engine),
+                NoteEvent::NoteOff { channel, note, .. } => midi.handle(0x80 | channel, note, 0, engine),
+                NoteEvent::Choke { channel, note, .. } => {
+                    midi.forget_key(channel, note);
+                    engine.choke(note as i32, channel as i32 + 1);
+                }
                 NoteEvent::PolyPressure { channel, note, pressure, .. } => midi.handle(0xa0 | channel, note, seven(pressure), engine),
                 NoteEvent::MidiChannelPressure { channel, pressure, .. } => midi.handle(0xd0 | channel, seven(pressure), 0, engine),
                 NoteEvent::MidiPitchBend { channel, value, .. } => {

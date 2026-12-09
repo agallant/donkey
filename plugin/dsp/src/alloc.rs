@@ -27,17 +27,24 @@ pub struct Direct {
     pub part_mask: u32,
 }
 
-/// Gives a voice that just started (or moved to another key) its channel's and key's expression.
+/// Gives a voice that just started (or moved to another key) its channel's expression, and the
+/// key's own where it has any.
 pub fn prime(ctx: &Ctx, v: &mut Voice, channel: i32, note: i32) {
     let e = &ctx.chan_expr[if (1..=16).contains(&channel) { channel as usize } else { 0 }];
     v.expr_bend = e[0];
     v.expr_pressure = e[1];
     v.expr_slide = e[2];
     let k = channel * 128 + note;
-    if (0..ctx.key_pressure.len() as i32).contains(&k) {
-        let kp = ctx.key_pressure[k as usize];
-        if !kp.is_nan() {
-            v.expr_pressure = kp;
+    if (0..ctx.key_expr.len() as i32).contains(&k) {
+        let [b, p, s] = ctx.key_expr[k as usize];
+        if !b.is_nan() {
+            v.expr_bend = b;
+        }
+        if !p.is_nan() {
+            v.expr_pressure = p;
+        }
+        if !s.is_nan() {
+            v.expr_slide = s;
         }
     }
 }

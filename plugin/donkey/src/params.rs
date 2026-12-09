@@ -146,6 +146,7 @@ pub fn parse_value(d: &ParamDef, text: &str) -> Option<f64> {
     let v = match (d.unit, unit) {
         ("s", "ms") => n / 1000.0,
         ("s", _) => n,
+        ("ms", "s") => n * 1000.0,
         ("Hz", u) if u.starts_with('k') => n * 1000.0,
         (_, "%") => n / 100.0,
         (_, _) if d.bipolar && d.unit.is_empty() && d.kind == ParamKind::Lin && d.max <= 1.0 => n / 100.0,
@@ -322,6 +323,18 @@ mod tests {
                 assert!((back - v).abs() <= tol, "{}: {v} came back as {back}", d.id);
             }
         }
+    }
+
+    #[test]
+    fn times_read_in_either_unit() {
+        let ms = def("fx.delay.time");
+        assert_eq!(ms.unit, "ms");
+        assert_eq!(parse_value(ms, "1 s"), Some(1000.0));
+        assert_eq!(parse_value(ms, "250"), Some(250.0));
+        assert_eq!(parse_value(ms, "250 ms"), Some(250.0));
+        let s = PARAMS.iter().find(|d| d.unit == "s").expect("a parameter in seconds");
+        assert_eq!(parse_value(s, "250 ms"), Some(0.25));
+        assert_eq!(parse_value(s, "2"), Some(2.0));
     }
 
     #[test]

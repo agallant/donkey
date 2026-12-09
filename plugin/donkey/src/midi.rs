@@ -147,6 +147,14 @@ impl MidiParser {
         }
     }
 
+    /// Forgets that a key is down, without letting go of it (a host's choke stops it outright):
+    /// its later note-off then does nothing. `channel` is 0-based.
+    pub fn forget_key(&mut self, channel: u8, note: u8) {
+        if channel < 16 && note < 128 {
+            self.held[(channel as usize + 1) * 128 + note as usize] = false;
+        }
+    }
+
     /// Forgets the controller's MPE configuration and held state (a fresh start).
     pub fn reset(&mut self, sink: &mut dyn Sink) {
         self.release(sink);

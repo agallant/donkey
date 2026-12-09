@@ -223,7 +223,7 @@ impl Synth {
             tuning: equal_table(),
             voice_cap: 0,
             chan_expr: [[0.0; 3]; 17],
-            key_pressure: vec![f64::NAN; 17 * 128],
+            key_expr: vec![[f64::NAN; 3]; 17 * 128],
             noise_modulated: false,
             rng,
         };
@@ -380,8 +380,9 @@ impl Synth {
         }
         let k = channel * 128 + note;
         self.sustained.retain(|&x| x != k);
-        if (0..self.ctx.key_pressure.len() as i32).contains(&k) {
-            self.ctx.key_pressure[k as usize] = f64::NAN;
+        // A fresh press starts without the last one's expression.
+        if (0..self.ctx.key_expr.len() as i32).contains(&k) {
+            self.ctx.key_expr[k as usize] = [f64::NAN; 3];
         }
         let latch = self.ctx.params[P.arp.latch] > 0.5;
         if part_mask(&self.ctx, note, Source::Arp, channel) != 0 {
@@ -425,9 +426,31 @@ impl Synth {
         self.alloc.stop(&mut self.ctx, note, channel, Some(Source::Direct));
         if !self.alloc.sounding(note, channel) {
             let k = channel * 128 + note;
-            if (0..self.ctx.key_pressure.len() as i32).contains(&k) {
-                self.ctx.key_pressure[k as usize] = f64::NAN;
+            if (0..self.ctx.key_expr.len() as i32).contains(&k) {
+                self.ctx.key_expr[k as usize] = [f64::NAN; 3];
             }
+        }
+    }
+
+    /// Stops a note at once, whatever state it's in (a plugin host's choke): held, kept by the
+    /// sustain pedal, in the arps, or ringing out after its release. Other notes play on. (The web
+    /// app has nothing that sends this.)
+    pub fn choke(&mut self, note: i32, channel: i32) {
+        let k = channel * 128 + note;
+        self.sustained.retain(|&x| x != k);
+        // Out of the arps even when latched: a choke is not a key being let go.
+        self.arp.key_up(note, false, channel);
+        for q in 0..PART_COUNT {
+            self.part_arps[q].key_up(note, false, channel);
+        }
+        self.alloc.stop(&mut self.ctx, note, channel, None);
+        for v in self.alloc.voices.iter_mut() {
+            if v.active && v.note == note && v.channel == channel {
+                v.kill();
+            }
+        }
+        if (0..self.ctx.key_expr.len() as i32).contains(&k) {
+            self.ctx.key_expr[k as usize] = [f64::NAN; 3];
         }
     }
 
@@ -498,15 +521,18 @@ impl Synth {
         }
         let v = if kind == 0 { value.clamp(-96.0, 96.0) } else { value.clamp(0.0, 1.0) };
         if note < 0 {
+            // A channel-wide value replaces the per-note ones on its channel (they drive the same value).
             self.ctx.chan_expr[channel as usize][kind] = v;
-            if kind == 1 {
-                let base = channel as usize * 128;
-                self.ctx.key_pressure[base..base + 128].fill(f64::NAN);
+            let base = channel as usize * 128;
+            for e in &mut self.ctx.key_expr[base..base + 128] {
+                e[kind] = f64::NAN;
             }
-        } else if kind == 1 {
+        } else {
+            // Remembered for the key: voices an arp starts on it later, and a mono or legato
+            // voice coming back to it, take it too.
             let k = channel * 128 + note;
-            if (0..self.ctx.key_pressure.len() as i32).contains(&k) {
-                self.ctx.key_pressure[k as usize] = v;
+            if (0..self.ctx.key_expr.len() as i32).contains(&k) {
+                self.ctx.key_expr[k as usize][kind] = v;
             }
         }
         for voice in self.alloc.voices.iter_mut() {
@@ -528,7 +554,7 @@ impl Synth {
             v.expr_pressure = 0.0;
             v.expr_slide = 0.0;
         }
-        self.ctx.key_pressure.fill(f64::NAN);
+        self.ctx.key_expr.fill([f64::NAN; 3]);
     }
 
     pub fn set_mod_wheel(&mut self, v: f64) {

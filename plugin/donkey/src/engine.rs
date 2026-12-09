@@ -58,7 +58,8 @@ pub enum Garbage {
 pub enum Msg {
     Table(usize, Arc<[f32]>),
     Additive { osc: usize, seq: u32, data: Arc<[f32]> },
-    Reverb(ReverbRequest, Box<Convolver>),
+    /// A convolver, and the sample rate its impulse response was built for.
+    Reverb(ReverbRequest, f64, Box<Convolver>),
     /// Oscillator `osc`'s custom table (None for the plain sine an empty slot holds), built for the
     /// main thread's generation `gen` of that slot.
     User { osc: usize, gen: u32, data: Option<Arc<[f32]>> },
@@ -79,7 +80,7 @@ impl Job {
             Job::Reverb(req, sr) => {
                 let mut rng = Rng::from_time();
                 let (l, r) = reverb_ir::impulse_response(req.size, req.damp, sr, || rng.next());
-                Some(Msg::Reverb(req, Box::new(Convolver::new(&l, &r))))
+                Some(Msg::Reverb(req, sr, Box::new(Convolver::new(&l, &r))))
             }
             Job::Drop(g) => {
                 drop(g);
@@ -259,8 +260,11 @@ impl Engine {
         self.sr
     }
 
-    /// Frames of delay the engine adds (the host compensates for it).
-    pub const LATENCY: usize = QUANTUM;
+    /// Frames of delay the engine adds, which the host compensates for: the quantum the effects
+    /// run a step behind in, plus the output limiter's look-ahead.
+    pub fn latency(&self) -> usize {
+        QUANTUM + self.fx.latency()
+    }
 
     pub fn value(&self, index: usize) -> f32 {
         self.values[index]
@@ -391,7 +395,13 @@ impl Engine {
                     self.discard(Garbage::Table(d));
                 }
             }
-            Msg::Reverb(req, conv) => {
+            Msg::Reverb(req, sr, conv) => {
+                // Built before the host changed the sample rate: it would ring at the wrong speed
+                // (and it mustn't take the place of the one asked for at this rate).
+                if sr != self.sr {
+                    self.discard(Garbage::Reverb(conv));
+                    return;
+                }
                 if self.reverb_pending == Some(req.key) {
                     self.reverb_pending = None;
                 }
@@ -433,19 +443,23 @@ impl Engine {
     }
 
     /// Asks for whatever the current settings need that isn't there yet, and hands back garbage.
-    /// `elapsed` frames have passed since the last call (for the additive debounce).
-    pub fn request(&mut self, elapsed: usize, jobs: &mut dyn FnMut(Job)) {
-        for g in self.garbage.drain(..) {
-            jobs(Job::Drop(g));
+    /// `elapsed` frames have passed since the last call (for the additive debounce). `jobs` takes
+    /// each job, or hands it back if it can't (a full queue): a job handed back is asked for again
+    /// on the next call.
+    pub fn request(&mut self, elapsed: usize, jobs: &mut dyn FnMut(Job) -> Option<Job>) {
+        while let Some(g) = self.garbage.pop() {
+            if let Some(Job::Drop(g)) = jobs(Job::Drop(g)) {
+                self.garbage.push(g);
+                break;
+            }
         }
         if self.fx_dirty {
             self.fx_dirty = false;
             self.fx.update(&self.fx_values);
         }
         if let Some(req) = self.fx.wanted_reverb() {
-            if self.reverb_pending != Some(req.key) {
+            if self.reverb_pending != Some(req.key) && jobs(Job::Reverb(req, self.sr)).is_none() {
                 self.reverb_pending = Some(req.key);
-                jobs(Job::Reverb(req, self.sr));
             }
         }
         if self.tables_dirty {
@@ -460,8 +474,11 @@ impl Engine {
                 }
                 let index = if kind == OSC_TYPE_TABLE { table as usize } else { CLASSIC_INDEX };
                 if index < TABLE_SLOTS && !self.requested[index] {
-                    self.requested[index] = true;
-                    jobs(Job::Table(index));
+                    if jobs(Job::Table(index)).is_none() {
+                        self.requested[index] = true;
+                    } else {
+                        self.tables_dirty = true;
+                    }
                 }
             }
         }
@@ -473,7 +490,10 @@ impl Engine {
                 }
                 self.additive_wait[o] = None;
                 if self.values[P.osc[o].kind] == OSC_TYPE_ADDITIVE {
-                    jobs(Job::Additive { osc: o, seq: self.additive_seq[o], spec: Box::new(self.additive_spec(o)) });
+                    let job = Job::Additive { osc: o, seq: self.additive_seq[o], spec: Box::new(self.additive_spec(o)) };
+                    if jobs(job).is_some() {
+                        self.additive_wait[o] = Some(0);
+                    }
                 }
             }
         }
@@ -487,7 +507,10 @@ impl Engine {
         for o in 0..OSC_COUNT {
             self.additive_wait[o] = self.additive_wait[o].map(|_| 0);
         }
-        self.request(0, &mut |j| pending.push(j));
+        self.request(0, &mut |j| {
+            pending.push(j);
+            None
+        });
         for j in pending {
             if let Some(m) = j.run() {
                 self.apply(m);
@@ -505,6 +528,11 @@ impl Engine {
 
     pub fn note_off(&mut self, note: i32, channel: i32) {
         self.synth.note_off(note, channel);
+    }
+
+    /// Stops a note at once (a host's choke), even one held by the pedal or ringing out.
+    pub fn choke(&mut self, note: i32, channel: i32) {
+        self.synth.choke(note, channel);
     }
 
     pub fn panic(&mut self) {
@@ -603,9 +631,11 @@ impl Engine {
         s.seq.fetch_add(1, Ordering::Release);
     }
 
-    /// Silences everything and empties the pipeline (the host restarted playback).
+    /// Silences everything and empties the pipeline (the host restarted playback): the effects
+    /// keep no echo or tail of what played before.
     pub fn reset(&mut self) {
         self.panic();
+        self.fx.reset();
         self.fill = 0;
         self.waiting = 0;
         self.ring_read = 0;
@@ -695,13 +725,128 @@ mod tests {
         let mut e = engine(256);
         e.set_param(P.osc[0].kind, OSC_TYPE_ADDITIVE as f64);
         let mut jobs = Vec::new();
-        e.request(0, &mut |j| jobs.push(j));
+        e.request(0, &mut |j| {
+            jobs.push(j);
+            None
+        });
         assert!(!jobs.iter().any(|j| matches!(j, Job::Additive { .. })), "waits for the edits to settle");
-        e.request(48000, &mut |j| jobs.push(j));
+        e.request(48000, &mut |j| {
+            jobs.push(j);
+            None
+        });
         let job = jobs.into_iter().find(|j| matches!(j, Job::Additive { .. })).expect("then builds");
         // Another edit before the build lands: the build is out of date.
         e.set_param(e.additive_ids[0].a[3], 0.5);
         e.apply(job.run().unwrap());
         assert!(!e.synth.has_table(additive_index(0)));
+    }
+
+    fn with(ids: &[(&str, f32)]) -> Engine {
+        let mut values = donkey_dsp::params::default_values();
+        for (id, v) in ids {
+            values[index_of(id).unwrap()] = *v;
+        }
+        let (_tx, rx) = sync_channel(64);
+        Engine::with_rng(48000.0, 512, &values, rx, Arc::new(Default::default()), Rng::new(7))
+    }
+
+    #[test]
+    fn jobs_the_queue_turns_away_are_asked_for_again() {
+        let mut e = with(&[("osc1.type", OSC_TYPE_TABLE), ("osc1.table", 3.0), ("osc2.type", OSC_TYPE_ADDITIVE), ("fx.reverb.on", 1.0)]);
+        let kinds = |jobs: &[Job]| -> (bool, bool, bool) {
+            (
+                jobs.iter().any(|j| matches!(j, Job::Table(3))),
+                jobs.iter().any(|j| matches!(j, Job::Additive { osc: 1, .. })),
+                jobs.iter().any(|j| matches!(j, Job::Reverb(..))),
+            )
+        };
+        // A full queue hands every job back.
+        let mut refused = Vec::new();
+        e.request(0, &mut |j| {
+            refused.push(());
+            Some(j)
+        });
+        assert!(!refused.is_empty());
+        let mut jobs = Vec::new();
+        e.request(0, &mut |j| {
+            jobs.push(j);
+            None
+        });
+        assert_eq!(kinds(&jobs), (true, true, true), "everything is asked for again");
+        // Once taken, nothing is asked for twice.
+        let mut again = Vec::new();
+        e.request(48000, &mut |j| {
+            again.push(j);
+            None
+        });
+        assert_eq!(kinds(&again), (false, false, false));
+    }
+
+    #[test]
+    fn a_reverb_built_at_another_sample_rate_is_turned_away() {
+        let mut e = with(&[("fx.reverb.on", 1.0)]);
+        let mut jobs = Vec::new();
+        e.request(0, &mut |j| {
+            jobs.push(j);
+            None
+        });
+        let Some(Job::Reverb(req, _)) = jobs.into_iter().find(|j| matches!(j, Job::Reverb(..))) else { panic!("no reverb job") };
+        // The same request, built for the rate before the host switched to this one.
+        e.apply(Job::Reverb(req, 44100.0).run().unwrap());
+        assert!(e.fx.wanted_reverb().is_some(), "still waiting for one at 48 kHz");
+        e.apply(Job::Reverb(req, 48000.0).run().unwrap());
+        assert!(e.fx.wanted_reverb().is_none());
+    }
+
+    #[test]
+    fn latency_covers_the_quantum_and_the_limiter() {
+        assert_eq!(engine(256).latency(), QUANTUM + 288);
+    }
+
+    fn sounding(e: &Engine, note: i32) -> bool {
+        e.synth.voices().iter().any(|v| v.active && v.note == note)
+    }
+
+    #[test]
+    fn a_choke_stops_its_note_at_once_and_nothing_else() {
+        let mut e = engine(256);
+        // Held by the pedal.
+        e.note_on(60, 0.8, 1);
+        e.note_on(64, 0.8, 1);
+        e.synth.set_sustain(true);
+        e.note_off(60, 1);
+        e.render(256);
+        e.choke(60, 1);
+        assert!(!sounding(&e, 60));
+        assert!(sounding(&e, 64), "other notes play on");
+        e.synth.set_sustain(false);
+        // Ringing out after its release.
+        e.note_on(67, 0.8, 1);
+        e.render(256);
+        e.note_off(67, 1);
+        e.render(64);
+        assert!(sounding(&e, 67), "still in its release");
+        e.choke(67, 1);
+        assert!(!sounding(&e, 67));
+        assert!(sounding(&e, 64));
+    }
+
+    #[test]
+    fn a_reset_leaves_no_echo_of_what_played_before() {
+        let mut e = with(&[("fx.delay.on", 1.0), ("fx.reverb.on", 1.0)]);
+        e.prepare();
+        let (mut l, mut r) = (vec![0.0; 256], vec![0.0; 256]);
+        e.note_on(60, 1.0, 1);
+        for _ in 0..40 {
+            e.render(256);
+            e.read(&mut l, &mut r);
+        }
+        assert!(l.iter().any(|x| *x != 0.0));
+        e.reset();
+        for _ in 0..40 {
+            e.render(256);
+            e.read(&mut l, &mut r);
+            assert!(l.iter().chain(&r).all(|x| *x == 0.0), "a tail from before the reset");
+        }
     }
 }
