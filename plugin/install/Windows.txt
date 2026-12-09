@@ -1,0 +1,11 @@
+Donkey plugin for Windows (64-bit, Windows 10 or later)
+
+1. Copy the plug-ins into your plug-in folders:
+     Donkey.vst3  ->  C:\Program Files\Common Files\VST3   (Ableton Live, Cubase, FL Studio, Reaper, Studio One...)
+     Donkey.clap  ->  C:\Program Files\Common Files\CLAP   (Bitwig, Reaper, FL Studio...)
+   You only need the formats your DAW uses.
+
+2. Restart your DAW, or rescan plug-ins, and look for Donkey among the instruments.
+
+The plug-in's window uses Microsoft Edge WebView2, which Windows 10 and 11 already include.
+Windows may warn that the download is uncommon; Donkey isn't code-signed.

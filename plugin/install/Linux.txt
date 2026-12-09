@@ -1,0 +1,11 @@
+Donkey plugin for Linux (x86-64)
+
+1. Copy the plug-ins into your plug-in folders:
+     Donkey.vst3  ->  ~/.vst3
+     Donkey.clap  ->  ~/.clap
+   You only need the formats your DAW uses.
+
+2. Restart your DAW, or rescan plug-ins, and look for Donkey among the instruments.
+
+On Linux the plug-in has no window of its own: every setting is a parameter in your DAW's
+generic plug-in editor. Use the web app (https://agallant.github.io/donkey/) to design patches.

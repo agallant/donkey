@@ -160,8 +160,64 @@ jobs:
           auval -a > /dev/null
           auval -strict -v aumu Dnky Dnky
 
+      # One zip per platform, with install notes: what the release offers for download. Zipped
+      # here, on the platform itself, so macOS keeps the bundles' signatures intact.
+      - name: Package
+        run: |
+          cp "plugin/install/$RUNNER_OS.txt" plugin/target/bundle/INSTALL.txt
+          zip="$PWD/plugin/target/Donkey-$RUNNER_OS.zip"
+          cd plugin/target/bundle
+          case "$RUNNER_OS" in
+            macOS) ditto -c -k --sequesterRsrc . "$zip" ;;
+            Windows) 7z a -tzip "$zip" . > /dev/null ;;
+            *) zip -qr "$zip" . ;;
+          esac
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Donkey-${{ runner.os }}
-          path: plugin/target/bundle/
+          path: plugin/target/Donkey-${{ runner.os }}.zip
           retention-days: 14
+
+  # On main: publish the zips as the latest GitHub release, which the web app's "Download plugin"
+  # links point to. The release is named after the version in plugin/Cargo.toml; while that stays
+  # the same, each build replaces its files.
+  release:
+    name: Release the plugin
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: plugin-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Donkey-*
+          merge-multiple: true
+          path: release
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' plugin/Cargo.toml)"
+          [ -n "$version" ] || { echo "::error::No version in plugin/Cargo.toml"; exit 1; }
+          tag="plugin-v$version"
+          files=(release/Donkey-macOS.zip release/Donkey-Windows.zip release/Donkey-Linux.zip)
+          ls -l "${files[@]}"
+          notes="Donkey $version as a CLAP, VST3 and (on macOS) Audio Unit instrument. Download the zip for your system; INSTALL.txt inside says where the files go. Built from $GITHUB_SHA."
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+            gh release edit "$tag" --notes "$notes" --latest
+          else
+            gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --title "Donkey plugin $version" --notes "$notes" --latest
+          fi

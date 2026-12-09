@@ -1,0 +1,17 @@
+Donkey plugin for macOS (Apple silicon and Intel, macOS 10.13 or later)
+
+1. Copy the plug-ins into your plug-in folders (Finder: Go > Go to Folder...):
+     Donkey.component  ->  ~/Library/Audio/Plug-Ins/Components   (Logic, GarageBand, and other Audio Unit hosts)
+     Donkey.vst3       ->  ~/Library/Audio/Plug-Ins/VST3         (Ableton Live, Cubase, Reaper, Studio One...)
+     Donkey.clap       ->  ~/Library/Audio/Plug-Ins/CLAP         (Bitwig, Reaper, FL Studio...)
+   You only need the formats your DAW uses.
+
+2. Let macOS open them. Donkey isn't notarized by Apple (that needs a paid developer
+   account), so macOS blocks plug-ins downloaded from the web. Open Terminal and run:
+
+     xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/Donkey.component ~/Library/Audio/Plug-Ins/VST3/Donkey.vst3 ~/Library/Audio/Plug-Ins/CLAP/Donkey.clap
+
+   (Errors about a file you didn't copy are fine.)
+
+3. Restart your DAW, or rescan plug-ins, and look for Donkey among the instruments.
+   Logic may need a restart before it lists a new Audio Unit.
