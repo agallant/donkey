@@ -1,6 +1,8 @@
 //! Voice allocation (src/dsp/alloc.ts): which voice plays each note.
 
 use crate::generated::{MAX_VOICES, P, PART_COUNT};
+use crate::lfo::Lfo;
+use crate::rng::Rng;
 use crate::voice::{key_pitch, Ctx, Source, Voice};
 
 pub const POLY: i32 = -1;
@@ -45,6 +47,9 @@ pub struct Allocator {
     pub stack: Vec<HeldNote>,
     pub last_note: i32,
     lanes: [Option<usize>; PART_COUNT],
+    /// Voices for the parts' dedicated mono lanes, built up front so the audio thread never
+    /// allocates one. Each takes its LFOs' random draws when it first plays, as in TypeScript.
+    spares: Vec<Voice>,
     order: u64,
     alternate: f64,
 }
@@ -86,7 +91,9 @@ impl Allocator {
         for _ in 0..MAX_VOICES {
             voices.push(Voice::new(&mut ctx.rng));
         }
-        Self { voices, stack: Vec::with_capacity(256), last_note: 60, lanes: [None; PART_COUNT], order: 0, alternate: 1.0 }
+        let mut unused = Rng::new(0);
+        let spares = (0..PART_COUNT).map(|_| Voice::new(&mut unused)).collect();
+        Self { voices, stack: Vec::with_capacity(256), last_note: 60, lanes: [None; PART_COUNT], spares, order: 0, alternate: 1.0 }
     }
 
     pub fn part_group(&self, ctx: &Ctx, q: usize) -> i32 {
@@ -321,7 +328,9 @@ impl Allocator {
         if let Some(i) = self.lanes[g] {
             return i;
         }
-        self.voices.push(Voice::new(&mut ctx.rng));
+        let mut v = self.spares.pop().unwrap_or_else(|| Voice::new(&mut Rng::new(0)));
+        v.lfos = std::array::from_fn(|_| Lfo::new(&mut ctx.rng));
+        self.voices.push(v);
         let i = self.voices.len() - 1;
         self.lanes[g] = Some(i);
         i
@@ -361,6 +370,7 @@ impl Allocator {
     pub fn check(&self, ctx: &Ctx, sends: bool) -> Vec<String> {
         let mut errors = Vec::new();
         let (start, end) = self.pool(ctx);
+        let mut mono = [None; GLOBAL_MONO as usize + 1];
         for (i, v) in self.voices.iter().enumerate() {
             if !v.gate {
                 continue;
@@ -393,6 +403,34 @@ impl Allocator {
                 if i >= end {
                     errors.push(format!("{at} is held beyond the voice count"));
                 }
+            } else {
+                let home = if v.group == GLOBAL_MONO { Some(0) } else { usize::try_from(v.group).ok().and_then(|g| self.lanes.get(g).copied().flatten()) };
+                if home != Some(i) {
+                    errors.push(format!("{at} is not its group's voice"));
+                } else if let Some(g) = usize::try_from(v.group).ok().filter(|&g| g <= GLOBAL_MONO as usize) {
+                    mono[g] = Some(i);
+                }
+            }
+        }
+        for h in &self.stack {
+            if h.part_mask == 0 {
+                errors.push(format!("stack entry {} has no parts", h.note));
+            }
+            for q in 0..PART_COUNT {
+                if h.part_mask & (1 << q) != 0 && part_group(ctx, q) != h.group {
+                    errors.push(format!("stack entry {} holds part {q} outside group {}", h.note, h.group));
+                }
+            }
+        }
+        for (g, vi) in mono.iter().enumerate() {
+            let Some(vi) = *vi else { continue };
+            let v = &self.voices[vi];
+            match self.stack.iter().rev().find(|h| h.group == g as i32) {
+                None => errors.push(format!("mono group {g} sounds with nothing held")),
+                Some(top) if v.note != top.note || v.channel != top.channel => {
+                    errors.push(format!("mono group {g} plays {}, not its top key {}", v.note, top.note))
+                }
+                Some(_) => {}
             }
         }
         errors

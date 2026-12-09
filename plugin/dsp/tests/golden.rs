@@ -160,6 +160,7 @@ fn scenarios_match() {
         let (mut l, mut r, mut dl, mut dr) = (vec![0f32; q], vec![0f32; q], vec![0f32; q], vec![0f32; q]);
         let mut e = 0;
         let mut first_bad: Option<(usize, f32, f32)> = None;
+        let mut bad_alloc: Option<String> = None;
         let mut max_err = 0f32;
         let mut peak = 0f32;
         for f in (0..sc.frames).step_by(q) {
@@ -189,6 +190,10 @@ fn scenarios_match() {
                 e += 1;
             }
             s.process(&mut l, &mut r, q, Some((&mut dl, &mut dr)));
+            let broken = s.check_allocation(false);
+            if !broken.is_empty() && bad_alloc.is_none() {
+                bad_alloc = Some(format!("{}: at frame {f}, {}", sc.name, broken.join("; ")));
+            }
             for i in 0..q {
                 for (c, x) in [l[i], r[i], dl[i], dr[i]].into_iter().enumerate() {
                     let w = want[(f + i) * 4 + c];
@@ -204,6 +209,7 @@ fn scenarios_match() {
             }
         }
         worst = worst.max(max_err);
+        failures.extend(bad_alloc);
         if let Some((at, w, x)) = first_bad {
             failures.push(format!("{}: max error {max_err:.2e} (peak {peak:.3}); first at frame {at}: want {w}, got {x}", sc.name));
         }

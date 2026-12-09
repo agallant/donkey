@@ -13,7 +13,7 @@ use crate::patterns::PatternData;
 use crate::rng::Rng;
 use crate::tuning::{equal_table, KEYS};
 use crate::voice::{Ctx, Scratch, Source, Voice, BLOCK};
-use crate::wavetables::sine_table;
+use crate::wavetables::{sine_table, TABLE_LENGTH};
 use std::sync::Arc;
 
 const OUTPUT_GAIN: f64 = 0.35;
@@ -281,10 +281,17 @@ impl Synth {
     }
 
     pub fn set_table(&mut self, index: usize, data: Arc<[f32]>) {
-        if index < self.ctx.tables.len() {
+        // A short table would be read past its end; keep the slot's current one instead.
+        if index < self.ctx.tables.len() && data.len() >= TABLE_LENGTH {
             self.ctx.tables[index] = data;
             self.loaded[index] = true;
         }
+    }
+
+    /// The voice allocation invariants, as a list of what is broken (empty when they all hold).
+    /// `sends` also checks that no pool voice mixes FX Sends, which only holds while they stay put.
+    pub fn check_allocation(&self, sends: bool) -> Vec<String> {
+        self.alloc.check(&self.ctx, sends)
     }
 
     pub fn has_table(&self, index: usize) -> bool {
@@ -637,5 +644,22 @@ impl Synth {
     pub fn _prime(&mut self, i: usize, channel: i32, note: i32) {
         let v = &mut self.alloc.voices[i];
         prime(&self.ctx, v, channel, note);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_wavetable_leaves_the_slot_as_it_was() {
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        let had = s.has_table(0);
+        s.set_table(0, Arc::from(Vec::<f32>::new()));
+        assert_eq!(s.has_table(0), had);
+        s.note_on(60, 1.0, 0);
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        s.process(&mut l, &mut r, BLOCK, None);
+        assert!(l.iter().chain(&r).all(|x| x.is_finite()));
     }
 }
