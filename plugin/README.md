@@ -22,7 +22,9 @@ That writes `Donkey.clap` and `Donkey.vst3` (plus `Donkey.component` on macOS) t
 Linux, `~/Library/Audio/Plug-Ins/{CLAP,VST3,Components}` on macOS (sign them first with
 `codesign --force --sign - <bundle>`), or `C:\Program Files\Common Files\{CLAP,VST3}` on Windows.
 The **Plugin** workflow builds all three platforms, runs the CLAP, VST3 and Audio Unit
-validators, and keeps the bundles as a downloadable artifact.
+validators, and on `main` publishes a zip per platform as the
+[latest release](https://github.com/agallant/donkey/releases/latest), which the app's
+**Download plugin** links point to.
 
 How the plugin plays:
 
