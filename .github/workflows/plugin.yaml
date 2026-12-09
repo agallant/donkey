@@ -94,7 +94,7 @@ jobs:
           persist-credentials: false
 
       - id: setup
-        uses: ./.github/actions/setup
+        uses: $/.github/actions/setup
 
       - name: Set up Rust
         run: |
