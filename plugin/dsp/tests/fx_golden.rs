@@ -40,7 +40,9 @@ fn dir() -> PathBuf {
 }
 
 fn read_f32(path: &PathBuf) -> Vec<f32> {
-    std::fs::read(path).unwrap().chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(bytes.len() % 4, 0, "{} is not a whole number of samples", path.display());
+    bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
 }
 
 pub fn render(sr: f64, frames: usize, values: &[f32], changes: &[(usize, Vec<f32>)], input: &[f32], ir_seed: u32) -> (Vec<f32>, Vec<f32>) {
@@ -76,6 +78,9 @@ pub fn render(sr: f64, frames: usize, values: &[f32], changes: &[(usize, Vec<f32
 
 /// Signal-to-error ratio in dB, and the largest sample difference.
 fn compare(want: &[f32], l: &[f32], r: &[f32]) -> (f64, f64) {
+    assert_eq!(want.len(), l.len() * 2, "the reference has the wrong length");
+    // A NaN would make the ratio NaN, which no floor comparison catches.
+    assert!(l.iter().chain(r).all(|v| v.is_finite()), "the port produced a sample that isn't a finite number");
     let (mut sig, mut err, mut worst) = (0.0, 0.0, 0f64);
     for i in 0..l.len() {
         for (c, got) in [l[i], r[i]].into_iter().enumerate() {
@@ -115,6 +120,8 @@ fn fx_matches_browser() {
     let mut failures = vec![];
     for s in &m.scenarios {
         let input = read_f32(&dir.join(format!("{}.in.f32", s.name)));
+        assert_eq!(s.frames % QUANTUM, 0, "{}: frames must be whole quanta", s.name);
+        assert_eq!(input.len(), s.frames * 4, "{}: input has the wrong length", s.name);
         let want = read_f32(&dir.join(format!("{}.f32", s.name)));
         let changes: Vec<_> = s.changes.iter().map(|c| (c.at, c.values.clone())).collect();
         let (l, r) = render(m.sr, s.frames, &s.values, &changes, &input, s.ir_seed);
