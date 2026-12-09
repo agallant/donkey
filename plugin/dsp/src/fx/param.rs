@@ -73,7 +73,8 @@ impl Smooth {
         self.at = 0;
     }
     pub fn value(&self) -> f64 {
-        if self.gliding {
+        // At a group boundary the next value is `value` itself (the group starts from it).
+        if self.gliding && self.at != 0 {
             self.group[self.at] as f64
         } else {
             self.value as f64
@@ -125,6 +126,17 @@ impl Smooth {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn value_reads_the_next_sample_of_a_glide() {
+        let mut p = Smooth::new(0.0);
+        p.set_target(1.0, 0.01, 48_000.0);
+        for _ in 0..1000 {
+            let v = p.value();
+            assert_eq!(v, p.next());
+        }
+    }
+
     use super::*;
 
     /// Values measured from Chromium's `setTargetAtTime` (a constant source gliding 0 → 1 with

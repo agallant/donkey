@@ -128,6 +128,7 @@ impl Filter {
     }
     fn snap(&mut self) {
         self.freq.snap();
+        self.freq_shadow.snap();
         self.q.snap();
         self.gain.snap();
         self.dirty = true;
@@ -399,8 +400,9 @@ impl FxChain {
         let on = g(on) > 0.5;
         let (size, damp) = (g(size), g(damp));
         let key = (js::round(size * 100.0) as i64, js::round(damp * 100.0) as i64);
-        if on && self.reverb_key != Some(key) {
-            self.reverb_want = Some(ReverbRequest { size, damp, key });
+        if on {
+            // Back on the installed response, a build still pending for another one is stale.
+            self.reverb_want = (self.reverb_key != Some(key)).then_some(ReverbRequest { size, damp, key });
         }
         self.reverb_pre_time.set_target(g(predelay) / 1000.0, 0.02, sr);
         self.reverb.set(on, 1.0, g(mix) * 1.5, sr);

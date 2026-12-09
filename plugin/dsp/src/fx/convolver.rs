@@ -72,6 +72,9 @@ struct Stage {
     /// Spectra of recent input windows (a ring, `parts × (size+1)`), newest at `newest`.
     x: Vec<C>,
     newest: usize,
+    /// Windows transformed since the last reset (up to `parts`); older slots of `x` count as
+    /// silence, so a reset doesn't have to clear the whole ring at once.
+    filled: usize,
     acc: Vec<C>,
     /// The time-domain window being transformed: previous block, then current block.
     window: Vec<f32>,
@@ -87,6 +90,7 @@ impl Stage {
             h: partitions(plan, ir, size, parts),
             x: vec![C::default(); parts * bins],
             newest: 0,
+            filled: parts,
             acc: vec![C::default(); bins],
             window: vec![0.0; 2 * size],
             out: vec![0.0; 2 * size],
@@ -98,12 +102,13 @@ impl Stage {
         self.newest = if self.newest == 0 { self.parts - 1 } else { self.newest - 1 };
         scratch.copy_from_slice(&self.window);
         plan.forward(scratch, &mut self.x[self.newest * bins..(self.newest + 1) * bins]);
+        self.filled = (self.filled + 1).min(self.parts);
         self.acc.fill(C::default());
     }
     /// Adds partitions `from..to` (partition p meets the input from p windows ago).
     fn accumulate(&mut self, from: usize, to: usize) {
         let bins = self.size + 1;
-        for p in from..to.min(self.parts) {
+        for p in from..to.min(self.filled) {
             let slot = (self.newest + p) % self.parts;
             let x = &self.x[slot * bins..(slot + 1) * bins];
             let h = &self.h[p * bins..(p + 1) * bins];
@@ -120,8 +125,10 @@ impl Stage {
             *s *= scale;
         }
     }
+    /// Back to silence. The input ring isn't cleared (it can be megabytes, too much for one
+    /// render quantum); its slots are ignored until they are written again.
     fn reset(&mut self) {
-        self.x.fill(C::default());
+        self.filled = 0;
         self.acc.fill(C::default());
         self.window.fill(0.0);
         self.out.fill(0.0);
@@ -155,7 +162,7 @@ impl Convolver {
         let tail_parts = tail_len.div_ceil(HOP);
         let mut tail_plan = (tail_parts > 0).then(|| Plan::new(&mut planner, 2 * HOP));
         let mut channel = |ir: &[f32]| {
-            let head = Stage::new(&mut head_plan, &ir[..ir.len().min(HEAD_LEN)], QUANTUM, HEAD_PARTS.min(len.div_ceil(QUANTUM)));
+            let head = Stage::new(&mut head_plan, &ir[..ir.len().min(HEAD_LEN)], QUANTUM, HEAD_PARTS.min(len.div_ceil(QUANTUM)).max(1));
             let tail = tail_plan.as_mut().map(|plan| Stage::new(plan, ir.get(HEAD_LEN..).unwrap_or(&[]), HOP, tail_parts));
             Channel { head, tail, tail_out: vec![0.0; HOP] }
         };
@@ -273,5 +280,39 @@ mod tests {
                 assert!((out_r[n] as f64 - yr).abs() < tol, "len {len} right at {n}: {} vs {yr}", out_r[n]);
             }
         }
+    }
+
+    /// After a reset, a convolver sounds exactly like a new one, though it skipped clearing its input history.
+    #[test]
+    fn a_reset_convolver_matches_a_new_one() {
+        let mut rng = Rng::new(5);
+        let len = HEAD_LEN + 3 * HOP + 17;
+        let ir: Vec<f32> = (0..len).map(|_| (rng.next() * 2.0 - 1.0) as f32 * 0.05).collect();
+        let mut used = Convolver::new(&ir, &ir);
+        let mut fresh = Convolver::new(&ir, &ir);
+        let noise = |rng: &mut Rng| -> Vec<f32> { (0..QUANTUM).map(|_| (rng.next() - 0.5) as f32).collect() };
+        for _ in 0..300 {
+            let (mut l, mut r) = (noise(&mut rng), noise(&mut rng));
+            used.process(&mut l, &mut r);
+        }
+        used.reset();
+        for _ in 0..200 {
+            let l = noise(&mut rng);
+            let (mut a, mut b) = (l.clone(), l.clone());
+            let (mut c, mut d) = (l.clone(), l);
+            used.process(&mut a, &mut b);
+            fresh.process(&mut c, &mut d);
+            assert_eq!(a, c);
+            assert_eq!(b, d);
+        }
+    }
+
+    #[test]
+    fn an_empty_response_is_silent() {
+        let mut c = Convolver::new(&[], &[]);
+        assert!(c.is_empty());
+        let (mut l, mut r) = (vec![1f32; QUANTUM], vec![-1f32; QUANTUM]);
+        c.process(&mut l, &mut r);
+        assert!(l.iter().chain(&r).all(|&x| x == 0.0));
     }
 }

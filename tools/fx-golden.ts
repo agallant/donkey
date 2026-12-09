@@ -3,9 +3,9 @@
 // rack and compare. The browser builds the rack from its own audio nodes, so this checks the
 // native versions of those nodes against a real implementation.
 //
-// Needs Playwright, which isn't a project dependency: it loads `playwright` (or the module named by
-// PLAYWRIGHT_MODULE, such as playwright-core) from wherever Node finds it, and uses Playwright's
-// Chromium unless CHROME_PATH names a browser to launch instead.
+// Needs Playwright: it loads `playwright` from wherever Node finds it, or the module named by
+// PLAYWRIGHT_MODULE (CI uses the project's playwright-core dev dependency, which has no browsers of
+// its own), and uses Playwright's Chromium unless CHROME_PATH names a browser to launch instead.
 //   npm run plugin:fx-golden [dir]      (default dir: plugin/target/fx-golden)
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';

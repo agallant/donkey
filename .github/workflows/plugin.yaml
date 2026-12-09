@@ -50,9 +50,7 @@ jobs:
 
       - name: Render the browser's effects
         if: runner.os == 'Linux'
-        run: |
-          npm install --no-save --ignore-scripts playwright-core@1.65.1
-          CHROME_PATH="$(command -v google-chrome)" PLAYWRIGHT_MODULE=playwright-core npm run plugin:fx-golden
+        run: CHROME_PATH="$(command -v google-chrome)" PLAYWRIGHT_MODULE=playwright-core npm run plugin:fx-golden
 
       - name: Set up Rust
         run: |

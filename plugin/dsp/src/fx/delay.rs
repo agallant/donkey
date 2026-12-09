@@ -13,12 +13,28 @@ pub struct DelayLine {
     w: usize,
     max_seconds: f64,
     sr: f32,
+    /// Frames written since the last reset (up to the buffer length). Older slots read as
+    /// silence, so a reset costs nothing however long the buffer is.
+    filled: usize,
+    /// Where the latest frame was written.
+    last: usize,
 }
 
 impl DelayLine {
     pub fn new(max_seconds: f64, sr: f64) -> Self {
         let len = 1 + (max_seconds * sr).ceil() as usize + QUANTUM;
-        DelayLine { buf: vec![0.0; len], w: 0, max_seconds, sr: sr as f32 }
+        DelayLine { buf: vec![0.0; len], w: 0, max_seconds, sr: sr as f32, filled: len, last: len - 1 }
+    }
+
+    /// The sample in slot `i`, or silence if it predates the last reset.
+    #[inline]
+    fn at(&self, i: usize) -> f32 {
+        let len = self.buf.len();
+        if self.filled == len || (self.last + len - i) % len < self.filled {
+            self.buf[i]
+        } else {
+            0.0
+        }
     }
 
     /// The signal `seconds` ago relative to the frame at the write position (which must already
@@ -36,9 +52,9 @@ impl DelayLine {
             let i1 = (pos as usize).min(len - 1);
             let frac = pos - i1 as f32;
             let i2 = if i1 + 1 >= len { 0 } else { i1 + 1 };
-            ((1.0 - frac) * self.buf[i1] + frac * self.buf[i2]) as f64
+            ((1.0 - frac) * self.at(i1) + frac * self.at(i2)) as f64
         } else {
-            let frames = (t * self.sr) as f64;
+            let frames = t as f64 * self.sr as f64;
             let mut pos = self.w as f64 + len as f64 - frames;
             if pos >= len as f64 {
                 pos -= len as f64;
@@ -46,7 +62,7 @@ impl DelayLine {
             let i1 = (pos as usize).min(len - 1);
             let frac = pos - i1 as f64;
             let i2 = if i1 + 1 >= len { 0 } else { i1 + 1 };
-            let (a, b) = (self.buf[i1] as f64, self.buf[i2] as f64);
+            let (a, b) = (self.at(i1) as f64, self.at(i2) as f64);
             (1.0 - frac) * a + frac * b
         }
     }
@@ -55,6 +71,10 @@ impl DelayLine {
     #[inline]
     pub fn write(&mut self, x: f64) {
         self.buf[self.w] = x as f32;
+        if self.filled < self.buf.len() && (self.filled == 0 || self.last != self.w) {
+            self.filled += 1;
+        }
+        self.last = self.w;
     }
 
     /// Moves on to the next frame.
@@ -72,9 +92,11 @@ impl DelayLine {
         y
     }
 
+    /// Back to silence, in constant time: the old samples stay in the buffer but read as zero
+    /// until they are written again.
     pub fn reset(&mut self) {
-        self.buf.fill(0.0);
         self.w = 0;
+        self.filled = 0;
     }
 }
 
@@ -116,5 +138,29 @@ impl Sine {
     }
     pub fn reset(&mut self) {
         self.index = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reset line reads as silence and then behaves exactly like a new one, at steady and
+    /// gliding delay times, including across the wrap of its buffer.
+    #[test]
+    fn a_reset_line_matches_a_new_one() {
+        let sr = 1000.0;
+        let mut used = DelayLine::new(0.5, sr);
+        for i in 0..1700 {
+            used.tick((i as f64 * 0.37).sin(), 0.2, false);
+        }
+        used.reset();
+        let mut fresh = DelayLine::new(0.5, sr);
+        for i in 0..1500 {
+            let x = (i as f64 * 0.11).cos();
+            let t = 0.05 + 0.4 * ((i % 300) as f64 / 300.0);
+            let arate = i % 2 == 0;
+            assert_eq!(used.tick(x, t, arate), fresh.tick(x, t, arate), "frame {i}");
+        }
     }
 }
