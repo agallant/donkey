@@ -1,9 +1,10 @@
-//! Donkey's sound engine, ported from the TypeScript in `src/dsp` for the native plugin. So far
-//! this holds the building blocks: parameters (including the effects' parameter list; the effects
-//! rack itself comes in a later step), envelopes, LFOs, filters, wavetables, tuning and the load
-//! guard. The port follows the original line by line, down to where values are rounded to 32-bit
-//! floats, so the two can be compared sample by sample: `tests/golden.rs` checks the built-in
-//! wavetables against the TypeScript's, and comparisons of whole renders follow with the synth.
+//! Donkey's sound engine, ported from the TypeScript in `src/dsp` for the native plugin: the
+//! building blocks (parameters, envelopes, LFOs, filters, wavetables, tuning, the load guard), the
+//! voices, voice allocation, the arpeggiator and step patterns, and the synth that runs them. The
+//! effects rack (only its parameter list is here so far) comes in a later step. The port follows
+//! the original line by line, down to where values are rounded to 32-bit floats, so the two can be
+//! compared sample by sample: `tests/golden.rs` checks the built-in wavetables and whole renders
+//! of the synth (dry and effects-send outputs) against the TypeScript's.
 
 // The port mirrors the TypeScript closely: index loops stay index loops, and min/max chains keep
 // JavaScript's NaN behaviour (which `clamp` doesn't share). Published constants keep their digits.
@@ -26,6 +27,10 @@ pub mod patterns;
 pub mod resynth;
 pub mod rng;
 pub mod tuning;
+pub mod voice;
+pub mod alloc;
+pub mod synth;
+pub mod arp;
 pub mod guard;
 pub mod wavetables;
 

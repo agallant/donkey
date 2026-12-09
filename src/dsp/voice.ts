@@ -640,7 +640,8 @@ export class Voice {
     let a1 = this.ampEnv[0] * ampGain;
     let segEnd = seg;
     for (let i = 0; i < n; i++) {
-      if (i + 1 > segEnd && k < AMP_STEPS - 1) {
+      // Every segment the sample is past (one at most in a 32-frame block; all of them in a one-frame tail).
+      while (i + 1 > segEnd && k < AMP_STEPS - 1) {
         a0 = a1;
         k++;
         a1 = this.ampEnv[k] * ampGain;

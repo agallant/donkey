@@ -1,0 +1,670 @@
+//! The synth engine (src/dsp/synth.ts): voice allocation, sustain, the arpeggiators, free LFOs
+//! and parameter state.
+
+use crate::alloc::{prime, Allocator, Direct};
+use crate::arp::{mode as arp_mode, Arp, ArpHost, ArpSettings};
+use crate::generated::{
+    ARP_STEPS, CHAIN_PATTERNS, DIVISION_BEATS, LFO_COUNT, MOD_SLOTS, OSC_COUNT, P, PARAMS, PARAM_COUNT, PART_COUNT, PATTERNS,
+    TABLE_SLOTS,
+};
+use crate::lfo::Lfo;
+use crate::params::{default_values, sanitize, sync_beats, to_norm};
+use crate::patterns::PatternData;
+use crate::rng::Rng;
+use crate::tuning::{equal_table, KEYS};
+use crate::voice::{Ctx, Scratch, Source, Voice, BLOCK};
+use crate::wavetables::{sine_table, TABLE_LENGTH};
+use std::sync::Arc;
+
+const OUTPUT_GAIN: f64 = 0.35;
+const PART_ARP_SHARED: f64 = 1.0;
+const PART_ARP_OWN: f64 = 2.0;
+
+#[derive(Default, Clone, Copy, Debug)]
+struct Chain {
+    slot: usize,
+    plays: usize,
+    active: bool,
+    waiting: bool,
+}
+
+fn part_source(params: &[f32], q: usize) -> Source {
+    let m = params[P.part[q].arp] as f64;
+    if m == PART_ARP_OWN {
+        return Source::Part(q);
+    }
+    if m == PART_ARP_SHARED && params[P.arp.mode] as usize != arp_mode::OFF {
+        Source::Arp
+    } else {
+        Source::Direct
+    }
+}
+
+/// Which parts a note plays on (bit q = part q).
+fn part_mask(ctx: &Ctx, note: i32, source: Source, channel: i32) -> u32 {
+    let p = &ctx.params;
+    let mut used = 0u32;
+    for o in 0..OSC_COUNT {
+        if p[P.osc[o].on] > 0.5 {
+            used |= 1 << (p[P.osc[o].part] as u32);
+        }
+    }
+    if p[P.noise_level] > 0.0 || ctx.noise_modulated {
+        used |= 1 << (p[P.noise_part] as u32);
+    }
+    let mut mask = 0;
+    for q in 0..PART_COUNT {
+        let pp = &P.part[q];
+        if used & (1 << q) == 0 || p[pp.mute] > 0.5 {
+            continue;
+        }
+        let n = note as f32;
+        if n < p[pp.lo] || n > p[pp.hi] {
+            continue;
+        }
+        if p[pp.chan] > 0.0 && channel > 0 && p[pp.chan] as i32 != channel {
+            continue;
+        }
+        if part_source(p, q) != source {
+            continue;
+        }
+        mask |= 1 << q;
+    }
+    mask
+}
+
+fn play(ctx: &mut Ctx, alloc: &mut Allocator, note: i32, velocity: f64, source: Source, channel: i32) {
+    let mask = part_mask(ctx, note, source, channel);
+    alloc.play(ctx, note, velocity, source, channel, mask);
+}
+
+fn chain_pattern(params: &[f32], chain: &Chain) -> Option<&'static PatternData> {
+    if params[P.arp.chain_on] < 0.5 || chain.waiting {
+        return None;
+    }
+    let slot = chain.slot % (params[P.arp.chain_len] as usize).max(1);
+    let idx = CHAIN_PATTERNS[params[P.arp.chain[slot].pat] as usize];
+    if idx < 0 {
+        None
+    } else {
+        PATTERNS.get(idx as usize)
+    }
+}
+
+fn fill_arp(params: &[f32], chain: &mut Chain, a: &mut ArpSettings) {
+    let p = |i: usize| params[i] as f64;
+    a.mode = params[P.arp.mode] as usize;
+    a.octaves = params[P.arp.octaves] as usize;
+    a.latch = p(P.arp.latch) > 0.5;
+    a.tempo = p(P.tempo);
+    if p(P.arp.chain_on) >= 0.5 {
+        if !chain.active {
+            chain.waiting = true;
+        }
+        chain.active = true;
+    } else {
+        chain.active = false;
+        chain.waiting = false;
+    }
+    let pat = chain_pattern(params, chain);
+    if let Some(pat) = pat {
+        if a.mode != arp_mode::OFF {
+            a.mode = pat.mode;
+        }
+        a.beats = pat.beats;
+        a.gate = pat.gate;
+        a.swing = pat.swing;
+        a.steps = pat.steps;
+    } else {
+        a.beats = DIVISION_BEATS[params[P.arp.rate] as usize];
+        a.gate = p(P.arp.gate);
+        a.swing = p(P.arp.swing);
+        a.steps = params[P.arp.steps] as usize;
+    }
+    for i in 0..ARP_STEPS {
+        if let Some(pat) = pat {
+            let inside = i < pat.steps;
+            a.step_on[i] = if inside { pat.on[i] as f32 } else { 0.0 };
+            a.step_transpose[i] = if inside { pat.tr[i] as f32 } else { 0.0 };
+            a.step_velocity[i] = if inside { pat.vel[i] as f32 } else { 1.0 };
+            a.step_gate[i] = if inside { pat.step_gate[i] as f32 } else { 1.0 };
+            a.step_prob[i] = if inside { pat.prob[i] as f32 } else { 1.0 };
+            a.step_ratchet[i] = if inside { pat.rat[i] as f32 } else { 1.0 };
+            a.step_tie[i] = if inside { pat.tie[i] as f32 } else { 0.0 };
+        } else {
+            let st = &P.arp.step[i];
+            a.step_on[i] = params[st.on];
+            a.step_transpose[i] = params[st.tr];
+            a.step_velocity[i] = params[st.vel];
+            a.step_gate[i] = params[st.gate];
+            a.step_prob[i] = params[st.prob];
+            a.step_ratchet[i] = params[st.rat];
+            a.step_tie[i] = params[st.tie];
+        }
+    }
+}
+
+/// Where an arp's notes go: the shared arp (with the pattern chain) or one part's own arp.
+struct Host<'a> {
+    ctx: &'a mut Ctx,
+    alloc: &'a mut Allocator,
+    source: Source,
+    chain: Option<&'a mut Chain>,
+}
+
+impl ArpHost for Host<'_> {
+    fn on(&mut self, note: i32, velocity: f64, channel: i32) {
+        play(self.ctx, self.alloc, note, velocity, self.source, channel);
+    }
+    fn off(&mut self, note: i32, channel: i32) {
+        self.alloc.stop(self.ctx, note, channel, Some(self.source));
+    }
+    fn on_cycle(&mut self, first: bool, s: &mut ArpSettings) {
+        let Some(chain) = self.chain.as_deref_mut() else { return };
+        let params = &self.ctx.params;
+        if params[P.arp.chain_on] < 0.5 {
+            return;
+        }
+        let len = (params[P.arp.chain_len] as usize).max(1);
+        if first || chain.waiting {
+            chain.waiting = false;
+            chain.slot = 0;
+            chain.plays = 0;
+        } else {
+            chain.plays += 1;
+            if chain.plays as f32 >= params[P.arp.chain[chain.slot % len].rep] {
+                chain.slot = (chain.slot + 1) % len;
+                chain.plays = 0;
+            }
+        }
+        fill_arp(params, chain, s);
+    }
+    fn rng(&mut self) -> &mut Rng {
+        &mut self.ctx.rng
+    }
+}
+
+pub struct Synth {
+    pub ctx: Ctx,
+    pub alloc: Allocator,
+    free_lfos: [Lfo; LFO_COUNT],
+    sustain: bool,
+    /// Keys let go while the pedal is down (channel * 128 + note), in the order they were let go.
+    sustained: Vec<i32>,
+    arp: Arp,
+    arp_settings: ArpSettings,
+    part_arps: [Arp; PART_COUNT],
+    part_arp_settings: [ArpSettings; PART_COUNT],
+    part_pat: [i32; PART_COUNT],
+    loaded: [bool; TABLE_SLOTS],
+    chain: Chain,
+    held: Vec<Direct>,
+}
+
+impl Synth {
+    pub fn new(sr: f64, rng: Rng) -> Self {
+        let sine: Arc<[f32]> = sine_table().into();
+        let params = default_values();
+        let norm: Vec<f32> = (0..PARAM_COUNT).map(|i| to_norm(&PARAMS[i], params[i] as f64) as f32).collect();
+        let mut ctx = Ctx {
+            sr,
+            params,
+            norm,
+            tables: vec![sine; TABLE_SLOTS],
+            mod_wheel: 0.0,
+            bend: 0.0,
+            pressure: 0.0,
+            aux: 0.0,
+            xy: [0.5; 4],
+            free_lfo: [0.0; LFO_COUNT],
+            slots: [0; MOD_SLOTS],
+            slot_count: 0,
+            scratch: Scratch::default(),
+            tuning: equal_table(),
+            voice_cap: 0,
+            chan_expr: [[0.0; 3]; 17],
+            key_pressure: vec![f64::NAN; 17 * 128],
+            noise_modulated: false,
+            rng,
+        };
+        let alloc = Allocator::new(&mut ctx);
+        let free_lfos = std::array::from_fn(|_| Lfo::new(&mut ctx.rng));
+        let mut s = Self {
+            ctx,
+            alloc,
+            free_lfos,
+            sustain: false,
+            sustained: Vec::with_capacity(256),
+            arp: Arp::default(),
+            arp_settings: ArpSettings::new(arp_mode::OFF),
+            part_arps: Default::default(),
+            part_arp_settings: std::array::from_fn(|_| ArpSettings::new(arp_mode::UP)),
+            part_pat: [-1; PART_COUNT],
+            loaded: [false; TABLE_SLOTS],
+            chain: Chain::default(),
+            held: Vec::with_capacity(64),
+        };
+        s.update_slots();
+        s
+    }
+
+    pub fn voices(&self) -> &[Voice] {
+        &self.alloc.voices
+    }
+
+    pub fn params(&self) -> &[f32] {
+        &self.ctx.params
+    }
+
+    /// Microtuning: each key's pitch in semitones, or None for equal temperament.
+    pub fn set_tuning(&mut self, pitches: Option<&[f64]>) {
+        let equal = equal_table();
+        for k in 0..KEYS {
+            let v = match pitches {
+                Some(p) if p.len() == KEYS => p[k],
+                _ => f64::NAN,
+            };
+            self.ctx.tuning[k] = if v.is_finite() { v.clamp(-36.0, 160.0) as f32 } else { equal[k] };
+        }
+    }
+
+    pub fn voice_cap(&self) -> usize {
+        self.ctx.voice_cap
+    }
+
+    pub fn set_voice_cap(&mut self, n: usize) {
+        let lower = n > 0 && (self.ctx.voice_cap == 0 || n < self.ctx.voice_cap);
+        self.ctx.voice_cap = n;
+        if lower {
+            self.alloc.shrink(&self.ctx);
+        }
+    }
+
+    pub fn set_table(&mut self, index: usize, data: Arc<[f32]>) {
+        // A short table would be read past its end; keep the slot's current one instead.
+        if index < self.ctx.tables.len() && data.len() >= TABLE_LENGTH {
+            self.ctx.tables[index] = data;
+            self.loaded[index] = true;
+        }
+    }
+
+    /// The voice allocation invariants, as a list of what is broken (empty when they all hold).
+    /// `sends` also checks that no pool voice mixes FX Sends, which only holds while they stay put.
+    pub fn check_allocation(&self, sends: bool) -> Vec<String> {
+        self.alloc.check(&self.ctx, sends)
+    }
+
+    pub fn has_table(&self, index: usize) -> bool {
+        self.loaded.get(index).copied().unwrap_or(false)
+    }
+
+    pub fn set_param(&mut self, index: usize, value: f64) {
+        let Some(def) = PARAMS.get(index) else { return };
+        let v = sanitize(def, value) as f32;
+        let prev = self.ctx.params[index];
+        self.ctx.params[index] = v;
+        self.ctx.norm[index] = to_norm(def, v as f64) as f32;
+        if def.id.starts_with("mod") {
+            self.update_slots();
+        }
+        if index == P.arp.mode && prev != v {
+            if v as usize == arp_mode::OFF {
+                let mut h = Host { ctx: &mut self.ctx, alloc: &mut self.alloc, source: Source::Arp, chain: None };
+                self.arp.clear(&mut h);
+            } else if prev as usize == arp_mode::OFF {
+                let m = self.arped_parts();
+                self.hand_over_direct(m);
+            }
+        }
+        if index == P.voice_count && v < prev {
+            self.alloc.shrink(&self.ctx);
+        }
+        if index == P.arp.latch && v < 0.5 {
+            self.arp.unlatch();
+        }
+        for q in 0..PART_COUNT {
+            let pp = &P.part[q];
+            if index == pp.latch && v < 0.5 {
+                self.part_arps[q].unlatch();
+            }
+            if index == pp.arp && prev != v {
+                if prev as f64 == PART_ARP_OWN {
+                    let mut h = Host { ctx: &mut self.ctx, alloc: &mut self.alloc, source: Source::Part(q), chain: None };
+                    self.part_arps[q].clear(&mut h);
+                }
+                let was_shared = prev as f64 == PART_ARP_SHARED && self.ctx.params[P.arp.mode] as usize != arp_mode::OFF;
+                if part_source(&self.ctx.params, q) != Source::Direct {
+                    self.hand_over_direct(1 << q);
+                } else if was_shared {
+                    self.alloc.drop_parts(&mut self.ctx, 1 << q);
+                }
+            }
+        }
+        if (index == P.voice_mode || P.part.iter().any(|pp| pp.voice == index)) && prev != v {
+            self.all_notes_off(true);
+        }
+    }
+
+    pub fn set_all(&mut self, values: &[f32]) {
+        self.all_notes_off(true);
+        for i in 0..PARAM_COUNT.min(values.len()) {
+            let def = &PARAMS[i];
+            self.ctx.params[i] = sanitize(def, values[i] as f64) as f32;
+            self.ctx.norm[i] = to_norm(def, self.ctx.params[i] as f64) as f32;
+        }
+        self.update_slots();
+    }
+
+    fn update_slots(&mut self) {
+        let p = &self.ctx.params;
+        let mut n = 0;
+        self.ctx.noise_modulated = false;
+        for s in 0..MOD_SLOTS {
+            let m = &P.mods[s];
+            if p[m.src] > 0.0 && p[m.dst] > 0.0 && p[m.amt] != 0.0 {
+                self.ctx.slots[n] = s;
+                n += 1;
+                if p[m.dst] as usize == crate::generated::D.noise {
+                    self.ctx.noise_modulated = true;
+                }
+            }
+        }
+        self.ctx.slot_count = n;
+    }
+
+    /// `channel` is the MIDI channel (1–16); 0 means it didn't come from MIDI.
+    pub fn note_on(&mut self, note: i32, velocity: f64, channel: i32) {
+        if velocity <= 0.0 {
+            self.note_off(note, channel);
+            return;
+        }
+        let k = channel * 128 + note;
+        self.sustained.retain(|&x| x != k);
+        if (0..self.ctx.key_pressure.len() as i32).contains(&k) {
+            self.ctx.key_pressure[k as usize] = f64::NAN;
+        }
+        let latch = self.ctx.params[P.arp.latch] > 0.5;
+        if part_mask(&self.ctx, note, Source::Arp, channel) != 0 {
+            self.arp.key_down(note, velocity, latch, channel);
+        }
+        for q in 0..PART_COUNT {
+            if part_source(&self.ctx.params, q) == Source::Part(q) && part_mask(&self.ctx, note, Source::Part(q), channel) != 0 {
+                let latch = self.ctx.params[P.part[q].latch] > 0.5;
+                self.part_arps[q].key_down(note, velocity, latch, channel);
+            }
+        }
+        play(&mut self.ctx, &mut self.alloc, note, velocity, Source::Direct, channel);
+    }
+
+    fn arped_parts(&self) -> u32 {
+        let mut m = 0;
+        for q in 0..PART_COUNT {
+            if part_source(&self.ctx.params, q) == Source::Arp {
+                m |= 1 << q;
+            }
+        }
+        m
+    }
+
+    pub fn note_off(&mut self, note: i32, channel: i32) {
+        if self.sustain {
+            let k = channel * 128 + note;
+            if !self.sustained.contains(&k) {
+                self.sustained.push(k);
+            }
+            return;
+        }
+        self.release(note, channel);
+    }
+
+    fn release(&mut self, note: i32, channel: i32) {
+        self.arp.key_up(note, self.ctx.params[P.arp.latch] > 0.5, channel);
+        for q in 0..PART_COUNT {
+            self.part_arps[q].key_up(note, self.ctx.params[P.part[q].latch] > 0.5, channel);
+        }
+        self.alloc.stop(&mut self.ctx, note, channel, Some(Source::Direct));
+        if !self.alloc.sounding(note, channel) {
+            let k = channel * 128 + note;
+            if (0..self.ctx.key_pressure.len() as i32).contains(&k) {
+                self.ctx.key_pressure[k as usize] = f64::NAN;
+            }
+        }
+    }
+
+    pub fn set_sustain(&mut self, on: bool) {
+        self.sustain = on;
+        if !on {
+            let keys = std::mem::take(&mut self.sustained);
+            for &k in &keys {
+                self.release(k % 128, k / 128);
+            }
+            self.sustained = keys;
+            self.sustained.clear();
+        }
+    }
+
+    fn hand_over_direct(&mut self, mask: u32) {
+        let mut held = std::mem::take(&mut self.held);
+        self.alloc.held_direct(&mut held);
+        self.alloc.drop_parts(&mut self.ctx, mask);
+        for h in &held {
+            for q in 0..PART_COUNT {
+                if mask & h.part_mask & (1 << q) == 0 {
+                    continue;
+                }
+                let src = part_source(&self.ctx.params, q);
+                // Only a key the part would take from its arp now (its range, channel and mute as they are).
+                if src == Source::Direct || part_mask(&self.ctx, h.note, src, h.channel) & (1 << q) == 0 {
+                    continue;
+                }
+                match src {
+                    Source::Arp => {
+                        self.arp.key_down(h.note, h.velocity, self.ctx.params[P.arp.latch] > 0.5, h.channel);
+                        self.alloc.join_shared(&mut self.ctx, h.note, h.channel, q);
+                    }
+                    Source::Part(_) => {
+                        let latch = self.ctx.params[P.part[q].latch] > 0.5;
+                        self.part_arps[q].key_down(h.note, h.velocity, latch, h.channel);
+                    }
+                    Source::Direct => {}
+                }
+            }
+        }
+        self.held = held;
+    }
+
+    pub fn all_notes_off(&mut self, hard: bool) {
+        {
+            let mut h = Host { ctx: &mut self.ctx, alloc: &mut self.alloc, source: Source::Arp, chain: None };
+            self.arp.clear(&mut h);
+        }
+        for q in 0..PART_COUNT {
+            let mut h = Host { ctx: &mut self.ctx, alloc: &mut self.alloc, source: Source::Part(q), chain: None };
+            self.part_arps[q].clear(&mut h);
+        }
+        self.sustained.clear();
+        self.alloc.clear(hard);
+    }
+
+    pub fn active_voices(&self) -> usize {
+        self.alloc.voices.iter().filter(|v| v.active).count()
+    }
+
+    /// Expressive MIDI: kind 0 = pitch offset (semitones), 1 = pressure, 2 = slide; `note` -1 for
+    /// the whole channel.
+    pub fn expression(&mut self, kind: usize, channel: i32, value: f64, note: i32) {
+        if !(1..=16).contains(&channel) || !value.is_finite() || kind > 2 {
+            return;
+        }
+        let v = if kind == 0 { value.clamp(-96.0, 96.0) } else { value.clamp(0.0, 1.0) };
+        if note < 0 {
+            self.ctx.chan_expr[channel as usize][kind] = v;
+            if kind == 1 {
+                let base = channel as usize * 128;
+                self.ctx.key_pressure[base..base + 128].fill(f64::NAN);
+            }
+        } else if kind == 1 {
+            let k = channel * 128 + note;
+            if (0..self.ctx.key_pressure.len() as i32).contains(&k) {
+                self.ctx.key_pressure[k as usize] = v;
+            }
+        }
+        for voice in self.alloc.voices.iter_mut() {
+            if !voice.active || voice.channel != channel || (note >= 0 && voice.note != note) {
+                continue;
+            }
+            match kind {
+                0 => voice.expr_bend = v,
+                1 => voice.expr_pressure = v,
+                _ => voice.expr_slide = v,
+            }
+        }
+    }
+
+    pub fn reset_expression(&mut self) {
+        self.ctx.chan_expr = [[0.0; 3]; 17];
+        for v in self.alloc.voices.iter_mut() {
+            v.expr_bend = 0.0;
+            v.expr_pressure = 0.0;
+            v.expr_slide = 0.0;
+        }
+        self.ctx.key_pressure.fill(f64::NAN);
+    }
+
+    pub fn set_mod_wheel(&mut self, v: f64) {
+        self.ctx.mod_wheel = v;
+    }
+    pub fn set_bend(&mut self, v: f64) {
+        self.ctx.bend = v;
+    }
+    pub fn set_pressure(&mut self, v: f64) {
+        self.ctx.pressure = v;
+    }
+    pub fn set_aux(&mut self, v: f64) {
+        self.ctx.aux = v;
+    }
+    pub fn set_xy(&mut self, i: usize, v: f64) {
+        if i < 4 {
+            self.ctx.xy[i] = v as f32;
+        }
+    }
+
+    fn fill_part_arp(&mut self, q: usize) {
+        let p = &self.ctx.params;
+        let pp = &P.part[q];
+        let Some(pat) = PATTERNS.get(p[pp.pat] as usize) else { return };
+        let a = &mut self.part_arp_settings[q];
+        a.mode = pat.mode;
+        a.tempo = p[P.tempo] as f64;
+        a.octaves = p[pp.octaves] as usize;
+        a.latch = p[pp.latch] > 0.5;
+        a.beats = if p[pp.rate] > 0.0 { DIVISION_BEATS[p[pp.rate] as usize - 1] } else { pat.beats };
+        a.gate = pat.gate;
+        a.swing = pat.swing;
+        a.steps = pat.steps;
+        if self.part_pat[q] == p[pp.pat] as i32 {
+            return;
+        }
+        self.part_pat[q] = p[pp.pat] as i32;
+        let srcs: [(&mut [f32; ARP_STEPS], &[f64], f32); 7] = [
+            (&mut a.step_on, pat.on, 0.0),
+            (&mut a.step_transpose, pat.tr, 0.0),
+            (&mut a.step_velocity, pat.vel, 1.0),
+            (&mut a.step_gate, pat.step_gate, 1.0),
+            (&mut a.step_prob, pat.prob, 1.0),
+            (&mut a.step_ratchet, pat.rat, 1.0),
+            (&mut a.step_tie, pat.tie, 0.0),
+        ];
+        for (dst, src, rest) in srcs {
+            for i in 0..ARP_STEPS {
+                dst[i] = if i < pat.steps { src[i] as f32 } else { rest };
+            }
+        }
+    }
+
+    /// Renders n samples into out (overwriting them); with dry buffers, the share of each part
+    /// outside its FX Send goes there instead.
+    pub fn process(&mut self, out_l: &mut [f32], out_r: &mut [f32], n: usize, mut dry: Option<(&mut [f32], &mut [f32])>) {
+        out_l[..n].fill(0.0);
+        out_r[..n].fill(0.0);
+        if let Some((dl, dr)) = dry.as_mut() {
+            dl[..n].fill(0.0);
+            dr[..n].fill(0.0);
+        }
+        fill_arp(&self.ctx.params, &mut self.chain, &mut self.arp_settings);
+        for q in 0..PART_COUNT {
+            if part_source(&self.ctx.params, q) == Source::Part(q) {
+                self.fill_part_arp(q);
+            }
+        }
+        let sr = self.ctx.sr;
+        let mut off = 0;
+        while off < n {
+            let len = BLOCK.min(n - off);
+            let dt = len as f64 / sr;
+            {
+                let mut h = Host { ctx: &mut self.ctx, alloc: &mut self.alloc, source: Source::Arp, chain: Some(&mut self.chain) };
+                self.arp.process(len as f64, sr, &mut self.arp_settings, &mut h);
+            }
+            for q in 0..PART_COUNT {
+                if part_source(&self.ctx.params, q) == Source::Part(q) {
+                    let mut h = Host { ctx: &mut self.ctx, alloc: &mut self.alloc, source: Source::Part(q), chain: None };
+                    self.part_arps[q].process(len as f64, sr, &mut self.part_arp_settings[q], &mut h);
+                }
+            }
+            for l in 0..LFO_COUNT {
+                let lp = &P.lfo[l];
+                let p = &self.ctx.params;
+                self.ctx.free_lfo[l] = self.free_lfos[l].value(p[lp.shape] as f64) as f32;
+                let beats = sync_beats(p[lp.sync] as f64);
+                let rate = if beats > 0.0 { p[P.tempo] as f64 / 60.0 / beats } else { p[lp.rate] as f64 };
+                self.free_lfos[l].advance(dt, rate, &mut self.ctx.rng);
+            }
+            for v in self.alloc.voices.iter_mut() {
+                if v.active {
+                    let d = dry.as_mut().map(|(a, b)| (&mut **a, &mut **b));
+                    v.render(&mut self.ctx, out_l, out_r, off, len, d);
+                }
+            }
+            off += BLOCK;
+        }
+        for i in 0..n {
+            out_l[i] = (out_l[i] as f64 * OUTPUT_GAIN) as f32;
+            out_r[i] = (out_r[i] as f64 * OUTPUT_GAIN) as f32;
+        }
+        if let Some((dl, dr)) = dry.as_mut() {
+            for i in 0..n {
+                dl[i] = (dl[i] as f64 * OUTPUT_GAIN) as f32;
+                dr[i] = (dr[i] as f64 * OUTPUT_GAIN) as f32;
+            }
+        }
+    }
+
+    /// The voice started most recently that is still sounding.
+    pub fn newest(&self) -> Option<&Voice> {
+        self.alloc.voices.iter().filter(|v| v.active).max_by_key(|v| v.started)
+    }
+
+    #[doc(hidden)]
+    pub fn _prime(&mut self, i: usize, channel: i32, note: i32) {
+        let v = &mut self.alloc.voices[i];
+        prime(&self.ctx, v, channel, note);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_wavetable_leaves_the_slot_as_it_was() {
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        let had = s.has_table(0);
+        s.set_table(0, Arc::from(Vec::<f32>::new()));
+        assert_eq!(s.has_table(0), had);
+        s.note_on(60, 1.0, 0);
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        s.process(&mut l, &mut r, BLOCK, None);
+        assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+    }
+}

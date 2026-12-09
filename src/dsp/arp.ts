@@ -248,7 +248,10 @@ export class Arp {
     const add = (note: number, velocity: number, channel: number) => {
       // A step at zero velocity plays silently: it still uses its note (unlike a rest).
       if (accent <= 0) return;
-      notes.push({ note: Math.max(0, Math.min(127, note + tr)), velocity: Math.max(0.01, velocity * accent), channel });
+      const n = Math.max(0, Math.min(127, note + tr));
+      // Keys that land on the same note (at the edge of the range) play it once, as do its ratchets.
+      if (notes.some((x) => x.note === n && x.channel === channel)) return;
+      notes.push({ note: n, velocity: Math.max(0.01, velocity * accent), channel });
     };
     if (s.mode === ArpMode.chord) {
       for (let o = 0; o < s.octaves; o++) for (const h of this.held) add(h.note + 12 * o, h.velocity, h.channel);

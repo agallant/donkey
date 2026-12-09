@@ -197,6 +197,20 @@ add('parts with own arps', ms(1200), values({
   { at: ms(400), t: 'param', id: 'part1.arp', v: 0 },
   { at: ms(600), t: 'param', id: 'part2.arp', v: 1 },
 ]);
+// Arps picking up keys already held: the shared arp switched on, and a part switched to its own
+// arp after its range moved off one of the keys.
+add('arp switched on over held keys', ms(900), values({
+  'osc2.on': 1, 'osc2.part': 1, 'osc3.on': 1, 'osc3.part': 2, 'part1.hi': 59, 'part2.lo': 60, 'part1.arp': 0,
+  'part3.pat': 4, 'global.tempo': 180,
+}), [
+  ...chord([48, 52, 67, 72], 0, ms(800)),
+  { at: ms(150), t: 'param', id: 'arp.mode', v: 1 },
+  { at: ms(300), t: 'param', id: 'part3.lo', v: 60 },
+  { at: ms(320), t: 'param', id: 'part3.arp', v: 2 },
+]);
+add('arp chord at the top of the range', ms(500), values({
+  'arp.mode': 6, 'arp.steps': 1, 'arp.s1.tr': 12, 'arp.s1.rat': 3, 'global.tempo': 150,
+}), chord([60, 116, 117], 0, ms(400)));
 // A custom table from a made-up spectrum.
 {
   const rnd = seeded(77);
