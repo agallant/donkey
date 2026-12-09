@@ -13,10 +13,12 @@
     "test": "vitest run",
     "levels": "rolldown tools/levels.ts --file node_modules/.cache/levels.mjs --format esm --platform node && node node_modules/.cache/levels.mjs",
     "plugin:spec": "rolldown tools/plugin-spec.ts --file node_modules/.cache/plugin-spec.mjs --format esm --platform node && node node_modules/.cache/plugin-spec.mjs",
-    "plugin:golden": "rolldown tools/golden.ts --file node_modules/.cache/golden.mjs --format esm --platform node && node node_modules/.cache/golden.mjs"
+    "plugin:golden": "rolldown tools/golden.ts --file node_modules/.cache/golden.mjs --format esm --platform node && node node_modules/.cache/golden.mjs",
+    "plugin:fx-golden": "rolldown tools/fx-golden-page.ts --file node_modules/.cache/fx-golden-page.js --format iife && rolldown tools/fx-golden.ts --file node_modules/.cache/fx-golden.mjs --format esm --platform node && node node_modules/.cache/fx-golden.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "playwright-core": "1.65.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
