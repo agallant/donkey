@@ -1,0 +1,13 @@
+[package]
+name = "donkey-dsp"
+description = "Donkey's sound engine: a native port of src/dsp, kept in step with it by golden tests."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

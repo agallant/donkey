@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["dsp"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Tests compare against the TypeScript engine sample by sample; optimise them so they run quickly.
+[profile.test]
+opt-level = 3

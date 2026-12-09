@@ -1,0 +1,60 @@
+# Plugin: checks the native plugin's sound engine (plugin/) against the web app's on each desktop
+# platform. The TypeScript engine renders reference audio and the Rust port must match it sample
+# by sample.
+name: Plugin
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dsp:
+    name: Sound engine (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: setup
+        uses: $/.github/actions/setup
+
+      - name: Generated parameter code is current
+        if: runner.os == 'Linux'
+        run: |
+          npm run plugin:spec
+          git diff --exit-code -- plugin/dsp/src/generated.rs || {
+            echo "::error::plugin/dsp/src/generated.rs is out of date: run npm run plugin:spec and commit it."
+            exit 1
+          }
+
+      - name: Render reference audio
+        run: npm run plugin:golden
+
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Test
+        working-directory: plugin
+        run: |
+          export GOLDEN_REQUIRED=1
+          cargo test --release --locked
