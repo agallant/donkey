@@ -31,12 +31,13 @@ pub struct Direct {
 
 /// Gives a voice that just started (or moved to another key) its channel's expression, and the
 /// key's own where it has any.
-pub fn prime(ctx: &Ctx, v: &mut Voice, channel: i32, note: i32) {
+/// `key` is the key it plays for: an arp note a step transposed follows the key it comes from.
+pub fn prime(ctx: &Ctx, v: &mut Voice, channel: i32, key: i32) {
     let e = &ctx.chan_expr[if (1..=16).contains(&channel) { channel as usize } else { 0 }];
     v.expr_bend = e[0];
     v.expr_pressure = e[1];
     v.expr_slide = e[2];
-    let k = channel * 128 + note;
+    let k = channel * 128 + key;
     if (0..ctx.key_expr.len() as i32).contains(&k) {
         let [b, p, s] = ctx.key_expr[k as usize];
         if !b.is_nan() {
@@ -172,7 +173,7 @@ impl Allocator {
         v.source = source;
         v.key = key;
         v.group = POLY;
-        prime(ctx, v, channel, note);
+        prime(ctx, v, channel, key);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -198,7 +199,7 @@ impl Allocator {
         v.source = source;
         v.key = key;
         v.group = group;
-        prime(ctx, v, channel, note);
+        prime(ctx, v, channel, key);
     }
 
     fn steal(&self, start: usize, end: usize) -> usize {
@@ -233,8 +234,23 @@ impl Allocator {
         self.sync_all(ctx);
     }
 
-    pub fn sounding(&self, note: i32, channel: i32) -> bool {
-        self.stack.iter().any(|h| h.note == note && h.channel == channel) || self.voices.iter().any(|v| v.gate && v.note == note && v.channel == channel)
+    /// Whether anything is sounding or held for this key (whatever pitch an arp step moved it to).
+    pub fn sounding(&self, key: i32, channel: i32) -> bool {
+        self.stack.iter().any(|h| h.key == key && h.channel == channel) || self.voices.iter().any(|v| v.gate && v.key == key && v.channel == channel)
+    }
+
+    /// A tied arp note carries on for another key: the voice and its stack entries play for that key now.
+    pub fn adopt(&mut self, note: i32, channel: i32, source: Source, key: i32) {
+        for h in self.stack.iter_mut() {
+            if h.note == note && h.channel == channel && h.source == source {
+                h.key = key;
+            }
+        }
+        for v in self.voices.iter_mut() {
+            if v.gate && v.note == note && v.channel == channel && v.source == source {
+                v.key = key;
+            }
+        }
     }
 
     pub fn held_direct(&self, out: &mut Vec<Direct>) {
@@ -371,7 +387,7 @@ impl Allocator {
         let v = &mut self.voices[vi];
         if v.note != top.note || v.channel != top.channel {
             v.retarget(&ctx.tuning, top.note, top.velocity, mask, top.channel);
-            prime(ctx, v, top.channel, top.note);
+            prime(ctx, v, top.channel, top.key);
             self.last_note = top.note;
         } else {
             v.part_mask = mask;

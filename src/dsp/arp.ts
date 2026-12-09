@@ -35,14 +35,18 @@ export interface ArpSettings {
 
 export interface ArpOutput {
   /** `channel` is the MIDI channel the key came from (0 when it didn't come from MIDI). */
-  on(note: number, velocity: number, channel?: number): void;
+  on(note: number, velocity: number, channel?: number, key?: number): void;
   off(note: number, channel?: number): void;
+  /** A tied note carries on for another key (`key` is the held key a note comes from; a step can transpose it). */
+  adopt?(note: number, channel: number, key: number): void;
 }
 
 interface Held {
   note: number;
   velocity: number;
   channel: number;
+  /** The key this note comes from: `note` itself for a held key; an octave copy or a step's transposition keeps its key's. */
+  key: number;
 }
 
 /** A key's identity: the same note on two MIDI channels is two keys. */
@@ -72,7 +76,7 @@ export class Arp {
   private repeats = 0;
   private repeatLen = 0;
   private repeatGate = 0;
-  private repeatNotes: { note: number; velocity: number; channel: number }[] = [];
+  private repeatNotes: Held[] = [];
   /** Notes held through the step boundary by a tie. */
   private tied = false;
   private running = false;
@@ -90,7 +94,7 @@ export class Arp {
     const existing = this.held.find((h) => h.note === note && h.channel === channel);
     // Pressing a latched note again refreshes its velocity but keeps its place in the order.
     if (existing) existing.velocity = velocity;
-    else this.held.push({ note, velocity, channel });
+    else this.held.push({ note, velocity, channel, key: note });
     this.cache = null;
   }
 
@@ -135,7 +139,7 @@ export class Arp {
     const key = `${mode}:${octaves}`;
     if (this.cache && this.cacheKey === key) return this.cache;
     const all: Held[] = [];
-    for (let o = 0; o < octaves; o++) for (const h of this.held) all.push({ note: h.note + 12 * o, velocity: h.velocity, channel: h.channel });
+    for (let o = 0; o < octaves; o++) for (const h of this.held) all.push({ note: h.note + 12 * o, velocity: h.velocity, channel: h.channel, key: h.key });
     let seq: Held[];
     if (mode === ArpMode.played) {
       // Press order, repeated an octave up for each extra octave.
@@ -191,7 +195,7 @@ export class Arp {
         for (const n of this.sounding) out.off(n.note, n.channel);
         this.sounding = [];
         for (const h of this.repeatNotes) {
-          out.on(h.note, h.velocity, h.channel);
+          out.on(h.note, h.velocity, h.channel, h.key);
           this.sounding.push({ note: h.note, channel: h.channel });
         }
         this.toNext = this.repeatLen;
@@ -249,27 +253,27 @@ export class Arp {
     if (prob < 1 && this.rnd() >= prob) return rest();
     const tr = s.stepTranspose[ps];
     const accent = s.stepVelocity[ps];
-    const notes: { note: number; velocity: number; channel: number }[] = [];
-    const add = (note: number, velocity: number, channel: number) => {
+    const notes: Held[] = [];
+    const add = (note: number, velocity: number, channel: number, key: number) => {
       // A step at zero velocity plays silently: it still uses its note (unlike a rest).
       if (accent <= 0) return;
       const n = Math.max(0, Math.min(127, note + tr));
       // Keys that land on the same note (at the edge of the range) play it once, as do its ratchets.
       if (notes.some((x) => x.note === n && x.channel === channel)) return;
-      notes.push({ note: n, velocity: Math.max(0.01, velocity * accent), channel });
+      notes.push({ note: n, velocity: Math.max(0.01, velocity * accent), channel, key });
     };
     if (s.mode === ArpMode.chord) {
-      for (let o = 0; o < s.octaves; o++) for (const h of this.held) add(h.note + 12 * o, h.velocity, h.channel);
+      for (let o = 0; o < s.octaves; o++) for (const h of this.held) add(h.note + 12 * o, h.velocity, h.channel, h.key);
     } else if (s.mode === ArpMode.seq) {
       // Step sequencer: every step is relative to the lowest held key.
       const root = this.held.reduce((a, b) => (b.note < a.note ? b : a), this.held[0]);
-      add(root.note, root.velocity, root.channel);
+      add(root.note, root.velocity, root.channel, root.key);
     } else {
       const seq = this.sequence(s.mode, s.octaves);
       if (seq.length === 0) return rest();
       const h = s.mode === ArpMode.random ? seq[Math.floor(this.rnd() * seq.length)] : seq[this.seqIndex % seq.length];
       this.seqIndex++;
-      add(h.note, h.velocity, h.channel);
+      add(h.note, h.velocity, h.channel, h.key);
     }
     const tie = Boolean(s.stepTie?.[ps]) && notes.length > 0;
     // Tied notes carry over when the next step plays the same pitch; anything else is released.
@@ -277,8 +281,11 @@ export class Arp {
     this.release(out, keep);
     for (const n of notes) {
       if (!this.sounding.some((s) => s.note === n.note && s.channel === n.channel)) {
-        out.on(n.note, n.velocity, n.channel);
+        out.on(n.note, n.velocity, n.channel, n.key);
         this.sounding.push({ note: n.note, channel: n.channel });
+      } else {
+        // Still sounding: a tied note, which carries on for the key this step plays it for.
+        out.adopt?.(n.note, n.channel, n.key);
       }
     }
     this.repeatNotes = notes;

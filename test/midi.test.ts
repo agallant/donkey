@@ -351,6 +351,34 @@ describe('expression in the synth', () => {
     expect(s.voices.filter((x) => x.active).every((x) => x.exprBend === -1)).toBe(true);
   });
 
+  it('a key\'s expression follows its arp notes a step transposed', () => {
+    const s = makeSynth({ ...BASIC, 'arp.mode': ArpMode.up, 'arp.steps': 1, 'arp.s1.tr': 12 });
+    s.noteOn(60, 1, 2);
+    s.expression('bend', 2, 0.5, 60);
+    render(s, 0.05);
+    const v = s.voices.find((x) => x.active && x.note === 72)!;
+    expect(v.exprBend).toBe(0.5); // started with key 60's bend, not key 72's (none)
+    s.expression('slide', 2, 0.3, 60);
+    expect(v.exprSlide).toBe(0.3); // and moves with it
+    s.expression('slide', 2, 0.9, 72);
+    expect(v.exprSlide).toBe(0.3); // key 72 is another key
+  });
+
+  it('a tied arp note carries on for the key of the step it ties into', () => {
+    // Step 1 plays key 60 up an octave and ties into step 2, which plays key 72: the same pitch.
+    const s = makeSynth({ ...BASIC, 'arp.mode': ArpMode.up, 'arp.steps': 2, 'arp.s1.tr': 12, 'arp.s1.tie': 1 });
+    s.noteOn(60, 1, 2);
+    s.noteOn(72, 1, 2);
+    render(s, 0.05);
+    const v = s.voices.find((x) => x.active && x.note === 72)!;
+    expect(v.key).toBe(60);
+    render(s, 0.1); // into step 2 (a step is 0.125 s), before its gate ends
+    expect(v.active && v.gate && v.note === 72).toBe(true);
+    expect(v.key).toBe(72);
+    s.expression('bend', 2, -0.5, 72);
+    expect(v.exprBend).toBe(-0.5);
+  });
+
   it('a latched arp key let go between steps keeps its own pitch and slide', () => {
     const s = makeSynth({ ...BASIC, 'arp.mode': ArpMode.up, 'arp.latch': 1 });
     s.noteOn(60, 1, 2);

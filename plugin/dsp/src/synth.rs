@@ -159,6 +159,9 @@ impl ArpHost for Host<'_> {
     fn off(&mut self, note: i32, channel: i32) {
         self.alloc.stop(self.ctx, note, channel, Some(self.source));
     }
+    fn adopt(&mut self, note: i32, channel: i32, key: i32) {
+        self.alloc.adopt(note, channel, self.source, key);
+    }
     fn on_cycle(&mut self, first: bool, s: &mut ArpSettings) {
         let Some(chain) = self.chain.as_deref_mut() else { return };
         let params = &self.ctx.params;
@@ -558,7 +561,8 @@ impl Synth {
             }
         }
         for voice in self.alloc.voices.iter_mut() {
-            if !voice.active || voice.channel != channel || (note >= 0 && voice.note != note) {
+            // A note follows its key, whatever pitch an arp step moved it to.
+            if !voice.active || voice.channel != channel || (note >= 0 && voice.key != note) {
                 continue;
             }
             match kind {
@@ -750,5 +754,27 @@ mod tests {
             s.choke(second, 2);
             assert!(sounding(&s).is_empty());
         }
+    }
+
+    #[test]
+    fn a_tied_arp_note_is_choked_with_the_key_it_carries_on_for() {
+        // Step 1 plays key 60 up an octave and ties into step 2, which plays key 72: the same pitch.
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.arp.mode, arp_mode::UP as f64);
+        s.set_param(P.arp.steps, 2.0);
+        s.set_param(P.arp.step[0].tr, 12.0);
+        s.set_param(P.arp.step[0].tie, 1.0);
+        s.note_on(60, 1.0, 2);
+        s.note_on(72, 1.0, 2);
+        for _ in 0..(7_500 / BLOCK) {
+            s.process(&mut l, &mut r, BLOCK, None); // into step 2
+        }
+        let keys: Vec<(i32, i32)> = s.alloc.voices.iter().filter(|v| v.gate).map(|v| (v.note, v.key)).collect();
+        assert_eq!(keys, [(72, 72)]);
+        s.choke(72, 2);
+        assert!(sounding(&s).is_empty());
+        s.note_off(60, 2);
+        assert!(s.alloc.voices.iter().all(|v| !v.gate));
     }
 }

@@ -81,7 +81,11 @@ export class Synth implements AllocHost {
     onCycle: (first) => this.onArpCycle(first),
   };
   // The arp ends only the notes it started, on the channel they came from.
-  private arpOut: ArpOutput = { on: (n, v, ch = 0) => this.play(n, v, 'arp', ch), off: (n, ch = 0) => this.stop(n, ch, 'arp') };
+  private arpOut: ArpOutput = {
+    on: (n, v, ch = 0, key = n) => this.play(n, v, 'arp', ch, key),
+    off: (n, ch = 0) => this.stop(n, ch, 'arp'),
+    adopt: (n, ch, key) => this.alloc.adopt(n, ch, 'arp', key),
+  };
   /** One arp per part, for parts on their own arp. */
   private partArps: Arp[] = [];
   private partArpSettings: ArpSettings[] = [];
@@ -101,7 +105,11 @@ export class Synth implements AllocHost {
     for (let q = 0; q < PART_COUNT; q++) {
       const src: NoteSource = `part${q}`;
       this.partArps.push(new Arp(rnd));
-      this.partArpOut.push({ on: (n, v, ch = 0) => this.play(n, v, src, ch), off: (n, ch = 0) => this.stop(n, ch, src) });
+      this.partArpOut.push({
+        on: (n, v, ch = 0, key = n) => this.play(n, v, src, ch, key),
+        off: (n, ch = 0) => this.stop(n, ch, src),
+        adopt: (n, ch, key) => this.alloc.adopt(n, ch, src, key),
+      });
       this.partArpSettings.push({
         mode: ArpMode.up,
         beats: 0.25,
@@ -347,21 +355,25 @@ export class Synth implements AllocHost {
     return n;
   }
 
-  /** A voice starting on a key takes its channel's current expression, and the key's own where it has any (poly aftertouch, per-note expression). */
-  prime(v: Voice, channel: number, note: number): void {
+  /**
+   * A voice starting on a key takes its channel's current expression, and the key's own where it
+   * has any (poly aftertouch, per-note expression). `key` is the key it plays for: an arp note a
+   * step transposed follows the key it comes from.
+   */
+  prime(v: Voice, channel: number, key: number): void {
     const e = this.chanExpr[channel >= 1 && channel <= 16 ? channel : 0];
     v.exprBend = e.bend;
     v.exprPressure = e.pressure;
     v.exprSlide = e.slide;
-    const k = this.keyExpr.get(channel * 128 + note);
+    const k = this.keyExpr.get(channel * 128 + key);
     if (k?.bend !== undefined) v.exprBend = k.bend;
     if (k?.pressure !== undefined) v.exprPressure = k.pressure;
     if (k?.slide !== undefined) v.exprSlide = k.slide;
   }
 
   /** Starts a note on the voice layer (after the arpeggiator). */
-  private play(note: number, velocity: number, source: NoteSource = 'arp', channel = 0): void {
-    this.alloc.play(note, velocity, source, channel, this.partMask(note, source, channel));
+  private play(note: number, velocity: number, source: NoteSource = 'arp', channel = 0, key = note): void {
+    this.alloc.play(note, velocity, source, channel, this.partMask(note, source, channel), key);
   }
 
   /**
@@ -387,7 +399,8 @@ export class Synth implements AllocHost {
       this.keyExpr.set(k, e);
     }
     for (const voice of this.voices) {
-      if (!voice.active || voice.channel !== channel || (note >= 0 && voice.note !== note)) continue;
+      // A note follows its key, whatever pitch an arp step moved it to.
+      if (!voice.active || voice.channel !== channel || (note >= 0 && voice.key !== note)) continue;
       if (kind === 'bend') voice.exprBend = v;
       else if (kind === 'pressure') voice.exprPressure = v;
       else voice.exprSlide = v;

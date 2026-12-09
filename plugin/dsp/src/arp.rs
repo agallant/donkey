@@ -63,6 +63,8 @@ pub trait ArpHost {
     /// `key` is the held key the note comes from (a step can transpose it).
     fn on(&mut self, note: i32, velocity: f64, channel: i32, key: i32);
     fn off(&mut self, note: i32, channel: i32);
+    /// A tied note carries on for another key.
+    fn adopt(&mut self, _note: i32, _channel: i32, _key: i32) {}
     /// A new pass through the pattern is about to start (`first` for the first after starting).
     fn on_cycle(&mut self, _first: bool, _s: &mut ArpSettings) {}
     fn rng(&mut self) -> &mut Rng;
@@ -409,10 +411,14 @@ impl Arp {
             }
         }
         self.release(out);
-        for n in &notes {
+        for (i, n) in notes.iter().enumerate() {
             if !self.sounding.iter().any(|s| s.note == n.note && s.channel == n.channel) {
                 out.on(n.note, n.velocity, n.channel, n.key);
                 self.sounding.push(Sounding { note: n.note, channel: n.channel });
+            } else if notes.iter().position(|x| x.note == n.note && x.channel == n.channel) == Some(i) {
+                // Still sounding from before this step: a tied note, which carries on for the
+                // key this step plays it for (the first that lands on it).
+                out.adopt(n.note, n.channel, n.key);
             }
         }
         let played = !notes.is_empty();

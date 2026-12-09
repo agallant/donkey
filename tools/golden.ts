@@ -189,6 +189,17 @@ add('per-note expression on a latched arp key', ms(700), values({ 'arp.mode': 1,
   { at: 0, t: 'expr', k: 2, ch: 2, v: 0.7, note: 60 },
   { at: ms(90), t: 'off', note: 60, ch: 2 },
 ]);
+add('per-note expression follows transposed and tied arp notes', ms(700), values({ 'arp.mode': 1, 'arp.steps': 2, 'arp.s1.tr': 12, 'arp.s1.tie': 1, 'mod1.src': 26, 'mod1.dst': 30, 'mod1.amt': 0.5, 'f1.cutoff': 500 }), [
+  // Key 60's notes sound an octave up and take its bend; tied into a step of key 72, the note
+  // follows key 72 from then on.
+  { at: 0, t: 'on', note: 60, vel: 0.8, ch: 2 },
+  { at: 0, t: 'expr', k: 0, ch: 2, v: 0.5, note: 60 },
+  { at: 0, t: 'on', note: 72, vel: 0.8, ch: 2 },
+  { at: ms(160), t: 'expr', k: 2, ch: 2, v: 0.6, note: 72 },
+  { at: ms(200), t: 'expr', k: 0, ch: 2, v: -0.5, note: 60 },
+  { at: ms(500), t: 'off', note: 60, ch: 2 },
+  { at: ms(500), t: 'off', note: 72, ch: 2 },
+]);
 add('microtuning', ms(400), values({}), [
   { at: 0, t: 'tuning', pitches: Array.from(tuningTable(SCALES[0], 2)) },
   ...chord([60, 64, 67, 71], 0, ms(150)),
