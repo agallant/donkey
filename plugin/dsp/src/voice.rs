@@ -759,7 +759,8 @@ impl Voice {
         let mut a1 = self.amp_env[0] as f64 * amp_gain;
         let mut seg_end = seg;
         for i in 0..n {
-            if (i + 1) as f64 > seg_end && k < AMP_STEPS - 1 {
+            // Every segment the sample is past (one at most in a 32-frame block; all of them in a one-frame tail).
+            while (i + 1) as f64 > seg_end && k < AMP_STEPS - 1 {
                 a0 = a1;
                 k += 1;
                 a1 = self.amp_env[k] as f64 * amp_gain;

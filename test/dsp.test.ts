@@ -189,6 +189,19 @@ describe('arpeggiator', () => {
     ]);
   });
 
+  it('plays keys that transpose onto the same note once, in every ratchet', () => {
+    const a = new Arp();
+    const played: number[] = [];
+    const out = { on: (n: number) => played.push(n), off: () => undefined };
+    a.keyDown(116, 1, false);
+    a.keyDown(117, 1, false);
+    a.keyDown(60, 1, false);
+    // One chord step up an octave, ratcheted twice: 116 and 117 both land on 127.
+    const step = { ...settings, mode: ArpMode.chord, steps: 1, stepOn: [1], stepTranspose: [12], stepVelocity: [1], stepRatchet: [2] };
+    a.process(Math.round(48000 * 0.12), 48000, step, out);
+    expect(played).toEqual([127, 72, 127, 72]);
+  });
+
   it('keeps a zero-velocity step silent without turning it into a rest', () => {
     const a = new Arp();
     const played: number[] = [];

@@ -210,13 +210,59 @@ describe('parts', () => {
       expect(new Set(notes)).toEqual(new Set([64]));
     });
 
-    it('in mono, switching the arp on brings back the direct key that is still held', () => {
+    it('switching the shared arp on starts it on the keys already held on its parts', () => {
+      const s = makeSynth({ ...two, 'part1.hi': 59, 'part2.lo': 60, 'part1.arp': 0, 'part2.arp': 1, 'global.tempo': 240 });
+      const notes: number[] = [];
+      const play = (s as unknown as { play: (n: number, v: number, src: string, ch: number) => void }).play.bind(s);
+      (s as unknown as { play: typeof play }).play = (n, v, src, ch) => {
+        if (src === 'arp') notes.push(n);
+        play(n, v, src, ch);
+      };
+      s.noteOn(48, 1);
+      s.noteOn(72, 1);
+      render(s, 0.05);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'arp.mode'), ArpMode.up);
+      render(s, 0.5);
+      expect(notes.length).toBeGreaterThan(1);
+      expect(new Set(notes)).toEqual(new Set([72]));
+      // The direct part keeps its own key.
+      expect(s.voices.some((v) => v.gate && v.note === 48 && v.partMask === 0b01)).toBe(true);
+    });
+
+    it('a held key outside the range a part now has stays out of the arp it switches to', () => {
+      const s = makeSynth({ ...BASIC, 'part1.pat': PATTERN_NAMES.indexOf('Straight Up'), 'global.tempo': 240 });
+      s.noteOn(48, 1);
+      s.noteOn(64, 1);
+      render(s, 0.05);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'part1.lo'), 60);
+      s.setParam(PARAMS.findIndex((d) => d.id === 'part1.arp'), 2);
+      const notes = new Set<number>();
+      let steps = 0;
+      render(s, 1, () => {
+        for (const v of s.voices) if (v.gate && v.source === 'part0') notes.add(v.note);
+        steps++;
+      });
+      expect(steps).toBeGreaterThan(0);
+      expect(notes).toEqual(new Set([64]));
+      // The arp holds only 64, so no step goes to a key the part no longer plays.
+      const arp = (s as unknown as { partArps: Arp[] }).partArps[0];
+      expect(arp.sequence(ArpMode.up, 1).map((h) => h.note)).toEqual([64]);
+    });
+
+    it('in mono, switching the arp on hands it the held key, and the direct key comes back after', () => {
       const s = makeSynth({ ...two, 'part1.hi': 59, 'part2.lo': 60, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1 });
       s.noteOn(48, 1);
       s.noteOn(72, 1);
       render(s, 0.05);
       s.setParam(PARAMS.findIndex((d) => d.id === 'arp.mode'), ArpMode.up);
       render(s, 0.05);
+      // The arp picked up the key still held on its part and plays it on the one mono voice.
+      expect(s.voices[0].gate).toBe(true);
+      expect(s.voices[0].note).toBe(72);
+      expect(s.voices[0].partMask).toBe(0b10);
+      expect(s.alloc.check()).toEqual([]);
+      s.noteOff(72);
+      render(s, 1);
       expect(s.voices[0].gate).toBe(true);
       expect(s.voices[0].note).toBe(48);
       expect(s.voices[0].partMask).toBe(0b01);

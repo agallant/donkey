@@ -173,7 +173,7 @@ export class Synth implements AllocHost {
       if (v === ArpMode.off) this.arp.clear(this.arpOut);
       // Turning the arp on: the arpeggiated parts hand their held keys over to the arp, so they
       // stop playing them directly. Parts that aren't arpeggiated keep sounding the held keys.
-      else if (prev === ArpMode.off) this.releaseDirect(this.arpedParts());
+      else if (prev === ArpMode.off) this.handOverDirect(this.arpedParts());
     }
     if (index === P.voiceCount && v < prev) {
       this.alloc.shrink();
@@ -314,10 +314,12 @@ export class Synth implements AllocHost {
       for (let q = 0; q < PART_COUNT; q++) {
         if ((mask & h.partMask & (1 << q)) === 0) continue;
         const src = this.partSource(q);
+        // Only a key the part would take from its arp now (its range, channel and mute as they are).
+        if (src === 'direct' || (this.partMask(h.note, src, h.channel) & (1 << q)) === 0) continue;
         if (src === 'arp') {
           this.arp.keyDown(h.note, h.velocity, this.params[P.arp.latch] > 0.5, h.channel);
           this.alloc.joinShared(h.note, h.channel, q);
-        } else if (src !== 'direct') this.partArps[q].keyDown(h.note, h.velocity, this.params[P.part[q].latch] > 0.5, h.channel);
+        } else this.partArps[q].keyDown(h.note, h.velocity, this.params[P.part[q].latch] > 0.5, h.channel);
       }
     }
   }

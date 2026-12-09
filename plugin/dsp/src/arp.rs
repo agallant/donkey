@@ -335,8 +335,12 @@ impl Arp {
             if accent <= 0.0 {
                 return;
             }
-            let n = (note as f64 + tr).min(127.0).max(0.0);
-            notes.push(Held { note: n as i32, velocity: (velocity * accent).max(0.01), channel });
+            let n = (note as f64 + tr).min(127.0).max(0.0) as i32;
+            // Keys that land on the same note (at the edge of the range) play it once, as do its ratchets.
+            if notes.iter().any(|x| x.note == n && x.channel == channel) {
+                return;
+            }
+            notes.push(Held { note: n, velocity: (velocity * accent).max(0.01), channel });
         };
         if s.mode == mode::CHORD {
             for o in 0..s.octaves {

@@ -313,7 +313,7 @@ impl Synth {
                 self.arp.clear(&mut h);
             } else if prev as usize == arp_mode::OFF {
                 let m = self.arped_parts();
-                self.alloc.drop_parts(&mut self.ctx, m);
+                self.hand_over_direct(m);
             }
         }
         if index == P.voice_count && v < prev {
@@ -452,7 +452,12 @@ impl Synth {
                 if mask & h.part_mask & (1 << q) == 0 {
                     continue;
                 }
-                match part_source(&self.ctx.params, q) {
+                let src = part_source(&self.ctx.params, q);
+                // Only a key the part would take from its arp now (its range, channel and mute as they are).
+                if src == Source::Direct || part_mask(&self.ctx, h.note, src, h.channel) & (1 << q) == 0 {
+                    continue;
+                }
+                match src {
                     Source::Arp => {
                         self.arp.key_down(h.note, h.velocity, self.ctx.params[P.arp.latch] > 0.5, h.channel);
                         self.alloc.join_shared(&mut self.ctx, h.note, h.channel, q);
