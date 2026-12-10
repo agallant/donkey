@@ -13,6 +13,7 @@ import { knob } from './ui/controls';
 import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
 import { loadGuardSetting, performancePanel } from './ui/performance';
+import { downloadPanel } from './ui/download';
 import { type TuningSetting, loadTuningSetting, tuningPanel, tuningPitches } from './ui/tuning';
 import { learnBar, learnPanel } from './ui/learnbar';
 import { MidiLearn } from './ui/midilearn';
@@ -675,6 +676,7 @@ function buildAbout(
       tuningPanel(setTuning, initial.tuning),
       h('h3', { class: 'sheet-sub' }, 'Performance'),
       performancePanel(setGuard, initial.guard),
+      downloadPanel(),
       h('h3', { class: 'sheet-sub web-only' }, 'Install & offline'),
       h('p', { class: 'web-only' }, 'Add Donkey to your home screen (Share → Add to Home Screen on iPhone and iPad; Install app in Chrome). It then works offline. Your presets live on this device: use Export in the preset browser to back them up.'),
       h('p', { class: 'web-only' }, 'On iPhone, sound plays even with the silent switch on in recent iOS versions; if you hear nothing, check the volume and the switch.'),

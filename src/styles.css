@@ -1395,3 +1395,8 @@ a.btn {
 .in-plugin .web-only {
   display: none;
 }
+
+/* Links in the About sheet's plugin section. */
+.download a:not(.btn) {
+  color: var(--accent);
+}

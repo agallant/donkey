@@ -4,8 +4,12 @@ A polyphonic wavetable synthesizer that runs in the browser, built for phones an
 (and fine on a desktop). Its architecture takes after big modular soft synths: morphing
 wavetable oscillators, multimode filters, plenty of envelopes and LFOs, and a modulation matrix
 that ties them together. No server, no account: everything runs and stays on your device.
+It's also a **plugin for your DAW** (VST3, CLAP and, on macOS, Audio Unit), with the same sound
+engine and the same interface.
 
-**Play it:** https://agallant.github.io/donkey/
+**Play it:** https://agallant.github.io/donkey/ ·
+**Get the plugin:** https://github.com/agallant/donkey/releases/latest (or **Download plugin** in
+the app's About screen)
 
 ## What's in it
 
@@ -83,6 +87,23 @@ Open the link on your phone or tablet, then:
 After the first visit it works offline. Presets you save live in the browser's storage on that
 device; use **Export my presets** in the preset browser to keep a backup (Safari can clear
 storage for sites that aren't on the home screen).
+
+### As a plugin
+
+Download the zip for your system from the
+[latest release](https://github.com/agallant/donkey/releases/latest): macOS (Apple silicon and
+Intel, macOS 11 or later with Safari 15.4 or later), Windows 10 or later, or Linux (x86-64). `INSTALL.txt` inside says which folder each format goes in.
+
+- **macOS:** Audio Unit (Logic, GarageBand), VST3 and CLAP. The plugin isn't notarized by Apple,
+  so run the one-line `xattr` command from `INSTALL.txt` once after copying it, or macOS won't
+  open it.
+- **Windows:** VST3 and CLAP. The download isn't code-signed, so Windows may warn about it. The
+  window needs the WebView2 Runtime, which up-to-date Windows includes.
+- **Linux:** VST3 and CLAP, without a window: the synth settings are parameters in the host's
+  own editor (custom wavetables are kept with the project but can't be edited there).
+
+Every setting is a host parameter you can automate, and patches load and save with the project.
+How it's built and how it plays: [plugin/README.md](plugin/README.md).
 
 ## Develop
 
