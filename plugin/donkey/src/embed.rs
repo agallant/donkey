@@ -8,7 +8,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -57,8 +57,10 @@ fn program() -> Option<PathBuf> {
         return Some(path);
     }
     std::fs::create_dir_all(&dir).ok()?;
-    // Written whole, then renamed: another instance may be starting it.
-    let tmp = dir.join(format!(".donkey-webview-{}", std::process::id()));
+    // Written whole, then renamed: another instance may be starting it, or writing it too (its
+    // own file, then: a rename replaces the other's whole).
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let tmp = dir.join(format!(".donkey-webview-{}-{}", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
     let write = || -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o755).open(&tmp)?;
@@ -70,7 +72,8 @@ fn program() -> Option<PathBuf> {
         Ok(()) => Some(path),
         Err(_) => {
             let _ = std::fs::remove_file(&tmp);
-            None
+            // Written meanwhile by another instance?
+            std::fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64).then_some(path)
         }
     }
 }

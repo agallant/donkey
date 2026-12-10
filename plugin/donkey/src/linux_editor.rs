@@ -33,8 +33,9 @@ struct Page {
     /// The host kept its window's size when asked to fit the interface: it shows there when the
     /// window opens next (the host asks for the size then).
     refused: AtomicBool,
-    /// What the page was last told about the window (whether it works here, whether it's on).
-    told: Mutex<Option<(bool, bool)>>,
+    /// What the page was last told about the window (whether it works here, whether it's chosen,
+    /// whether it waits for the window to open again).
+    told: Mutex<Option<(bool, bool, bool)>>,
 }
 
 impl Page {
@@ -67,8 +68,17 @@ impl Page {
         self.host().is_some_and(|h| h.request_resize())
     }
 
-    fn embed_status(&self) -> (bool, bool) {
-        (embed::checked() == Some(true), self.embedded.load(Ordering::Acquire))
+    fn embed_status(&self) -> (bool, bool, bool) {
+        let refused = self.refused.load(Ordering::Acquire);
+        (embed::checked() == Some(true), self.embedded.load(Ordering::Acquire) || refused, refused)
+    }
+
+    /// Tells the page how things stand (and remembers that it has).
+    fn embed_message(&self, now: (bool, bool, bool)) -> String {
+        if let Ok(mut told) = self.told.lock() {
+            *told = Some(now);
+        }
+        serde_json::json!({ "t": "embed", "ok": now.0, "on": now.1, "reopen": now.2 }).to_string()
     }
 }
 
@@ -93,7 +103,8 @@ impl Handler for Page {
     fn message(&self, text: &str) -> Vec<String> {
         if let Ok(ToEditor::Embed { on }) = serde_json::from_str::<ToEditor>(text) {
             self.set_embedded(on);
-            return Vec::new();
+            // How it went (the host may have kept its window's size).
+            return vec![self.embed_message(self.embed_status())];
         }
         let Some(host) = self.host() else { return Vec::new() };
         let mut out = self.bridge.handle(text, &(&*self.bridge.params, &*host));
@@ -101,18 +112,15 @@ impl Handler for Page {
         // the panel), with its next message.
         let ready = serde_json::from_str::<Kind>(text).is_ok_and(|k| k.t == "ready");
         let now = self.embed_status();
-        if let Ok(mut told) = self.told.lock() {
-            if ready || *told != Some(now) {
-                *told = Some(now);
-                out.push(serde_json::json!({ "t": "embed", "ok": now.0, "on": now.1 }).to_string());
-            }
+        if ready || self.told.lock().is_ok_and(|t| *t != Some(now)) {
+            out.push(self.embed_message(now));
         }
         out
     }
 
     fn info(&self) -> String {
-        let (ok, on) = self.embed_status();
-        serde_json::json!({ "embed": { "ok": ok, "on": on } }).to_string()
+        let (ok, on, reopen) = self.embed_status();
+        serde_json::json!({ "embed": { "ok": ok, "on": on, "reopen": reopen } }).to_string()
     }
 
     fn closed(&self, replaced: bool) {

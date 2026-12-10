@@ -289,11 +289,13 @@ describe('plugin bridge over a WebSocket (Linux: the app in the browser)', () =>
     const ws = FakeSocket.last!;
     ws.open();
     ws.onmessage!({ data: JSON.stringify(init()) });
-    ws.onmessage!({ data: JSON.stringify({ t: 'embed', ok: false, on: false }) });
-    expect(told).toBe(0);
     ws.onmessage!({ data: JSON.stringify({ t: 'embed', ok: true, on: false }) });
     expect(told).toBe(1);
-    expect(pluginInfo()?.embed).toEqual({ ok: true, on: false });
+    expect(pluginInfo()?.embed).toEqual({ ok: true, on: false, reopen: false });
+    // The answer to a choice made here, even one that changes nothing shown so far.
+    ws.onmessage!({ data: JSON.stringify({ t: 'embed', ok: true, on: true, reopen: true }) });
+    expect(told).toBe(2);
+    expect(pluginInfo()?.embed).toEqual({ ok: true, on: true, reopen: true });
     pluginEvents.onEmbed = null;
   });
 
@@ -325,5 +327,8 @@ describe('plugin window choice (Linux)', () => {
     sel.value = 'browser';
     sel.listeners.change();
     expect(sent).toContainEqual({ t: 'embed', on: false });
+    // The DAW kept its window's size: the section says what to do.
+    const waiting = pluginWindowPanel({ version: 't', ws: true, embed: { ok: true, on: true, reopen: true } }) as unknown as { children: { tag: string; children: unknown[] }[] };
+    expect(String(waiting.children.find((c) => c.tag === 'p')!.children[0])).toContain('open it again');
   });
 });

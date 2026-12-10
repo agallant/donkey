@@ -33,6 +33,12 @@ export function pluginWindowPanel(info = pluginInfo()): HTMLElement | null {
     { class: 'midi-settings' },
     h('label', { for: 'plugin-window' }, 'Show the interface in'),
     sel,
-    h('p', { class: 'hint' }, 'It switches right away, and the choice is kept on this computer for every project.'),
+    h(
+      'p',
+      { class: 'hint' },
+      embed.reopen
+        ? 'Your DAW kept its window’s size: close Donkey’s window there and open it again to show the interface in it.'
+        : 'It switches right away, and the choice is kept on this computer for every project.',
+    ),
   );
 }

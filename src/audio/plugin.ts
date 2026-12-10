@@ -18,11 +18,19 @@ interface PluginInfo {
   version: string;
   /** In the user's browser (Linux): the page talks to the plugin over a WebSocket. */
   ws?: boolean;
-  /**
-   * Linux: whether the interface can be shown in the DAW's own window here (`ok`: the plugin has
-   * checked that its window helper runs) and whether the user has chosen that (`on`).
-   */
-  embed?: { ok: boolean; on: boolean };
+  /** Linux: the DAW's own window as the interface's place. */
+  embed?: PluginEmbed;
+}
+
+/**
+ * Linux: whether the interface can be shown in the DAW's own window here (`ok`: the plugin has
+ * checked that its window helper runs), whether the user has chosen that (`on`), and whether it
+ * waits for that window to be opened again (`reopen`: the DAW kept the window's size).
+ */
+export interface PluginEmbed {
+  ok: boolean;
+  on: boolean;
+  reopen?: boolean;
 }
 
 /** Everything the plugin keeps for the interface with a project. */
@@ -42,7 +50,7 @@ type FromPlugin =
   | ({ t: 'init' } & PluginInit)
   | { t: 'params'; changes: [number, number][] }
   | ({ t: 'stats' } & Omit<WorkletStats, 't'>)
-  | { t: 'embed'; ok: boolean; on: boolean };
+  | ({ t: 'embed' } & PluginEmbed);
 
 type ToPlugin =
   | Exclude<ToWorklet, { t: 'tuning' } | { t: 'patch' }>
@@ -178,9 +186,11 @@ export function connectPlugin(): Promise<PluginInit> {
       } else if (m.t === 'params') pluginEvents.onParams?.(m.changes);
       else if (m.t === 'stats') pluginEvents.onStats?.({ ...m, t: 'stats' });
       else if (m.t === 'embed') {
+        // Sent when it changes, and in answer to a choice made here: the section shows how it
+        // went (the choice as the plugin has it, even when that's what it showed already).
         const info = win.__DONKEY_PLUGIN__;
-        if (info && (info.embed?.ok !== m.ok || info.embed?.on !== m.on)) {
-          info.embed = { ok: m.ok, on: m.on };
+        if (info) {
+          info.embed = { ok: m.ok, on: m.on, reopen: m.reopen === true };
           pluginEvents.onEmbed?.();
         }
       }
