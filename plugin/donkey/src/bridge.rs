@@ -168,7 +168,9 @@ impl Bridge {
     /// The host changed a parameter (automation, its own undo, a preset).
     pub fn host_changed(&self, id: &str, n: f32) {
         let Some(&i) = self.index.get(id) else { return };
-        if self.from_page[i].swap(f32::NAN.to_bits(), Ordering::AcqRel) == n.to_bits() {
+        // The echo of the page's own write: taken, and the page already knows. Any other value
+        // (automation while that write is still on its way) leaves the write waiting for its echo.
+        if self.from_page[i].compare_exchange(n.to_bits(), f32::NAN.to_bits(), Ordering::AcqRel, Ordering::Acquire).is_ok() {
             return;
         }
         if let Ok(mut p) = self.pending.lock() {
@@ -480,6 +482,29 @@ mod tests {
             rec.1.borrow_mut()[i] = n;
             b.host_changed(PARAMS[i].id, n);
         }
+    }
+
+    #[test]
+    fn automation_while_a_batch_is_on_its_way_frees_no_room() {
+        let (tx, _rx) = sync_channel(16);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        let values: Vec<f64> = (0..PARAM_COUNT)
+            .map(|i| {
+                let d = &PARAMS[i];
+                if plain(d, rec.host_value(i)) == d.max as f64 { d.min as f64 } else { d.max as f64 }
+            })
+            .collect();
+        b.handle(&json!({ "t": "patch", "values": values }).to_string(), &rec);
+        assert_eq!(rec.0.borrow().len(), IN_FLIGHT);
+        // The host reports other values for parameters in the batch before taking it.
+        let sent: Vec<usize> = rec.0.borrow().iter().map(|&(i, _)| i).collect();
+        for &i in sent.iter().take(10) {
+            let other = if rec.host_value(i) == 0.5 { 0.25 } else { 0.5 };
+            b.host_changed(PARAMS[i].id, other);
+        }
+        b.handle(r#"{"t":"poll"}"#, &rec);
+        assert_eq!(rec.0.borrow().len(), IN_FLIGHT, "no write is taken until its own echo");
     }
 
     #[test]
