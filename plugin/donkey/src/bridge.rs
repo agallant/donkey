@@ -3,7 +3,7 @@
 //! and undo them; notes and controls go straight to the audio thread; and each poll from the page
 //! is answered with what changed on the plugin's side.
 
-use crate::engine::{user_table, Live, Msg, Stats};
+use crate::engine::{user_table, Inbox, Live, Msg, Stats};
 use crate::midi::{valid_aux_cc, MpeMode};
 use crate::params::{normalized, plain, DonkeyParams};
 use donkey_dsp::generated::{OSC_COUNT, PARAMS, PARAM_COUNT};
@@ -42,9 +42,11 @@ enum FromPage {
     Panic,
 }
 
-/// Sets parameters the way the host should hear about it (a gesture per change).
+/// Sets parameters the way the host should hear about it (a gesture per change), and reads the
+/// values the host has taken.
 pub trait Setter {
     fn set(&self, index: usize, normalized: f32);
+    fn host_value(&self, index: usize) -> f32;
 }
 
 impl Setter for (&DonkeyParams, &dyn GuiContext) {
@@ -59,11 +61,39 @@ impl Setter for (&DonkeyParams, &dyn GuiContext) {
             ctx.raw_end_set_parameter(ptr);
         }
     }
+
+    fn host_value(&self, index: usize) -> f32 {
+        self.0.list.get(index).map_or(f32::NAN, |p| p.normalized_unmodulated())
+    }
+}
+
+/// Parameter writes the host may not have taken yet, at most. Each is three events in the wrapper's
+/// queue (begin, value, end), which holds 2,048 and drops what doesn't fit: this leaves room for
+/// the host's own.
+const IN_FLIGHT: usize = 600;
+
+/// Parameter changes on their way to the host, in batches it has room for. A parameter has at most
+/// one write on its way; a newer value waits until the host has taken it.
+struct Outbox {
+    /// The normalised value still to send for each parameter (NaN: nothing).
+    waiting: Vec<f32>,
+    /// The value sent that the host hasn't taken yet (NaN: nothing on its way).
+    sent: Vec<f32>,
+    in_flight: usize,
+}
+
+impl Outbox {
+    fn new() -> Self {
+        Self { waiting: vec![f32::NAN; PARAM_COUNT], sent: vec![f32::NAN; PARAM_COUNT], in_flight: 0 }
+    }
 }
 
 pub struct Bridge {
     pub params: Arc<DonkeyParams>,
     tx: SyncSender<Msg>,
+    /// What the interface sends outside the queue (engine.rs).
+    pub inbox: Arc<Inbox>,
+    outbox: Mutex<Outbox>,
     user_gen: Arc<[AtomicU32; OSC_COUNT]>,
     pub stats: Arc<Stats>,
     pub sample_rate: AtomicU32,
@@ -112,6 +142,8 @@ impl Bridge {
         Self {
             params,
             tx,
+            inbox: Arc::new(Inbox::default()),
+            outbox: Mutex::new(Outbox::new()),
             user_gen,
             stats: Arc::new(Stats::default()),
             sample_rate: AtomicU32::new(48000f32.to_bits()),
@@ -145,46 +177,111 @@ impl Bridge {
         self.any_pending.store(true, Ordering::Release);
     }
 
-    /// Everything may have changed (a restored state).
+    /// Everything may have changed (a restored state). Writes still on their way are dropped: the
+    /// page starts over from the restored state.
     pub fn all_changed(&self) {
+        if let Ok(mut o) = self.outbox.lock() {
+            *o = Outbox::new();
+        }
+        for f in &self.from_page {
+            f.store(f32::NAN.to_bits(), Ordering::Release);
+        }
         if let Ok(mut p) = self.pending.lock() {
             p.fill(true);
         }
         self.any_pending.store(true, Ordering::Release);
     }
 
+    /// Notes and other messages whose order matters. A full queue means the audio thread isn't
+    /// keeping up (or isn't running): it then stops what the interface plays once it catches up.
     fn live(&self, l: Live) {
-        // A full queue means the audio thread isn't running: nothing would play it anyway.
-        let _ = self.tx.try_send(Msg::Live(l));
+        if self.tx.try_send(Msg::Live(l)).is_err() {
+            self.inbox.overflowed();
+        }
     }
 
-    fn set_param(&self, setter: &dyn Setter, i: usize, v: f64) {
+    /// The value a parameter is headed for: what's waiting to be sent, or sent and not yet taken
+    /// up by the host, or else what the host holds.
+    fn latest(o: &Outbox, i: usize, setter: &dyn Setter) -> f32 {
+        if !o.waiting[i].is_nan() {
+            o.waiting[i]
+        } else if !o.sent[i].is_nan() {
+            o.sent[i]
+        } else {
+            setter.host_value(i)
+        }
+    }
+
+    fn set_param(&self, i: usize, v: f64, setter: &dyn Setter) {
         if i >= PARAM_COUNT {
             return;
         }
         let n = normalized(&PARAMS[i], v);
-        if n == self.params.list[i].normalized_unmodulated() {
-            return;
+        let Ok(mut o) = self.outbox.lock() else { return };
+        if n != Self::latest(&o, i, setter) {
+            o.waiting[i] = n;
         }
-        self.from_page[i].store(n.to_bits(), Ordering::Release);
-        setter.set(i, n);
+    }
+
+    /// Sends waiting parameter changes, as many as the host has room for. A write has been taken
+    /// once the host echoes it back (host_changed) or the parameter holds its value.
+    fn flush(&self, setter: &dyn Setter) {
+        let Ok(mut o) = self.outbox.lock() else { return };
+        let o = &mut *o;
+        for i in 0..PARAM_COUNT {
+            let sent = o.sent[i];
+            if sent.is_nan() {
+                continue;
+            }
+            let echoed = f32::from_bits(self.from_page[i].load(Ordering::Acquire)).is_nan();
+            if echoed || (sent - setter.host_value(i)).abs() < 1e-6 {
+                o.sent[i] = f32::NAN;
+                o.in_flight -= 1;
+                // Taken without an echo (the host had that value already): expect none.
+                self.from_page[i].store(f32::NAN.to_bits(), Ordering::Release);
+            }
+        }
+        for i in 0..PARAM_COUNT {
+            if o.in_flight >= IN_FLIGHT {
+                break;
+            }
+            let n = o.waiting[i];
+            if n.is_nan() || !o.sent[i].is_nan() {
+                continue;
+            }
+            o.waiting[i] = f32::NAN;
+            // Back where the host already is: nothing to send.
+            if n == setter.host_value(i) {
+                continue;
+            }
+            self.from_page[i].store(n.to_bits(), Ordering::Release);
+            setter.set(i, n);
+            o.sent[i] = n;
+            o.in_flight += 1;
+        }
     }
 
     /// Handles one message from the page; returns the script to run in it, if any.
     pub fn handle(&self, text: &str, setter: &dyn Setter) -> Option<String> {
         let msg: FromPage = serde_json::from_str(text).ok()?;
+        let out = self.take(msg, setter);
+        self.flush(setter);
+        out
+    }
+
+    fn take(&self, msg: FromPage, setter: &dyn Setter) -> Option<String> {
         match msg {
             FromPage::Ready => return Some(self.init()),
             FromPage::Poll => return self.poll(),
-            FromPage::Param { i, v } => self.set_param(setter, i, v),
+            FromPage::Param { i, v } => self.set_param(i, v, setter),
             FromPage::Patch { values } => {
                 if values.len() == PARAM_COUNT {
                     // The engine takes the whole patch at once (as the web app's does: notes stop);
-                    // the host hears about each value that changed.
+                    // the host hears about each value that changed, in batches it has room for.
                     let exact: Box<[f32]> = values.iter().map(|v| *v as f32).collect();
-                    let _ = self.tx.try_send(Msg::Patch(exact));
+                    self.inbox.patch(exact);
                     for (i, v) in values.iter().enumerate() {
-                        self.set_param(setter, i, *v);
+                        self.set_param(i, *v, setter);
                     }
                 }
             }
@@ -221,7 +318,7 @@ impl Bridge {
                     e.tuning_setting = if pitches.is_some() { setting.unwrap_or_default() } else { String::new() };
                     e.tuning = pitches.clone();
                 }
-                let _ = self.tx.try_send(Msg::Tuning(pitches.map(Vec::into_boxed_slice)));
+                self.inbox.tuning(pitches.map(Vec::into_boxed_slice));
             }
             FromPage::Midi { mpe, aux } => {
                 let aux = if valid_aux_cc(aux) { aux } else { 0 };
@@ -240,21 +337,19 @@ impl Bridge {
                 if let Ok(mut e) = self.params.extra.lock() {
                     e.guard_off = !on;
                 }
-                let _ = self.tx.try_send(Msg::Guard(on));
+                self.inbox.guard(on);
             }
             FromPage::On { note, vel, ch } => self.live(Live::On { note, vel, ch: ch.unwrap_or(0) }),
             FromPage::Off { note, ch } => self.live(Live::Off { note, ch: ch.unwrap_or(0) }),
-            FromPage::Bend { v } => self.live(Live::Bend(v)),
-            FromPage::Wheel { v } => self.live(Live::Wheel(v)),
-            FromPage::Pressure { v } => self.live(Live::Pressure(v)),
+            FromPage::Bend { v } => self.inbox.control(Live::Bend(v)),
+            FromPage::Wheel { v } => self.inbox.control(Live::Wheel(v)),
+            FromPage::Pressure { v } => self.inbox.control(Live::Pressure(v)),
             FromPage::Expr { k, ch, v, note } => self.live(Live::Expr { k, ch, v, note }),
             FromPage::ExprReset => self.live(Live::ExprReset),
-            FromPage::Aux { v } => self.live(Live::Aux(v)),
-            FromPage::Xy { i, v } => self.live(Live::Xy(i, v)),
+            FromPage::Aux { v } => self.inbox.control(Live::Aux(v)),
+            FromPage::Xy { i, v } => self.inbox.control(Live::Xy(i, v)),
             FromPage::Sustain { on } => self.live(Live::Sustain(on)),
-            FromPage::Panic => {
-                let _ = self.tx.try_send(Msg::Panic);
-            }
+            FromPage::Panic => self.inbox.panic(),
         }
         None
     }
@@ -278,7 +373,9 @@ impl Bridge {
             "guard": !extra.guard_off,
             "tuning": extra.tuning_setting,
         });
-        script(&json!({ "t": "init", "sampleRate": sr, "values": values, "ui": extra.ui, "settings": settings }))
+        // The custom tables as the plugin holds them: they win over any copy in `ui`.
+        let tables: Vec<&str> = (0..OSC_COUNT).map(|o| extra.user_tables.get(o).map_or("", String::as_str)).collect();
+        script(&json!({ "t": "init", "sampleRate": sr, "values": values, "ui": extra.ui, "tables": tables, "settings": settings }))
     }
 
     fn poll(&self) -> Option<String> {
@@ -327,10 +424,19 @@ mod tests {
     use std::cell::RefCell;
     use std::sync::mpsc::sync_channel;
 
-    struct Record(RefCell<Vec<(usize, f32)>>);
+    /// Stands in for the host: records the writes sent, and holds the values it has taken.
+    struct Record(RefCell<Vec<(usize, f32)>>, RefCell<Vec<f32>>);
+    impl Record {
+        fn new(b: &Bridge) -> Self {
+            Self(RefCell::new(Vec::new()), RefCell::new(b.params.list.iter().map(|p| p.normalized_unmodulated()).collect()))
+        }
+    }
     impl Setter for Record {
         fn set(&self, i: usize, n: f32) {
             self.0.borrow_mut().push((i, n));
+        }
+        fn host_value(&self, i: usize) -> f32 {
+            self.1.borrow()[i]
         }
     }
 
@@ -338,7 +444,7 @@ mod tests {
     fn edits_go_to_the_host_and_echoes_stay_quiet() {
         let (tx, rx) = sync_channel(16);
         let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
-        let rec = Record(RefCell::new(Vec::new()));
+        let rec = Record::new(&b);
         let i = index_of("f1.cutoff").unwrap();
         assert!(b.handle(r#"{"t":"ready"}"#, &rec).unwrap().contains("\"t\":\"init\""));
         b.handle(&format!(r#"{{"t":"param","i":{i},"v":1000}}"#), &rec);
@@ -358,11 +464,91 @@ mod tests {
         assert!(b.handle("{nope", &rec).is_none());
     }
 
+    /// Plays the host's part: takes every write sent so far and echoes it back.
+    fn host_takes(b: &Bridge, rec: &Record) {
+        for (i, n) in rec.0.borrow_mut().drain(..) {
+            rec.1.borrow_mut()[i] = n;
+            b.host_changed(PARAMS[i].id, n);
+        }
+    }
+
+    #[test]
+    fn a_whole_patch_reaches_the_host_in_batches_it_has_room_for() {
+        let (tx, _rx) = sync_channel(16);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        // A patch with every parameter moved off where the host has it.
+        let values: Vec<f64> = (0..PARAM_COUNT)
+            .map(|i| {
+                let d = &PARAMS[i];
+                let now = plain(d, rec.host_value(i));
+                if now == d.max as f64 { d.min as f64 } else { d.max as f64 }
+            })
+            .collect();
+        let want: Vec<f32> = values.iter().enumerate().map(|(i, v)| normalized(&PARAMS[i], *v)).collect();
+        let changed = (0..PARAM_COUNT).filter(|&i| want[i] != rec.host_value(i)).count();
+        assert!(changed > IN_FLIGHT, "the test needs more changes than one batch");
+        b.handle(&json!({ "t": "patch", "values": values }).to_string(), &rec);
+        // The engine has the whole patch at once; the host gets no more than it has room for.
+        assert!(b.inbox.has_patch());
+        assert_eq!(rec.0.borrow().len(), IN_FLIGHT);
+        // Nothing more until the host has taken those.
+        b.handle(r#"{"t":"poll"}"#, &rec);
+        assert_eq!(rec.0.borrow().len(), IN_FLIGHT);
+        let mut total = 0;
+        for _ in 0..4 {
+            total += rec.0.borrow().len();
+            host_takes(&b, &rec);
+            b.handle(r#"{"t":"poll"}"#, &rec);
+        }
+        assert_eq!(total, changed);
+        for i in 0..PARAM_COUNT {
+            assert_eq!(rec.host_value(i), want[i], "{}", PARAMS[i].id);
+        }
+    }
+
+    #[test]
+    fn a_value_set_back_before_the_host_takes_the_first_still_arrives() {
+        let (tx, _rx) = sync_channel(16);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        let i = index_of("f1.cutoff").unwrap();
+        let start = plain(&PARAMS[i], rec.host_value(i));
+        b.handle(&format!(r#"{{"t":"param","i":{i},"v":2000}}"#), &rec);
+        b.handle(&format!(r#"{{"t":"param","i":{i},"v":{start}}}"#), &rec);
+        // The second waits for the first, then follows it.
+        assert_eq!(rec.0.borrow().len(), 1);
+        host_takes(&b, &rec);
+        b.handle(r#"{"t":"poll"}"#, &rec);
+        let sent = rec.0.borrow().clone();
+        assert_eq!(sent.len(), 1);
+        assert!((plain(&PARAMS[i], sent[0].1) - start).abs() < 0.01);
+        host_takes(&b, &rec);
+        assert!((plain(&PARAMS[i], rec.host_value(i)) - start).abs() < 0.01);
+    }
+
+    #[test]
+    fn controls_and_settings_are_never_lost_to_a_full_queue() {
+        let (tx, _rx) = sync_channel(2);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        b.handle(r#"{"t":"on","note":60,"vel":0.8,"ch":0}"#, &rec);
+        for k in 0..300 {
+            b.handle(&format!(r#"{{"t":"xy","i":0,"v":{}}}"#, f64::from(k) / 300.0), &rec);
+        }
+        // The pads don't take room in the queue: the release still fits.
+        b.handle(r#"{"t":"off","note":60,"ch":0}"#, &rec);
+        assert!(!b.inbox.overflowed_yet());
+        // A note that doesn't fit is remembered as an overflow.
+        b.handle(r#"{"t":"on","note":62,"vel":0.8,"ch":0}"#, &rec);
+        assert!(b.inbox.overflowed_yet());
+    }
+
     #[test]
     fn settings_stay_with_the_project() {
         let (tx, _rx) = sync_channel(16);
         let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
-        let rec = Record(RefCell::new(Vec::new()));
+        let rec = Record::new(&b);
         b.handle(r#"{"t":"midi","mpe":"on","aux":16}"#, &rec);
         assert_eq!(unpack_midi(b.midi.load(Ordering::Acquire)), (MpeMode::On, 16));
         // A controller with a fixed meaning can't be Aux.
@@ -376,8 +562,10 @@ mod tests {
             assert_eq!(e.tuning.as_ref().map(Vec::len), Some(128));
             assert_eq!(e.tuning_setting, r#"{"root":2}"#);
         }
+        b.handle(r#"{"t":"user","o":1,"data":"abc"}"#, &rec);
         // The page hears about all of it when it opens again.
         let init = b.handle(r#"{"t":"ready"}"#, &rec).unwrap();
+        assert!(init.contains(r#""tables":["","abc","",""]"#));
         assert!(init.contains(r#""auxCc":0"#) && init.contains(r#""mpe":"auto""#) && init.contains(r#"\"root\":2"#));
         b.handle(r#"{"t":"tuning","pitches":null,"setting":"x"}"#, &rec);
         assert!(b.params.extra.lock().unwrap().tuning_setting.is_empty());

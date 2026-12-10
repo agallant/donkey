@@ -1,15 +1,12 @@
 import './styles.css';
 import { startApp } from './app';
-import { connectPlugin, pluginInfo, restoreSettings } from './audio/plugin';
+import { connectPlugin, pluginInfo } from './audio/plugin';
 import { h } from './ui/dom';
 
 const root = document.getElementById('app')!;
 if (pluginInfo()) {
   // Inside the plugin: start from the state it keeps with the project.
-  void connectPlugin().then((init) => {
-    restoreSettings(init);
-    startApp(root, init);
-  });
+  void connectPlugin().then((init) => startApp(root, init));
 } else startApp(root);
 
 // Service worker: precaches the app so it opens offline. A new version activates right away;

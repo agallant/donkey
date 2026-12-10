@@ -49,6 +49,7 @@ export class Store {
   private historyHooks = new Set<() => void>();
   private tableHooks = new Set<(osc: number) => void>();
   private saveHooks = new Set<(patch: Patch & { dirty: boolean }) => void>();
+  private changeHooks = new Set<() => void>();
 
   constructor() {
     const saved = storage.get<Patch>(CURRENT_KEY);
@@ -112,9 +113,10 @@ export class Store {
 
   /**
    * Takes over a saved state without making it an undo step: the plugin's project state when the
-   * app opens inside it. `values` are the host's, which win over the patch's own.
+   * app opens inside it. `values` are the host's and `tables` the plugin's, which win over the
+   * patch's own.
    */
-  adopt(patch: Patch & { dirty?: boolean }, values: ArrayLike<number>): void {
+  adopt(patch: Patch & { dirty?: boolean }, values: ArrayLike<number>, tables: string[] = patchTables(patch)): void {
     this.past = [];
     this.future = [];
     this.apply({
@@ -123,7 +125,7 @@ export class Store {
       category: String(patch.category ?? 'User'),
       tags: cleanTags(patch.tags),
       macros: cleanMacros(patch.macros),
-      tables: patchTables(patch),
+      tables,
       dirty: Boolean(patch.dirty),
     });
   }
@@ -131,6 +133,11 @@ export class Store {
   /** Called with the state each time it is saved (shortly after changes settle). */
   onSave(h: (patch: Patch & { dirty: boolean }) => void): void {
     this.saveHooks.add(h);
+  }
+
+  /** Called right after every change (onSave waits for changes to settle). */
+  onChange(h: () => void): void {
+    this.changeHooks.add(h);
   }
 
   onPatch(h: () => void): void {
@@ -336,6 +343,7 @@ export class Store {
   }
 
   private scheduleSave(): void {
+    this.changeHooks.forEach((h) => h());
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
       const state = { ...this.snapshot(), dirty: this.dirty };

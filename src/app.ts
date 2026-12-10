@@ -1,7 +1,7 @@
 // Wires the store, audio engine and UI together.
 
 import { Compute, Engine, type SoundEngine } from './audio/engine';
-import { PluginEngine, type PluginInit, pluginEvents, savedUi } from './audio/plugin';
+import { PluginEngine, type PluginInit, pluginEvents, pluginTables, projectSettings, projectUi, savedUi, sendControls } from './audio/plugin';
 import { CLASSIC_INDEX, pi } from './dsp/params';
 import { Library } from './presets/library';
 import type { Patch } from './presets/patch';
@@ -13,7 +13,7 @@ import { knob } from './ui/controls';
 import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
 import { loadGuardSetting, performancePanel } from './ui/performance';
-import { loadTuning, tuningPanel } from './ui/tuning';
+import { type TuningSetting, loadTuningSetting, tuningPanel, tuningPitches } from './ui/tuning';
 import { learnBar, learnPanel } from './ui/learnbar';
 import { MidiLearn } from './ui/midilearn';
 import { SoundTableSheet } from './ui/soundtable';
@@ -26,6 +26,9 @@ import { storage } from './ui/storage';
 import { ModMap, setModMap } from './ui/modmap';
 import { Store } from './ui/store';
 import { filterView, fxView, matrixView, modView, oscView, playView } from './ui/views';
+
+/** The on-screen controls as they start out. */
+const PERF: Readonly<{ bend: number; wheel: number; pressure: number; aux: number; xy: readonly number[]; sustain: boolean }> = { bend: 0, wheel: 0, pressure: 0, aux: 0, xy: [0.5, 0.5, 0.5, 0.5], sustain: false };
 
 interface UiPrefs {
   tab?: string;
@@ -50,10 +53,14 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
   let pluginEngine: PluginEngine | null = null;
   root.classList.toggle('in-plugin', plugin);
   let engine: SoundEngine | null = null;
+  // The settings a browser keeps on the device; inside the plugin, the project's (held here, not
+  // read back from storage, which may be blocked or hold another project's).
+  const project = pluginInit ? projectSettings(pluginInit) : null;
   /** Overload protection on or off: kept here as well as in storage, so a change made while sound starts up (or with storage blocked) still holds. */
-  let guardOn = loadGuardSetting();
+  let guardOn = project ? project.guard : loadGuardSetting();
   /** Microtuning (each key's pitch, or null for equal temperament), kept here for the same reason. */
-  let tuning = loadTuning();
+  let tuningSetting: TuningSetting = project ? project.tuning : loadTuningSetting();
+  let tuning = tuningPitches(tuningSetting);
   let starting: Promise<SoundEngine> | null = null;
   /** The context sound is starting in, so later gestures can keep asking it to run. */
   let startingCtx: AudioContext | null = null;
@@ -62,7 +69,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
   const onStartFail: (() => void)[] = [];
   /** Pedal state the engine last received (it starts released). */
   let sentSustain = false;
-  const perf = { bend: 0, wheel: 0, pressure: 0, aux: 0, xy: [0.5, 0.5, 0.5, 0.5], sustain: false };
+  const perf = { ...PERF, xy: PERF.xy.slice() };
   const statusEl = h('span', { class: 'status', role: 'status' }, plugin ? '' : 'Tap to start sound');
   const voicesEl = h('span', { class: 'voices', 'aria-label': 'Active voices' }, '0');
   const loadEl = h('span', { class: 'load', 'aria-label': 'Synth load' }, '');
@@ -81,7 +88,8 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
   };
   /** Connects to the plugin and takes over the state it keeps with the project. */
   const startPlugin = (init: PluginInit): Promise<SoundEngine> => {
-    const pe = new PluginEngine(init.sampleRate, store.values, init.values, () => store.userTables);
+    const tables = pluginTables(init);
+    const pe = new PluginEngine(init.sampleRate, store.values, init.values, () => store.userTables, tables);
     pluginEvents.onParams = (changes) => {
       for (const [i, v] of changes) {
         pe.hostChanged(i, v);
@@ -89,10 +97,18 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
       }
     };
     pluginEvents.onStats = (s) => pe.onStats?.(s);
-    // The project's sound: the host's values, with the name, tags, macro names and tables the
-    // interface kept alongside them (a new instance has none, and starts on Init).
-    store.adopt(savedUi<Patch & { dirty?: boolean }>(init) ?? INIT, init.values);
-    store.onSave((state) => pe.saveUi(JSON.stringify(state)));
+    // The project's sound: the host's values and the plugin's custom tables, with the name, tags
+    // and macro names the interface kept alongside them (a new instance has none: Init).
+    store.adopt(savedUi<Patch & { dirty?: boolean }>(init) ?? INIT, init.values, tables);
+    // Those go to the plugin with every change, so a project saved at any moment has them (the
+    // values and tables it holds itself).
+    let sentUi = init.ui;
+    const commitUi = () => {
+      const ui = projectUi(store);
+      if (ui !== sentUi) pe.saveUi((sentUi = ui));
+    };
+    store.onChange(commitUi);
+    commitUi();
     pluginEngine = pe;
     return Promise.resolve(pe);
   };
@@ -125,17 +141,14 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
       (e) => {
         startingCtx = null;
         engine = e;
-        e.bend(perf.bend);
-        e.wheel(perf.wheel);
-        e.pressure(perf.pressure);
-        e.aux(perf.aux);
-        perf.xy.forEach((v, i) => e.xy(i, v));
+        sendControls(e, perf, plugin ? PERF : null);
         // Channel expression from before sound started (or before a failed attempt), then the queue.
         expressionMirror.replay((kind, ch, v) => e.expression(kind, ch, v));
         // Start from the pedal as it was when this attempt began, replay notes and pedal changes
         // in the order they happened, then make sure the pedal ends up where the player left it.
+        // (The plugin's pedal may be down on a MIDI controller: it only hears a press made here.)
         sentSustain = initialSustain;
-        e.sustain(initialSustain);
+        if (!plugin || initialSustain) e.sustain(initialSustain);
         // The plugin keeps these with the project; only changes made here are sent to it.
         if (!plugin) {
           e.guard(guardOn);
@@ -301,7 +314,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     else return;
     e.preventDefault();
   });
-  const midiSettings = loadMidiSettings();
+  const midiSettings = project ? project.midi : loadMidiSettings();
   // MIDI learn: hardware controls tied to knobs (only offered once a MIDI device is connected).
   const midiLearn = new MidiLearn((id, v) => store.set(pi(id), v), () => midiSettings.auxCc);
   const aboutDialog = buildAbout(
@@ -312,10 +325,12 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
       guardOn = on;
       engine?.guard(on);
     },
-    (pitches) => {
+    (pitches, setting) => {
       tuning = pitches;
-      engine?.tuning(pitches);
+      tuningSetting = setting;
+      engine?.tuning(pitches, setting);
     },
+    { guard: guardOn, tuning: tuningSetting },
     midiSettings,
     (s) => pluginEngine?.midiSettings(s),
     midiLearn,
@@ -617,7 +632,8 @@ function buildAbout(
   light: (n: number, on: boolean) => void,
   panic: () => void,
   setGuard: (on: boolean) => void,
-  setTuning: (pitches: Float32Array | null) => void,
+  setTuning: (pitches: Float32Array | null, setting: TuningSetting) => void,
+  initial: { guard: boolean; tuning: TuningSetting },
   midiSettings: MidiSettings,
   onMidiSettings: (s: MidiSettings) => void,
   learn: MidiLearn,
@@ -655,9 +671,9 @@ function buildAbout(
         h('li', {}, 'Undo and redo any edit or preset change with ↶ ↷ (Ctrl/⌘+Z and Ctrl/⌘+Shift+Z).'),
       ),
       h('h3', { class: 'sheet-sub' }, 'Tuning'),
-      tuningPanel(setTuning),
+      tuningPanel(setTuning, initial.tuning),
       h('h3', { class: 'sheet-sub' }, 'Performance'),
-      performancePanel(setGuard),
+      performancePanel(setGuard, initial.guard),
       h('h3', { class: 'sheet-sub' }, 'Install & offline'),
       h('p', {}, 'Add Donkey to your home screen (Share → Add to Home Screen on iPhone and iPad; Install app in Chrome). It then works offline. Your presets live on this device: use Export in the preset browser to back them up.'),
       h('p', {}, 'On iPhone, sound plays even with the silent switch on in recent iOS versions; if you hear nothing, check the volume and the switch.'),

@@ -14,9 +14,9 @@ use donkey_dsp::rng::Rng;
 use donkey_dsp::synth::Synth;
 use donkey_dsp::voice::BLOCK;
 use donkey_dsp::wavetables::{build_additive, build_table, build_user, sine_table, AdditiveSpec};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const OSC_TYPE_TABLE: f32 = 1.0;
 const OSC_TYPE_ADDITIVE: f32 = 3.0;
@@ -52,6 +52,7 @@ pub enum Garbage {
     Table(Arc<[f32]>),
     Reverb(Box<Convolver>),
     Tuning(Box<[f64]>),
+    Patch(Box<[f32]>),
 }
 
 /// Messages to the audio thread: finished background work, and changes from the main thread.
@@ -71,6 +72,94 @@ pub enum Msg {
     Panic,
     /// Playing from the interface (its keyboard, wheels and pads).
     Live(Live),
+}
+
+/// The continuous controls the interface moves, in [`Inbox`] order.
+const BEND: usize = 0;
+const WHEEL: usize = 1;
+const PRESSURE: usize = 2;
+const AUX: usize = 3;
+const XY: usize = 4;
+const CONTROLS: usize = XY + 4;
+// Flags in `Inbox::dirty`, after one per control.
+const GUARD: u32 = 1 << CONTROLS;
+const PATCH: u32 = GUARD << 1;
+const TUNING: u32 = GUARD << 2;
+const PANIC: u32 = GUARD << 3;
+const OVERFLOW: u32 = GUARD << 4;
+
+/// What the interface sends that must not be lost to a full queue (the audio thread may not be
+/// running to empty it): the latest value of each continuous control, the latest patch, tuning
+/// and overload setting, and a panic. Notes go through the queue, in order; if it ever overflows,
+/// the audio thread stops whatever the interface is playing once it catches up, so no note is left
+/// without its release.
+#[derive(Default)]
+pub struct Inbox {
+    dirty: AtomicU32,
+    controls: [AtomicU64; CONTROLS],
+    guard: AtomicBool,
+    patch: Mutex<Option<Box<[f32]>>>,
+    /// Some(tuning) when a change is waiting (the tuning itself None for equal temperament).
+    tuning: Mutex<Option<Option<Box<[f64]>>>>,
+}
+
+impl Inbox {
+    fn flag(&self, f: u32) {
+        self.dirty.fetch_or(f, Ordering::AcqRel);
+    }
+
+    /// A continuous control (bend, wheel, pressure, aux, the XY pads): only the latest value counts.
+    pub fn control(&self, l: Live) {
+        let (c, v) = match l {
+            Live::Bend(v) => (BEND, v),
+            Live::Wheel(v) => (WHEEL, v),
+            Live::Pressure(v) => (PRESSURE, v),
+            Live::Aux(v) => (AUX, v),
+            Live::Xy(i, v) if i < 4 => (XY + i, v),
+            _ => return,
+        };
+        self.controls[c].store(v.to_bits(), Ordering::Release);
+        self.flag(1 << c);
+    }
+
+    pub fn guard(&self, on: bool) {
+        self.guard.store(on, Ordering::Release);
+        self.flag(GUARD);
+    }
+
+    /// A whole patch; a newer one takes the place of one not yet taken up.
+    pub fn patch(&self, values: Box<[f32]>) {
+        if let Ok(mut p) = self.patch.lock() {
+            *p = Some(values);
+        }
+        self.flag(PATCH);
+    }
+
+    pub fn tuning(&self, pitches: Option<Box<[f64]>>) {
+        if let Ok(mut t) = self.tuning.lock() {
+            *t = Some(pitches);
+        }
+        self.flag(TUNING);
+    }
+
+    pub fn panic(&self) {
+        self.flag(PANIC);
+    }
+
+    /// A note or other ordered message didn't fit in the queue.
+    pub fn overflowed(&self) {
+        self.flag(OVERFLOW);
+    }
+
+    #[cfg(test)]
+    pub fn overflowed_yet(&self) -> bool {
+        self.dirty.load(Ordering::Acquire) & OVERFLOW != 0
+    }
+
+    #[cfg(test)]
+    pub fn has_patch(&self) -> bool {
+        self.patch.lock().map(|p| p.is_some()).unwrap_or(false)
+    }
 }
 
 /// What the interface plays: the web app's worklet messages.
@@ -187,6 +276,8 @@ pub struct Engine {
     frames: usize,
     quanta: usize,
     pub stats: Arc<Stats>,
+    /// What the interface sends outside the queue (shared with bridge.rs).
+    pub inbox: Arc<Inbox>,
 }
 
 impl Engine {
@@ -262,6 +353,7 @@ impl Engine {
             frames: 0,
             quanta: 0,
             stats: Arc::new(Stats::default()),
+            inbox: Arc::new(Inbox::default()),
         };
         e.fx.update(&e.fx_values);
         e.fx.snap();
@@ -389,8 +481,59 @@ impl Engine {
 
     /// Takes in what the background and main threads have sent.
     pub fn receive(&mut self) {
+        let inbox = self.inbox.clone();
+        let dirty = inbox.dirty.swap(0, Ordering::AcqRel);
+        // Settings and the patch first: notes waiting in the queue play with them.
+        if dirty & GUARD != 0 {
+            self.apply(Msg::Guard(inbox.guard.load(Ordering::Acquire)));
+        }
+        if dirty & PATCH != 0 {
+            match inbox.patch.try_lock() {
+                Ok(mut p) => {
+                    if let Some(values) = p.take() {
+                        drop(p);
+                        self.set_all(&values);
+                        self.discard(Garbage::Patch(values));
+                    }
+                }
+                // The main thread is putting a newer one there: take it next time.
+                Err(_) => inbox.flag(PATCH),
+            }
+        }
+        if dirty & TUNING != 0 {
+            match inbox.tuning.try_lock() {
+                Ok(mut t) => {
+                    if let Some(pitches) = t.take() {
+                        drop(t);
+                        self.apply(Msg::Tuning(pitches));
+                    }
+                }
+                Err(_) => inbox.flag(TUNING),
+            }
+        }
+        for c in 0..CONTROLS {
+            if dirty & (1 << c) != 0 {
+                let v = f64::from_bits(inbox.controls[c].load(Ordering::Acquire));
+                self.play(match c {
+                    BEND => Live::Bend(v),
+                    WHEEL => Live::Wheel(v),
+                    PRESSURE => Live::Pressure(v),
+                    AUX => Live::Aux(v),
+                    _ => Live::Xy(c - XY, v),
+                });
+            }
+        }
         while let Ok(m) = self.rx.try_recv() {
             self.apply(m);
+        }
+        // After the queue: a panic stops what was sent before it, and after an overflow whatever
+        // the queue let through may be missing its release.
+        if dirty & (PANIC | OVERFLOW) != 0 {
+            self.panic();
+        }
+        if dirty & OVERFLOW != 0 {
+            // The interface's pedal may have been let go in what didn't fit.
+            self.synth.set_sustain(false);
         }
     }
 
@@ -433,7 +576,10 @@ impl Engine {
                     self.discard(Garbage::Tuning(p));
                 }
             }
-            Msg::Patch(values) => self.set_all(&values),
+            Msg::Patch(values) => {
+                self.set_all(&values);
+                self.discard(Garbage::Patch(values));
+            }
             Msg::Guard(on) => {
                 self.guard.set_enabled(on);
                 if !on {
@@ -730,6 +876,36 @@ mod tests {
         for block in [1, 31, 64, 441, 512, 1024] {
             assert!(play(block, 4800, 300) == a, "block {block} sounds different");
         }
+    }
+
+    #[test]
+    fn an_overflowed_queue_leaves_no_note_hanging() {
+        let (tx, rx) = sync_channel(2);
+        let mut e = Engine::with_rng(48000.0, 512, &donkey_dsp::params::default_values(), rx, Arc::new(Default::default()), Rng::new(7));
+        e.prepare();
+        // The audio thread isn't running: two notes fit, the release of the first doesn't.
+        tx.try_send(Msg::Live(Live::On { note: 60, vel: 0.8, ch: 0 })).unwrap();
+        tx.try_send(Msg::Live(Live::Sustain(true))).unwrap();
+        assert!(tx.try_send(Msg::Live(Live::Off { note: 60, ch: 0 })).is_err());
+        e.inbox.overflowed();
+        e.receive();
+        assert_eq!(e.synth.active_voices(), 0, "nothing left playing without its release");
+        // The pedal let go with everything else: a new note ends when released.
+        e.play(Live::On { note: 64, vel: 0.8, ch: 0 });
+        e.play(Live::Off { note: 64, ch: 0 });
+        assert!(e.synth.voices().iter().all(|v| !v.gate));
+    }
+
+    #[test]
+    fn a_patch_from_the_inbox_takes_effect() {
+        let mut e = engine(512);
+        let mut values = donkey_dsp::params::default_values();
+        let cutoff = index_of("f1.cutoff").unwrap();
+        values[cutoff] = 1234.0;
+        e.inbox.patch(values.into_boxed_slice());
+        e.receive();
+        assert_eq!(e.values[cutoff], 1234.0);
+        assert!(!e.inbox.has_patch(), "taken up");
     }
 
     #[test]

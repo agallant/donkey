@@ -11,9 +11,10 @@ export function loadGuardSetting(): boolean {
   return storage.get<boolean>(KEY) !== false;
 }
 
-export function performancePanel(onChange: (on: boolean) => void): HTMLElement {
+/** `initial` is the setting to show (the device's, unless the plugin's project has its own). */
+export function performancePanel(onChange: (on: boolean) => void, initial = loadGuardSetting()): HTMLElement {
   const sel = h('select', { id: 'perf-guard', class: 'select' }, h('option', { value: 'on' }, 'On'), h('option', { value: 'off' }, 'Off')) as HTMLSelectElement;
-  sel.value = loadGuardSetting() ? 'on' : 'off';
+  sel.value = initial ? 'on' : 'off';
   sel.addEventListener('change', () => {
     const on = sel.value === 'on';
     storage.set(KEY, on);

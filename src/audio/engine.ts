@@ -4,6 +4,7 @@
 
 import { CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, additiveIndex, pi, userIndex } from '../dsp/params';
 import { type AdditiveSpec, additiveSpec, sineTable } from '../dsp/wavetables';
+import type { TuningSetting } from '../ui/tuning';
 import { FxChain } from './fx';
 import type { FromCompute, FromWorklet, ToCompute, ToWorklet, WorkletStats } from './messages';
 import { Recorder } from './recorder';
@@ -54,7 +55,8 @@ export interface SoundEngine {
   sustain(on: boolean): void;
   panic(): void;
   guard(on: boolean): void;
-  tuning(pitches: ArrayLike<number> | null): void;
+  /** `setting` is the scale and root the pitches come from (kept with a plugin project). */
+  tuning(pitches: ArrayLike<number> | null, setting?: TuningSetting): void;
 }
 
 /** Builds wavetables and impulse responses in a worker and caches the tables. */

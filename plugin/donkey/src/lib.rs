@@ -183,6 +183,7 @@ impl Plugin for Donkey {
         let max_block = config.max_buffer_size as usize;
         let mut engine = Engine::new(config.sample_rate as f64, max_block, &values, rx, self.user_gen.clone());
         engine.stats = self.bridge.stats.clone();
+        engine.inbox = self.bridge.inbox.clone();
         self.bridge.sample_rate.store(config.sample_rate.to_bits(), Ordering::Release);
         self.engine = Some(engine);
         let extra = self.params.extra.lock().map(|e| e.clone()).unwrap_or_default();
