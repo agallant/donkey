@@ -78,6 +78,23 @@ removed. Presets saved in that tab are kept by the browser for its address: usua
 open, or another program uses it), and a tab on another port doesn't see them. Export moves them
 across.
 
+Linux users can opt in to the interface in the host's own window instead, where it works. The
+window helper (`webview/`, a small program linking WebKitGTK 4.1 and GTK 3) shows the same page
+from the same server in a GTK window that it reparents into the host's X11 window, so the plugin
+itself never loads GTK and a crash there costs only the window. The plugin carries the helper
+(`donkey/src/embed.rs`, from `$DONKEY_WEBVIEW_BIN` at build time), writes it to
+`~/.cache/donkey/` the first time a window opens, and runs `donkey-webview --check` once per
+process. Only when that passes do the panel ("Show it in this window") and the About sheet
+("Show the interface in") offer the choice, which is kept in `~/.config/donkey/window`. If the
+helper stops by itself, the window goes back to the panel and the browser. The page in the
+helper keeps its storage in `~/.local/share/donkey/webview`, apart from the browser's.
+
+```sh
+sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev   # the helper's build needs these
+cd plugin && cargo build --release -p donkey-webview
+DONKEY_WEBVIEW_BIN=$PWD/target/release/donkey-webview cargo build --release -p donkey
+```
+
 ## Keeping the port in step
 
 The Rust engine follows the TypeScript line by line, down to where values are rounded to 32-bit

@@ -289,3 +289,24 @@ describe('plugin bridge over a WebSocket (Linux: the app in the browser)', () =>
     expect(retry).toBeNull();
   });
 });
+
+describe('plugin window choice (Linux)', () => {
+  it('is offered only where the window helper works, and sends the choice', async () => {
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => {
+        const el = { tag, value: '', children: [] as unknown[], listeners: {} as Record<string, () => void>, setAttribute() {}, append(...c: unknown[]) { el.children.push(...c); }, addEventListener(k: string, f: () => void) { el.listeners[k] = f; } };
+        return el;
+      },
+      createTextNode: (t: string) => t,
+    });
+    const { pluginWindowPanel } = await import('../src/ui/plugin-window');
+    expect(pluginWindowPanel(null)).toBeNull();
+    expect(pluginWindowPanel({ version: 't', ws: true, embed: { ok: false, on: false } })).toBeNull();
+    const panel = pluginWindowPanel({ version: 't', ws: true, embed: { ok: true, on: true } }) as unknown as { children: { tag: string; value: string; listeners: Record<string, () => void> }[] };
+    const sel = panel.children.find((c) => c.tag === 'select')!;
+    expect(sel.value).toBe('window');
+    sel.value = 'browser';
+    sel.listeners.change();
+    expect(sent).toContainEqual({ t: 'embed', on: false });
+  });
+});

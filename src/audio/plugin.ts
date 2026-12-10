@@ -18,6 +18,11 @@ interface PluginInfo {
   version: string;
   /** In the user's browser (Linux): the page talks to the plugin over a WebSocket. */
   ws?: boolean;
+  /**
+   * Linux: whether the interface can be shown in the DAW's own window here (`ok`: the plugin has
+   * checked that its window helper runs) and whether the user has chosen that (`on`).
+   */
+  embed?: { ok: boolean; on: boolean };
 }
 
 /** Everything the plugin keeps for the interface with a project. */
@@ -44,6 +49,7 @@ type ToPlugin =
   | { t: 'tuning'; pitches: number[] | null; setting: string | null }
   | { t: 'midi'; mpe: string; aux: number }
   | { t: 'ready' }
+  | { t: 'embed'; on: boolean }
   | { t: 'poll' }
   | { t: 'user'; o: number; data: string }
   | { t: 'ui'; data: string };
@@ -89,7 +95,7 @@ function send(m: ToPlugin): void {
 
 /** What the page says while it can't reach the plugin (null: it wasn't opened by the plugin). */
 export function goneMessage(code: number | null): string {
-  if (code === REPLACED) return 'Donkey is open in another tab now. You can close this one.';
+  if (code === REPLACED) return "Donkey's interface is open somewhere else now (another tab, or Donkey's window in your DAW). You can close this one.";
   if (code === null) return "This page wasn't opened by the plugin. Open Donkey's window in your DAW.";
   return "Donkey's window is closed in your DAW, or the plugin was removed. Open Donkey's window to carry on here: this page reconnects by itself.";
 }
@@ -139,6 +145,11 @@ function openSocket(receive: (m: FromPlugin) => void, again = false): void {
     // interface now: this one stays out of its way.
     if (e.code !== REPLACED) window.setTimeout(() => openSocket(receive, true), RETRY_MS);
   };
+}
+
+/** Linux: shows the interface in the DAW's window (`on`) or in the browser from now on. */
+export function setPluginWindow(on: boolean): void {
+  send({ t: 'embed', on });
 }
 
 /** Where the plugin's news goes once the app is running. */
