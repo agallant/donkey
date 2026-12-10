@@ -157,6 +157,12 @@ impl Inbox {
         self.flag(OVERFLOW);
     }
 
+    /// The interface has gone (its editor closed): the audio thread lets go of the notes and
+    /// pedal it held, as after an overflow. The host's carry on.
+    pub fn release_interface(&self) {
+        self.overflowed();
+    }
+
     /// Is the interface to hold back its notes (a panic or overflow not yet dealt with)?
     pub fn gated(&self) -> bool {
         self.gate.load(Ordering::Acquire)

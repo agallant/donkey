@@ -314,19 +314,22 @@ impl Bridge {
         }
     }
 
-    /// The editor has closed: no page message will send what's held back. If anything is, the
-    /// audio thread lets go of what the interface holds instead (a held-back panic still happens).
+    /// The editor has closed: nothing it holds will be released, and no page message will send
+    /// what's held back. The audio thread lets go of the interface's notes and pedal (and a
+    /// held-back panic still happens).
     pub fn editor_closed(&self) {
-        let Ok(mut held) = self.held.lock() else { return };
-        if held.is_empty() {
-            return;
-        }
-        let panic = held.iter().any(|h| matches!(h, Ordered::Panic));
-        held.clear();
+        let panic = match self.held.lock() {
+            Ok(mut held) => {
+                let p = held.iter().any(|h| matches!(h, Ordered::Panic));
+                held.clear();
+                p
+            }
+            Err(_) => false,
+        };
         if panic {
             self.inbox.panic();
         } else {
-            self.inbox.overflowed();
+            self.inbox.release_interface();
         }
     }
 
@@ -678,6 +681,29 @@ mod tests {
         b.handle(r#"{"t":"poll"}"#, &rec);
         e.receive();
         assert_eq!(gated_notes(&e), vec![64], "the panic stopped what came before it, not after");
+    }
+
+    #[test]
+    fn closing_the_editor_lets_go_of_what_it_held() {
+        use crate::midi::Sink;
+        let (tx, rx) = sync_channel(16);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        let mut e = engine_for(&b, rx);
+        e.note_on(48, 0.8, 0); // the host's
+        b.handle(r#"{"t":"sustain","on":true}"#, &rec);
+        b.handle(r#"{"t":"on","note":60,"vel":0.8,"ch":0}"#, &rec);
+        b.handle(r#"{"t":"off","note":60,"ch":0}"#, &rec); // held by the on-screen pedal
+        b.handle(r#"{"t":"on","note":64,"vel":0.8,"ch":0}"#, &rec);
+        e.receive();
+        b.editor_closed();
+        e.receive();
+        let sounding: Vec<i32> = e.synth.voices().iter().filter(|v| v.gate).map(|v| v.note).collect();
+        assert_eq!(sounding, vec![48], "only the host's note plays on");
+        // And the on-screen pedal is up: a host note now ends when released.
+        e.note_on(50, 0.8, 0);
+        Sink::note_off(&mut e, 50, 0);
+        assert!(e.synth.voices().iter().all(|v| v.note != 50 || !v.gate));
     }
 
     #[test]
