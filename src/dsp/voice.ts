@@ -28,6 +28,7 @@ import {
   WARP,
   fromNorm,
   syncBeats,
+  MOD_SLOTS,
 } from './params';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE, levelFor } from './wavetables';
 
@@ -71,6 +72,23 @@ export function keyPitch(host: VoiceHost, note: number): number {
 
 /** Where a note came from: played directly, the shared arp, or one part's own arp (`part0`..). */
 export type NoteSource = 'direct' | 'arp' | `part${number}`;
+
+/**
+ * What each mod-matrix slot adds to its destination for a voice whose sources are `src` (the
+ * voice's latest control block), into `out` (one per slot; all 0 for no voice). The same sum the
+ * voice makes, so the interface can show where modulation has moved a knob.
+ */
+export function slotValues(p: ArrayLike<number>, src: ArrayLike<number> | null, out: number[]): void {
+  for (let s = 0; s < MOD_SLOTS; s++) {
+    const slot = P.mod[s];
+    if (!src || !p[slot.src] || !p[slot.amt]) {
+      out[s] = 0;
+      continue;
+    }
+    const via = p[slot.via];
+    out[s] = src[p[slot.src]] * p[slot.amt] * (via > 0 ? src[via] : 1);
+  }
+}
 
 export class VoiceScratch {
   f1L = new Float32Array(BLOCK);

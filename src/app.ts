@@ -10,7 +10,7 @@ import { PresetBrowser } from './ui/browser';
 import { PatternDialog } from './ui/patterns';
 import { RandomizerDialog } from './ui/randomizer';
 import { knob } from './ui/controls';
-import { Scope, setResponseSampleRate } from './ui/displays';
+import { Scope, getScopeMode, scopeModeButtons, setResponseSampleRate, setScopeMode } from './ui/displays';
 import { h } from './ui/dom';
 import { loadGuardSetting, performancePanel } from './ui/performance';
 import { downloadPanel } from './ui/download';
@@ -24,7 +24,7 @@ import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from '
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
 import { ExpressionMirror, type MidiSettings, loadMidiSettings, midiSettingsPanel } from './ui/midi';
 import { storage } from './ui/storage';
-import { ModMap, setModMap } from './ui/modmap';
+import { ModMap, modMap, setModMap } from './ui/modmap';
 import { Store } from './ui/store';
 import { filterView, fxView, matrixView, modView, oscView, playView } from './ui/views';
 
@@ -33,6 +33,8 @@ const PERF: Readonly<{ bend: number; wheel: number; pressure: number; aux: numbe
 
 interface UiPrefs {
   tab?: string;
+  /** What the scopes show. */
+  scope?: 'wave' | 'spectrum';
   octave?: number;
   keysHidden?: boolean;
 }
@@ -42,11 +44,18 @@ const PREFS_KEY = 'donkey.v1.ui';
 export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null): void {
   const prefs: UiPrefs = storage.get<UiPrefs>(PREFS_KEY) ?? {};
   const savePrefs = () => storage.set(PREFS_KEY, prefs);
+  const pickScope = (m: 'wave' | 'spectrum') => {
+    setScopeMode(m);
+    prefs.scope = m;
+    savePrefs();
+  };
   const store = new Store();
   setModMap(new ModMap(store));
   const compute = new Compute();
   const library = new Library();
   const scope = new Scope();
+  const bigScope = new Scope();
+  if (prefs.scope === 'spectrum') setScopeMode('spectrum');
 
   // ---- Audio engine, started on the first gesture --------------------------------------------
   // Inside the native plugin, the plugin makes the sound and the host owns the parameters.
@@ -160,13 +169,13 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
         }
         for (const fn of queue.splice(0)) fn(e);
         if (sentSustain !== perf.sustain) e.sustain(perf.sustain);
-        if (e.analyser) scope.attach(e.analyser);
+        if (e.analyser) Scope.attachAll(e.analyser);
         setResponseSampleRate(e.sampleRate);
         if (!plugin && document.hidden) {
           // Hidden while starting up: don't keep playing in the background (the plugin plays on,
           // and its synth carries the host's notes too).
           e.panic();
-          scope.stop();
+          Scope.stopAll();
           void e.suspend();
         }
         e.onStats = (s) => {
@@ -179,6 +188,8 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
           loadMini.setAttribute('aria-label', s.cap > 0 ? `Synth load, voices limited to ${s.cap}` : 'Synth load');
           loadMini.classList.toggle('limited', s.cap > 0);
           meters.update(s.mods);
+          // Knobs the matrix moves show where it has them, while a note plays.
+          modMap()?.setLive(s.voices > 0 && s.slots ? s.slots : null);
         };
         const showState = () => {
           statusEl.textContent = e.running ? '' : 'Tap to resume sound';
@@ -395,7 +406,19 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
       },
       '🎲',
     ),
-    h('div', { class: 'scope-wrap' }, scope.el, voicesEl, loadEl),
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'scope-wrap',
+        title: 'Waveform or spectrum',
+        'aria-label': 'Output display: tap to switch between waveform and spectrum',
+        onclick: () => pickScope(getScopeMode() === 'wave' ? 'spectrum' : 'wave'),
+      },
+      scope.el,
+      voicesEl,
+      loadEl,
+    ),
     knob(store, 'master.volume', { label: 'Vol', small: true }),
     h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Menu and help', onclick: () => aboutDialog.showModal() }, '☰'),
   );
@@ -430,7 +453,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     ['filter', 'Filter', () => filterView(store)],
     ['mod', 'Mod', () => mod.el],
     ['matrix', 'Matrix', () => matrixView(store)],
-    ['fx', 'FX', () => fxView(store)],
+    ['fx', 'FX', () => fxView(store, { canvas: bigScope.el, modes: scopeModeButtons(pickScope) })],
     ['play', 'Play', () => playView(store, xy, () => patterns.open())],
   ];
   const tablist = h('nav', { class: 'tabs', role: 'tablist', 'aria-label': 'Sections' });
@@ -609,13 +632,14 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     if (document.hidden) {
       keyboard.releaseAll();
       releaseKeys();
-      scope.stop();
+      Scope.stopAll();
+      modMap()?.setLive(null);
       if (engine) {
         engine.panic();
         void engine.suspend();
       }
     } else if (engine) {
-      scope.start();
+      Scope.startAll();
       void engine.resume().catch(() => undefined);
     }
   });

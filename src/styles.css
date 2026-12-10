@@ -302,12 +302,24 @@ input {
 
 .scope-wrap {
   position: relative;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
   width: 132px;
   height: 40px;
   border-radius: 6px;
   background: var(--bg);
   border: 1px solid var(--line);
   flex: none;
+}
+
+.output-view {
+  height: clamp(96px, 22dvh, 180px);
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  overflow: hidden;
 }
 
 .scope {
@@ -553,6 +565,12 @@ a.btn {
   stroke: var(--accent-2);
   stroke-width: 2.5;
   stroke-linecap: round;
+}
+
+.knob-live {
+  fill: var(--text);
+  stroke: var(--accent-2);
+  stroke-width: 1;
 }
 
 .knob-pointer {

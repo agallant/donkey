@@ -555,12 +555,14 @@ impl Bridge {
         if seq != self.stats_seen.swap(seq, Ordering::AcqRel) {
             let f = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
             let mods: Vec<f32> = s.mods.iter().map(f).collect();
+            let slots: Vec<f32> = s.slots.iter().map(f).collect();
             out.push(json!({
                 "t": "stats",
                 "voices": s.voices.load(Ordering::Relaxed),
                 "load": f(&s.load),
                 "cap": s.cap.load(Ordering::Relaxed),
                 "mods": mods,
+                "slots": slots,
             })
             .to_string());
         }

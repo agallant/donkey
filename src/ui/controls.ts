@@ -50,8 +50,10 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
   const fill = svg('path', { class: 'knob-fill' });
   const dot = svg('line', { class: 'knob-pointer', x1: 20, y1: 20, x2: 20, y2: 6 });
   const ring = svg('path', { class: 'knob-mod' });
+  // Where modulation has the parameter right now, while a note plays.
+  const liveDot = svg('circle', { class: 'knob-live', r: 2.2, cx: 20, cy: 20 - R_MOD });
   const face = svg('svg', { viewBox: '0 0 40 40', class: 'knob-face', 'aria-hidden': 'true' });
-  face.append(svg('circle', { class: 'knob-body', cx: 20, cy: 20, r: 11 }), track, fill, ring, dot);
+  face.append(svg('circle', { class: 'knob-body', cx: 20, cy: 20, r: 11 }), track, fill, ring, liveDot, dot);
   const valueEl = h('span', { class: 'knob-value' });
   const labelId = nextId('kl');
   const el = h(
@@ -72,9 +74,20 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
 
   let current = def.def;
   let modRange: { lo: number; hi: number } | undefined;
+  let live: number | undefined;
+  const renderLive = (n: number) => {
+    if (live === undefined || !modRange) {
+      liveDot.setAttribute('visibility', 'hidden');
+      return;
+    }
+    const at = START + Math.max(0, Math.min(1, n + live)) * SWEEP;
+    liveDot.setAttribute('visibility', 'visible');
+    liveDot.setAttribute('transform', `rotate(${at.toFixed(1)} 20 20)`);
+  };
   const render = (v: number) => {
     current = v;
     const n = toNorm(def, v);
+    renderLive(n);
     // Teal ring: how far the mod matrix can move this parameter from where the knob sits.
     if (modRange) {
       const lo = Math.max(0, Math.min(1, n + modRange.lo));
@@ -97,6 +110,10 @@ export function knob(store: Store, id: string, opts: KnobOptions = {}): HTMLElem
     modRange = r;
     el.classList.toggle('is-modulated', Boolean(r));
     render(current);
+  });
+  modMap()?.watchLive(index, (o) => {
+    live = o;
+    renderLive(toNorm(def, current));
   });
   for (const other of opts.refreshOn ?? []) store.watch(pi(other), () => render(current));
 

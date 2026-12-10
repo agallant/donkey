@@ -1,4 +1,5 @@
-// Which parameters the matrix modulates, and how far: drives the teal rings on knobs.
+// Which parameters the matrix modulates, and how far: drives the teal rings on knobs. While a
+// note plays, also where the modulation has them right now (a dot on the ring).
 
 import { DESTS, LFO_COUNT, MOD_SLOTS, SRC, pi } from '../dsp/params';
 import type { Store } from './store';
@@ -15,6 +16,11 @@ export class ModMap {
   private ranges = new Map<number, ModRange>();
   private listeners = new Map<number, Set<(r: ModRange | undefined) => void>>();
   private queued = false;
+  /** Each slot's knob (or -1), as of the last recompute. */
+  private slotTarget: number[] = new Array<number>(MOD_SLOTS).fill(-1);
+  /** Live offsets by knob, from the engine's latest report. */
+  private live = new Map<number, number>();
+  private liveListeners = new Map<number, Set<(offset: number | undefined) => void>>();
 
   constructor(private store: Store) {
     const watched = [] as number[];
@@ -56,6 +62,7 @@ export class ModMap {
   private recompute(): void {
     const v = this.store.values;
     const next = new Map<number, ModRange>();
+    this.slotTarget.fill(-1);
     for (let s = 1; s <= MOD_SLOTS; s++) {
       const src = v[pi(`mod${s}.src`)];
       const dest = DESTS[v[pi(`mod${s}.dst`)]];
@@ -68,6 +75,7 @@ export class ModMap {
       const [c, d] = via ? this.sourceRange(via) : [1, 1];
       const products = [a * c, a * d, b * c, b * d].map((x) => x * amt);
       const index = target;
+      this.slotTarget[s - 1] = target;
       const r = next.get(index) ?? { lo: 0, hi: 0 };
       r.lo += Math.min(...products);
       r.hi += Math.max(...products);
@@ -76,6 +84,33 @@ export class ModMap {
     const changed = new Set<number>([...this.ranges.keys(), ...next.keys()]);
     this.ranges = next;
     for (const i of changed) this.listeners.get(i)?.forEach((l) => l(next.get(i)));
+  }
+
+  /**
+   * The engine's latest report of what each slot adds (null when no note plays, or an engine
+   * that doesn't report it): moves the live dots.
+   */
+  setLive(slots: ArrayLike<number> | null): void {
+    const next = new Map<number, number>();
+    if (slots) {
+      for (let s = 0; s < MOD_SLOTS; s++) {
+        const t = this.slotTarget[s];
+        if (t >= 0) next.set(t, (next.get(t) ?? 0) + (slots[s] ?? 0));
+      }
+    }
+    for (const i of new Set([...this.live.keys(), ...next.keys()])) {
+      const v = next.get(i);
+      if (v !== this.live.get(i)) this.liveListeners.get(i)?.forEach((l) => l(v));
+    }
+    this.live = next;
+  }
+
+  /** Calls back now and whenever the live offset of a parameter changes (undefined: none). */
+  watchLive(index: number, l: (offset: number | undefined) => void): void {
+    let set = this.liveListeners.get(index);
+    if (!set) this.liveListeners.set(index, (set = new Set()));
+    set.add(l);
+    l(this.live.get(index));
   }
 
   /** Calls back now and whenever the modulation range of a parameter changes. */

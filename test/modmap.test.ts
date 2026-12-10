@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { DEST_NAMES, SOURCES, pi } from '../src/dsp/params';
 import { ModMap } from '../src/ui/modmap';
+import { slotValues } from '../src/dsp/voice';
+import { SRC } from '../src/dsp/params';
+import { makeSynth, render } from './helpers';
 import { Store } from '../src/ui/store';
 
 describe('ModMap', () => {
@@ -38,5 +41,44 @@ describe('ModMap', () => {
     s.set(pi('lfo2.mode'), 1); // Free
     await Promise.resolve();
     expect(seen).toBeUndefined();
+  });
+
+  it('places the live dot where the slots that move a knob have it, and hides it with no note', async () => {
+    const s = new Store();
+    for (let k = 1; k <= 16; k++) s.set(pi(`mod${k}.src`), 0);
+    const m = new ModMap(s);
+    let live: number | undefined = 99;
+    m.watchLive(pi('f1.cutoff'), (o) => (live = o));
+    s.set(pi('mod1.src'), SOURCES.indexOf('LFO 1'));
+    s.set(pi('mod1.dst'), DEST_NAMES.indexOf('F1 Cutoff'));
+    s.set(pi('mod1.amt'), 0.3);
+    s.set(pi('mod3.src'), SOURCES.indexOf('Env 2'));
+    s.set(pi('mod3.dst'), DEST_NAMES.indexOf('F1 Cutoff'));
+    s.set(pi('mod3.amt'), 0.2);
+    await Promise.resolve();
+    const slots = new Array<number>(16).fill(0);
+    slots[0] = 0.1;
+    slots[1] = 5; // a slot with no target: ignored
+    slots[2] = -0.05;
+    m.setLive(slots);
+    expect(live).toBeCloseTo(0.05);
+    m.setLive(null);
+    expect(live).toBeUndefined();
+  });
+
+  it('reports what each slot adds, as the voice sums it', () => {
+    const synth = makeSynth({
+      'mod1.src': SRC.velocity, 'mod1.dst': DEST_NAMES.indexOf('F1 Cutoff'), 'mod1.amt': 0.5,
+      'mod2.src': SRC.constant, 'mod2.dst': DEST_NAMES.indexOf('F1 Cutoff'), 'mod2.amt': -0.25, 'mod2.via': SRC.velocity,
+    });
+    synth.noteOn(60, 0.8);
+    render(synth, 0.02);
+    const out = new Array<number>(16).fill(1);
+    slotValues(synth.params, synth.voices.find((v) => v.active)!.src, out);
+    expect(out[0]).toBeCloseTo(0.4);
+    expect(out[1]).toBeCloseTo(-0.2);
+    expect(out.slice(2)).toEqual(new Array(14).fill(0));
+    slotValues(synth.params, null, out);
+    expect(out).toEqual(new Array(16).fill(0));
   });
 });
