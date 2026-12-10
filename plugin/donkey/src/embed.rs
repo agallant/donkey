@@ -127,6 +127,12 @@ pub fn checked() -> Option<bool> {
     AVAILABLE.get().copied()
 }
 
+/// Tests: as if the check had passed.
+#[cfg(test)]
+pub fn pass_check() {
+    let _ = AVAILABLE.set(true);
+}
+
 /// The helper, showing the page in a window of the host's.
 pub struct Helper {
     child: Child,

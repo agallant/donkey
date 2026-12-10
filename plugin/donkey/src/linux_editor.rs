@@ -33,6 +33,12 @@ struct Page {
     /// The host kept its window's size when asked to fit the interface: it shows there when the
     /// window opens next (the host asks for the size then).
     refused: AtomicBool,
+    /// The size last given to the host (Editor::size), and the size its window has: given when
+    /// it opened the window, or accepted since.
+    size: Mutex<((u32, u32), (u32, u32))>,
+    /// Held while the window changes between the panel and the interface, so the helper starts
+    /// only in a window the host has made big enough.
+    switch: Mutex<()>,
     /// What the page was last told about the window (whether it works here, whether it's chosen,
     /// whether it waits for the window to open again).
     told: Mutex<Option<(bool, bool, bool)>>,
@@ -53,6 +59,7 @@ impl Page {
         if on && embed::checked() != Some(true) {
             return;
         }
+        let _switching = self.switch.lock();
         embed::choose(on);
         self.refused.store(false, Ordering::Release);
         self.embedded.store(on, Ordering::Release);
@@ -65,7 +72,38 @@ impl Page {
 
     /// Asks the host to fit its window to the panel or the interface. Did it?
     fn resize(&self) -> bool {
-        self.host().is_some_and(|h| h.request_resize())
+        let done = self.host().is_some_and(|h| h.request_resize());
+        if done {
+            if let Ok(mut s) = self.size.lock() {
+                s.1 = s.0;
+            }
+        }
+        done
+    }
+
+    /// Is the interface to show in the window now? Wanted, it works here, and the host's window
+    /// has its size (asked for here if not: when the host keeps its size, the panel stays).
+    fn embed_now(&self) -> bool {
+        let _switching = self.switch.lock();
+        if !self.embedded.load(Ordering::Acquire) || embed::checked() != Some(true) {
+            return false;
+        }
+        let fits = self.size.lock().is_ok_and(|s| s.1 == EMBEDDED_SIZE);
+        if !fits && !self.resize() {
+            self.embedded.store(false, Ordering::Release);
+            self.refused.store(true, Ordering::Release);
+            return false;
+        }
+        true
+    }
+
+    /// The size to give the host now (and remember having given).
+    fn size_now(&self) -> (u32, u32) {
+        let size = if self.embedding() { EMBEDDED_SIZE } else { SIZE };
+        if let Ok(mut s) = self.size.lock() {
+            s.0 = size;
+        }
+        size
     }
 
     fn embed_status(&self) -> (bool, bool, bool) {
@@ -152,6 +190,8 @@ impl BrowserEditor {
             host: Mutex::new(None),
             embedded: AtomicBool::new(embed::chosen()),
             refused: AtomicBool::new(false),
+            size: Mutex::new((SIZE, SIZE)),
+            switch: Mutex::new(()),
             told: Mutex::new(None),
         };
         Self { page: Arc::new(page), server: Arc::default(), check: Mutex::new(None), check_stop: Arc::default() }
@@ -246,6 +286,10 @@ impl Editor for BrowserEditor {
         if let Ok(mut h) = self.page.host.lock() {
             *h = Some(context);
         }
+        // The host made its window the size it was last given.
+        if let Ok(mut s) = self.page.size.lock() {
+            s.1 = s.0;
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let thread = match parent {
             ParentWindowHandle::X11Window(window) => {
@@ -270,11 +314,7 @@ impl Editor for BrowserEditor {
     }
 
     fn size(&self) -> (u32, u32) {
-        if self.page.embedding() {
-            EMBEDDED_SIZE
-        } else {
-            SIZE
-        }
+        self.page.size_now()
     }
 
     fn set_scale_factor(&self, _factor: f32) -> bool {
@@ -304,8 +344,7 @@ fn show(parent: u32, page: &Arc<Page>, server: &Mutex<Option<Server>>, stop: &At
         if stop.load(Ordering::Acquire) {
             break;
         }
-        if page.embedded.load(Ordering::Acquire) && embed::checked() == Some(true) {
-            page.resize();
+        if page.embed_now() {
             let Some(url) = serve(page, server) else { return };
             let Some(mut helper) = embed::Helper::start(parent, EMBEDDED_SIZE, &url) else {
                 nih_error!("Could not start the window helper: the interface opens in the browser.");
@@ -343,6 +382,95 @@ fn show(parent: u32, page: &Arc<Page>, server: &Mutex<Option<Server>>, stop: &At
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+    use std::sync::Weak;
+
+    /// Stands in for the host's window: asks the editor for its size, as nih-plug does, and
+    /// takes it or keeps its own.
+    struct Host {
+        page: Mutex<Weak<Page>>,
+        takes: AtomicBool,
+        asked: AtomicU32,
+    }
+
+    impl GuiContext for Host {
+        fn plugin_api(&self) -> PluginApi {
+            PluginApi::Clap
+        }
+        fn request_resize(&self) -> bool {
+            self.asked.fetch_add(1, Ordering::AcqRel);
+            if let Some(page) = self.page.lock().unwrap().upgrade() {
+                page.size_now();
+            }
+            self.takes.load(Ordering::Acquire)
+        }
+        unsafe fn raw_begin_set_parameter(&self, _param: ParamPtr) {}
+        unsafe fn raw_set_parameter_normalized(&self, _param: ParamPtr, _normalized: f32) {}
+        unsafe fn raw_end_set_parameter(&self, _param: ParamPtr) {}
+        fn get_state(&self) -> PluginState {
+            unimplemented!()
+        }
+        fn set_state(&self, _state: PluginState) {}
+    }
+
+    fn page(embedded: bool, takes: bool) -> (Arc<Page>, Arc<Host>) {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(16);
+        let bridge = Arc::new(Bridge::new(Arc::new(crate::params::DonkeyParams::new()), tx, Arc::new(Default::default())));
+        let editor = BrowserEditor::new(bridge);
+        editor.page.embedded.store(embedded, Ordering::Release);
+        let host = Arc::new(Host { page: Mutex::new(Weak::new()), takes: AtomicBool::new(takes), asked: AtomicU32::new(0) });
+        *host.page.lock().unwrap() = Arc::downgrade(&editor.page);
+        // The host opens its window at the size it's given.
+        Editor::size(&editor);
+        *editor.page.host.lock().unwrap() = Some(host.clone());
+        if let Ok(mut s) = editor.page.size.lock() {
+            s.1 = s.0;
+        }
+        (editor.page.clone(), host)
+    }
+
+    #[test]
+    fn the_interface_shows_in_the_window_only_once_the_host_has_made_room() {
+        let dir = std::env::temp_dir().join(format!("donkey-test-{}", std::process::id()));
+        std::env::set_var("XDG_CONFIG_HOME", &dir);
+        embed::pass_check();
+
+        // Chosen from the page or the panel, and the host keeps its window's size: the panel
+        // stays, the choice is kept for when the window opens again, and the page hears so.
+        let (p, host) = page(false, false);
+        p.set_embedded(true);
+        assert!(!p.embedding());
+        assert!(!p.embed_now(), "no helper in the small window");
+        assert_eq!(p.embed_status(), (true, true, true));
+        assert!(embed::chosen());
+
+        // A host that makes room.
+        host.takes.store(true, Ordering::Release);
+        p.set_embedded(true);
+        assert!(p.embed_now());
+        assert_eq!(p.embed_status(), (true, true, false));
+
+        // Opened with the choice saved while the check was still running: the window has the
+        // panel's size, so the host is asked first, and its answer counts.
+        let (p, host) = page(true, false);
+        if let Ok(mut s) = p.size.lock() {
+            *s = (SIZE, SIZE);
+        }
+        assert!(!p.embed_now());
+        assert_eq!(host.asked.load(Ordering::Acquire), 1);
+        assert_eq!(p.embed_status(), (true, true, true));
+
+        // Opened with the interface's size already: nothing to ask.
+        let (p, host) = page(true, false);
+        assert!(p.embed_now());
+        assert_eq!(host.asked.load(Ordering::Acquire), 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
