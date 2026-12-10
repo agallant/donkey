@@ -35,7 +35,7 @@ export function downloadPanel(os: PluginOs | null = detectOs(navigator.userAgent
     h(
       'p',
       {},
-      'Donkey also comes as an instrument plugin (VST3 and CLAP, plus Audio Unit on Mac) for Ableton Live, Logic, Bitwig, Reaper, FL Studio and other music software on a computer. It sounds the same as here, with the same screens on Mac and Windows.',
+      'Donkey also comes as an instrument plugin (VST3 and CLAP, plus Audio Unit on Mac) for Ableton Live, Logic, Bitwig, Reaper, FL Studio and other music software on a computer. It sounds the same as here, with the same screens (on Linux, in your browser).',
     ),
     h(
       'div',
