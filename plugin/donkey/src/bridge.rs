@@ -10,7 +10,7 @@ use donkey_dsp::generated::{OSC_COUNT, PARAMS, PARAM_COUNT};
 use nih_plug::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -88,9 +88,30 @@ impl Outbox {
     }
 }
 
+/// Notes and panics held back while the queue is full, in order, at most.
+const HELD_BACK: usize = 1024;
+
+/// A message whose order matters.
+#[derive(Clone, Copy)]
+enum Ordered {
+    Live(Live),
+    Panic,
+}
+
+impl Ordered {
+    fn msg(self) -> Msg {
+        match self {
+            Ordered::Live(l) => Msg::Live(l),
+            Ordered::Panic => Msg::Panic,
+        }
+    }
+}
+
 pub struct Bridge {
     pub params: Arc<DonkeyParams>,
     tx: SyncSender<Msg>,
+    /// Ordered messages waiting for room in the queue (or for the gate to open).
+    held: Mutex<VecDeque<Ordered>>,
     /// What the interface sends outside the queue (engine.rs).
     pub inbox: Arc<Inbox>,
     outbox: Mutex<Outbox>,
@@ -142,6 +163,7 @@ impl Bridge {
         Self {
             params,
             tx,
+            held: Mutex::new(VecDeque::with_capacity(HELD_BACK)),
             inbox: Arc::new(Inbox::default()),
             outbox: Mutex::new(Outbox::new()),
             user_gen,
@@ -195,10 +217,39 @@ impl Bridge {
     }
 
     /// Notes and other messages whose order matters. A full queue means the audio thread isn't
-    /// keeping up (or isn't running): it then stops what the interface plays once it catches up.
-    fn live(&self, l: Live) {
-        if self.tx.try_send(Msg::Live(l)).is_err() {
+    /// keeping up (or isn't running): they wait here, in order, for room. Only if too many pile up
+    /// are they dropped, and then the audio thread lets go of what the interface holds (or panics,
+    /// if a panic was among them) before taking any more.
+    fn ordered(&self, m: Ordered) {
+        let Ok(mut held) = self.held.lock() else { return };
+        Self::send_held(&self.tx, &self.inbox, &mut held);
+        if held.is_empty() && !self.inbox.gated() && self.tx.try_send(m.msg()).is_ok() {
+            return;
+        }
+        if held.len() < HELD_BACK {
+            held.push_back(m);
+            return;
+        }
+        let panic = matches!(m, Ordered::Panic) || held.iter().any(|h| matches!(h, Ordered::Panic));
+        held.clear();
+        if panic {
+            self.inbox.panic();
+        } else {
             self.inbox.overflowed();
+        }
+    }
+
+    fn live(&self, l: Live) {
+        self.ordered(Ordered::Live(l));
+    }
+
+    /// Sends what was held back, in order, as far as there's room (and the gate is open).
+    fn send_held(tx: &SyncSender<Msg>, inbox: &Inbox, held: &mut VecDeque<Ordered>) {
+        while let Some(&m) = held.front() {
+            if inbox.gated() || tx.try_send(m.msg()).is_err() {
+                break;
+            }
+            held.pop_front();
         }
     }
 
@@ -263,6 +314,22 @@ impl Bridge {
         }
     }
 
+    /// The editor has closed: no page message will send what's held back. If anything is, the
+    /// audio thread lets go of what the interface holds instead (a held-back panic still happens).
+    pub fn editor_closed(&self) {
+        let Ok(mut held) = self.held.lock() else { return };
+        if held.is_empty() {
+            return;
+        }
+        let panic = held.iter().any(|h| matches!(h, Ordered::Panic));
+        held.clear();
+        if panic {
+            self.inbox.panic();
+        } else {
+            self.inbox.overflowed();
+        }
+    }
+
     /// Are parameter writes still waiting for the host to take earlier ones?
     pub fn has_waiting(&self) -> bool {
         self.outbox.lock().map(|o| o.waiting.iter().any(|n| !n.is_nan())).unwrap_or(false)
@@ -272,6 +339,9 @@ impl Bridge {
     pub fn handle(&self, text: &str, setter: &dyn Setter) -> Option<String> {
         let msg: FromPage = serde_json::from_str(text).ok()?;
         let out = self.take(msg, setter);
+        if let Ok(mut held) = self.held.lock() {
+            Self::send_held(&self.tx, &self.inbox, &mut held);
+        }
         self.flush(setter);
         out
     }
@@ -356,12 +426,8 @@ impl Bridge {
             FromPage::Aux { v } => self.inbox.control(Live::Aux(v)),
             FromPage::Xy { i, v } => self.inbox.control(Live::Xy(i, v)),
             FromPage::Sustain { on } => self.live(Live::Sustain(on)),
-            // In order with the notes around it; if it doesn't fit, it still happens.
-            FromPage::Panic => {
-                if self.tx.try_send(Msg::Panic).is_err() {
-                    self.inbox.panic();
-                }
-            }
+            // In order with the notes around it.
+            FromPage::Panic => self.ordered(Ordered::Panic),
         }
         None
     }
@@ -574,9 +640,66 @@ mod tests {
         // The pads don't take room in the queue: the release still fits.
         b.handle(r#"{"t":"off","note":60,"ch":0}"#, &rec);
         assert!(!b.inbox.overflowed_yet());
-        // A note that doesn't fit is remembered as an overflow.
+        // Notes that don't fit wait their turn; only past what can be held back is anything lost.
+        for _ in 0..HELD_BACK {
+            b.handle(r#"{"t":"on","note":62,"vel":0.8,"ch":0}"#, &rec);
+        }
+        assert!(!b.inbox.overflowed_yet());
         b.handle(r#"{"t":"on","note":62,"vel":0.8,"ch":0}"#, &rec);
         assert!(b.inbox.overflowed_yet());
+    }
+
+    /// An engine reading this bridge's queue and inbox.
+    fn engine_for(b: &Bridge, rx: std::sync::mpsc::Receiver<Msg>) -> crate::engine::Engine {
+        let mut e = crate::engine::Engine::new(48000.0, 512, &donkey_dsp::params::default_values(), rx, Arc::new(Default::default()));
+        e.inbox = b.inbox.clone();
+        e.prepare();
+        e
+    }
+
+    fn gated_notes(e: &crate::engine::Engine) -> Vec<i32> {
+        e.synth.voices().iter().filter(|v| v.gate).map(|v| v.note).collect()
+    }
+
+    #[test]
+    fn a_panic_that_waits_for_room_keeps_its_place_among_the_notes() {
+        let (tx, rx) = sync_channel(2);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        let mut e = engine_for(&b, rx);
+        b.handle(r#"{"t":"on","note":60,"vel":0.8,"ch":0}"#, &rec);
+        b.handle(r#"{"t":"on","note":62,"vel":0.8,"ch":0}"#, &rec);
+        // The queue is full: the panic and the note after it wait.
+        b.handle(r#"{"t":"panic"}"#, &rec);
+        b.handle(r#"{"t":"on","note":64,"vel":0.8,"ch":0}"#, &rec);
+        e.receive();
+        assert_eq!(gated_notes(&e), vec![60, 62], "the panic hasn't been sent yet");
+        // The next message from the page sends what waited, in order.
+        b.handle(r#"{"t":"poll"}"#, &rec);
+        e.receive();
+        assert_eq!(gated_notes(&e), vec![64], "the panic stopped what came before it, not after");
+    }
+
+    #[test]
+    fn notes_after_an_overflow_wait_until_it_is_dealt_with() {
+        let (tx, rx) = sync_channel(1);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        let mut e = engine_for(&b, rx);
+        b.handle(r#"{"t":"on","note":60,"vel":0.8,"ch":0}"#, &rec);
+        // More than can be held back: dropped, and the gate closes.
+        for _ in 0..=HELD_BACK {
+            b.handle(r#"{"t":"off","note":60,"ch":0}"#, &rec);
+        }
+        assert!(b.inbox.gated());
+        // A note played now waits behind the gate, though the queue has room once drained.
+        e.receive();
+        b.handle(r#"{"t":"on","note":67,"vel":0.8,"ch":0}"#, &rec);
+        assert!(gated_notes(&e).is_empty(), "the interface's note let go after the overflow");
+        assert!(!b.inbox.gated());
+        b.handle(r#"{"t":"poll"}"#, &rec);
+        e.receive();
+        assert_eq!(gated_notes(&e), vec![67], "the note after the overflow plays");
     }
 
     #[test]

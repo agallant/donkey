@@ -105,6 +105,7 @@ impl Drop for Open {
         if let Ok(mut w) = self.webview.try_borrow_mut() {
             w.take();
         }
+        self.bridge.editor_closed();
         // Edits still waiting for the host to take earlier ones were sent on the page's next
         // message, and there won't be one: send them as the host takes the rest.
         if self.bridge.has_waiting() {

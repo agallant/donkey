@@ -101,6 +101,9 @@ pub struct Inbox {
     patch: Mutex<Option<Box<[f32]>>>,
     /// Some(tuning) when a change is waiting (the tuning itself None for equal temperament).
     tuning: Mutex<Option<Option<Box<[f64]>>>>,
+    /// Set with a panic or overflow flag: the interface holds back its notes until the audio
+    /// thread has dealt with it, so none sent after it is caught up in it.
+    gate: AtomicBool,
 }
 
 impl Inbox {
@@ -142,13 +145,21 @@ impl Inbox {
         self.flag(TUNING);
     }
 
+    /// A panic that couldn't wait for room in the queue. Closes the gate.
     pub fn panic(&self) {
+        self.gate.store(true, Ordering::Release);
         self.flag(PANIC);
     }
 
-    /// A note or other ordered message didn't fit in the queue.
+    /// Notes or other ordered messages had to be dropped. Closes the gate.
     pub fn overflowed(&self) {
+        self.gate.store(true, Ordering::Release);
         self.flag(OVERFLOW);
+    }
+
+    /// Is the interface to hold back its notes (a panic or overflow not yet dealt with)?
+    pub fn gated(&self) -> bool {
+        self.gate.load(Ordering::Acquire)
     }
 
     /// Drops a patch, tuning or overload setting not yet taken up: they were for a project the
@@ -553,6 +564,13 @@ impl Engine {
             self.panic();
         } else if dirty & OVERFLOW != 0 {
             self.release_ui();
+        }
+        if dirty & (PANIC | OVERFLOW) != 0 {
+            // Dealt with: the interface may send what it held back (unless another came up meanwhile).
+            inbox.gate.store(false, Ordering::Release);
+            if inbox.dirty.load(Ordering::Acquire) & (PANIC | OVERFLOW) != 0 {
+                inbox.gate.store(true, Ordering::Release);
+            }
         }
     }
 
