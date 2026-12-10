@@ -225,7 +225,7 @@ impl Bridge {
 
     /// Sends waiting parameter changes, as many as the host has room for. A write has been taken
     /// once the host echoes it back (host_changed) or the parameter holds its value.
-    fn flush(&self, setter: &dyn Setter) {
+    pub fn flush(&self, setter: &dyn Setter) {
         let Ok(mut o) = self.outbox.lock() else { return };
         let o = &mut *o;
         for i in 0..PARAM_COUNT {
@@ -259,6 +259,11 @@ impl Bridge {
             o.sent[i] = n;
             o.in_flight += 1;
         }
+    }
+
+    /// Are parameter writes still waiting for the host to take earlier ones?
+    pub fn has_waiting(&self) -> bool {
+        self.outbox.lock().map(|o| o.waiting.iter().any(|n| !n.is_nan())).unwrap_or(false)
     }
 
     /// Handles one message from the page; returns the script to run in it, if any.
@@ -349,7 +354,12 @@ impl Bridge {
             FromPage::Aux { v } => self.inbox.control(Live::Aux(v)),
             FromPage::Xy { i, v } => self.inbox.control(Live::Xy(i, v)),
             FromPage::Sustain { on } => self.live(Live::Sustain(on)),
-            FromPage::Panic => self.inbox.panic(),
+            // In order with the notes around it; if it doesn't fit, it still happens.
+            FromPage::Panic => {
+                if self.tx.try_send(Msg::Panic).is_err() {
+                    self.inbox.panic();
+                }
+            }
         }
         None
     }

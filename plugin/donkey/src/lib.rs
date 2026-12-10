@@ -90,6 +90,8 @@ pub struct Donkey {
     /// Held here between engines (each initialize makes a new one).
     rx: Option<Receiver<Msg>>,
     user_gen: Arc<[AtomicU32; OSC_COUNT]>,
+    /// The restored state (DonkeyParams::extra_seq) the last engine started from.
+    extra_applied: u32,
 }
 
 impl Default for Donkey {
@@ -106,6 +108,7 @@ impl Default for Donkey {
             worker: Worker::new(tx),
             rx: Some(rx),
             user_gen,
+            extra_applied: 0,
         }
     }
 }
@@ -184,6 +187,13 @@ impl Plugin for Donkey {
         let mut engine = Engine::new(config.sample_rate as f64, max_block, &values, rx, self.user_gen.clone());
         engine.stats = self.bridge.stats.clone();
         engine.inbox = self.bridge.inbox.clone();
+        // A project the host restored since: settings the interface sent for the old one are
+        // out of date (the new engine starts from the restored ones).
+        let restored = self.params.extra_seq.load(Ordering::Acquire);
+        if restored != self.extra_applied {
+            self.extra_applied = restored;
+            self.bridge.inbox.forget_settings();
+        }
         self.bridge.sample_rate.store(config.sample_rate.to_bits(), Ordering::Release);
         self.engine = Some(engine);
         let extra = self.params.extra.lock().map(|e| e.clone()).unwrap_or_default();

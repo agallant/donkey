@@ -92,6 +92,8 @@ impl HasWindowHandle for Parent {
 struct Open {
     webview: Rc<RefCell<Option<WebView>>>,
     _context: Box<WebContext>,
+    bridge: Arc<Bridge>,
+    host: Arc<dyn GuiContext>,
 }
 
 // SAFETY: nih-plug only creates and drops editor handles on the host's main thread.
@@ -102,6 +104,20 @@ impl Drop for Open {
         // The page's message handler holds on to the webview cell: let go of the webview here.
         if let Ok(mut w) = self.webview.try_borrow_mut() {
             w.take();
+        }
+        // Edits still waiting for the host to take earlier ones were sent on the page's next
+        // message, and there won't be one: send them as the host takes the rest.
+        if self.bridge.has_waiting() {
+            let (bridge, host) = (self.bridge.clone(), self.host.clone());
+            std::thread::spawn(move || {
+                for _ in 0..500 {
+                    bridge.flush(&(&*bridge.params, &*host));
+                    if !bridge.has_waiting() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            });
         }
     }
 }
@@ -115,6 +131,7 @@ impl Editor for WebEditor {
         let webview: Rc<RefCell<Option<WebView>>> = Rc::new(RefCell::new(None));
         let bridge = self.bridge.clone();
         let cell = webview.clone();
+        let host = context.clone();
         let ipc = move |req: Request<String>| {
             let setter = (&*bridge.params, &*context);
             if let Some(js) = bridge.handle(req.body(), &setter) {
@@ -143,7 +160,7 @@ impl Editor for WebEditor {
             Ok(w) => *webview.borrow_mut() = Some(w),
             Err(e) => nih_error!("Could not open the interface: {e}"),
         }
-        Box::new(Open { webview, _context: web_context })
+        Box::new(Open { webview, _context: web_context, bridge: self.bridge.clone(), host })
     }
 
     fn size(&self) -> (u32, u32) {

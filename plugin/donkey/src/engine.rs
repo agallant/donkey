@@ -151,6 +151,18 @@ impl Inbox {
         self.flag(OVERFLOW);
     }
 
+    /// Drops a patch, tuning or overload setting not yet taken up: they were for a project the
+    /// host has since replaced with another.
+    pub fn forget_settings(&self) {
+        self.dirty.fetch_and(!(PATCH | TUNING | GUARD), Ordering::AcqRel);
+        if let Ok(mut p) = self.patch.lock() {
+            p.take();
+        }
+        if let Ok(mut t) = self.tuning.lock() {
+            t.take();
+        }
+    }
+
     #[cfg(test)]
     pub fn overflowed_yet(&self) -> bool {
         self.dirty.load(Ordering::Acquire) & OVERFLOW != 0
@@ -961,6 +973,34 @@ mod tests {
         e.receive();
         assert_eq!(e.values[cutoff], 1234.0);
         assert!(!e.inbox.has_patch(), "taken up");
+    }
+
+    #[test]
+    fn settings_for_a_replaced_project_are_forgotten() {
+        let mut e = engine(512);
+        let cutoff = index_of("f1.cutoff").unwrap();
+        let before = e.values[cutoff];
+        let mut values = donkey_dsp::params::default_values();
+        values[cutoff] = 1234.0;
+        e.inbox.patch(values.into_boxed_slice());
+        e.inbox.guard(false);
+        e.inbox.forget_settings();
+        assert!(!e.inbox.has_patch());
+        e.receive();
+        assert_eq!(e.values[cutoff], before, "the old project's patch isn't taken up");
+    }
+
+    #[test]
+    fn a_note_played_after_a_panic_plays_on() {
+        let (tx, rx) = sync_channel(8);
+        let mut e = Engine::with_rng(48000.0, 512, &donkey_dsp::params::default_values(), rx, Arc::new(Default::default()), Rng::new(7));
+        e.prepare();
+        tx.try_send(Msg::Live(Live::On { note: 60, vel: 0.8, ch: 0 })).unwrap();
+        tx.try_send(Msg::Panic).unwrap();
+        tx.try_send(Msg::Live(Live::On { note: 64, vel: 0.8, ch: 0 })).unwrap();
+        e.receive();
+        let gated: Vec<i32> = e.synth.voices().iter().filter(|v| v.gate).map(|v| v.note).collect();
+        assert_eq!(gated, vec![64]);
     }
 
     #[test]

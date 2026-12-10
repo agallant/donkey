@@ -161,8 +161,9 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
         if (sentSustain !== perf.sustain) e.sustain(perf.sustain);
         if (e.analyser) scope.attach(e.analyser);
         setResponseSampleRate(e.sampleRate);
-        if (document.hidden) {
-          // Hidden while starting up: don't keep playing in the background.
+        if (!plugin && document.hidden) {
+          // Hidden while starting up: don't keep playing in the background (the plugin plays on,
+          // and its synth carries the host's notes too).
           e.panic();
           scope.stop();
           void e.suspend();
