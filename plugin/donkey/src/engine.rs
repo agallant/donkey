@@ -820,9 +820,10 @@ impl Engine {
     pub fn panic(&mut self) {
         self.ui_held = [0; 128];
         self.ui_sustain = false;
-        self.host_sustain = false;
         self.synth.all_notes_off(true);
         self.synth.reset_expression();
+        // The host's pedal stays as the host left it (a host reset lifts it through the MIDI path).
+        self.synth.set_sustain(self.host_sustain);
     }
 
     // ---- Rendering ----------------------------------------------------------------------------
@@ -1029,6 +1030,26 @@ mod tests {
         let held: Vec<i32> = e.synth.voices().iter().filter(|v| v.active && v.gate).map(|v| v.note).collect();
         assert!(held.contains(&48), "the host's pedal still holds its note: {held:?}");
         // Once the host lets go of its pedal, both notes end.
+        Sink::sustain(&mut e, false);
+        assert!(e.synth.voices().iter().all(|v| !v.gate));
+    }
+
+    #[test]
+    fn a_panic_leaves_the_hosts_pedal_down() {
+        use crate::midi::Sink;
+        let mut e = engine(512);
+        Sink::sustain(&mut e, true);
+        e.note_on(48, 0.8, 0);
+        e.apply(Msg::Panic);
+        assert!(e.synth.voices().iter().all(|v| !v.gate), "the panic stops the host's note too");
+        // The host's pedal is still down: with the on-screen pedal pressed too, its next note rings
+        // on after release, and the editor closing (which lets go of the on-screen pedal) doesn't
+        // end it.
+        e.play(Live::Sustain(true));
+        e.note_on(50, 0.8, 0);
+        Sink::note_off(&mut e, 50, 0);
+        e.release_ui();
+        assert!(e.synth.voices().iter().any(|v| v.note == 50 && v.gate));
         Sink::sustain(&mut e, false);
         assert!(e.synth.voices().iter().all(|v| !v.gate));
     }

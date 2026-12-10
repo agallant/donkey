@@ -177,6 +177,7 @@ impl Plugin for Donkey {
         };
         // Whatever was on its way was for the previous engine.
         while rx.try_recv().is_ok() {}
+        self.bridge.discard_held();
         let mut values = vec![0f32; PARAM_COUNT];
         for (i, p) in self.params.list.iter().enumerate() {
             let n = p.normalized();

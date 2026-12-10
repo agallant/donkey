@@ -333,6 +333,14 @@ impl Bridge {
         }
     }
 
+    /// A new engine is starting: what was held back for the old one's queue is dropped with the
+    /// rest of what was on its way.
+    pub fn discard_held(&self) {
+        if let Ok(mut held) = self.held.lock() {
+            held.clear();
+        }
+    }
+
     /// Are parameter writes still waiting for the host to take earlier ones?
     pub fn has_waiting(&self) -> bool {
         self.outbox.lock().map(|o| o.waiting.iter().any(|n| !n.is_nan())).unwrap_or(false)
@@ -704,6 +712,22 @@ mod tests {
         e.note_on(50, 0.8, 0);
         Sink::note_off(&mut e, 50, 0);
         assert!(e.synth.voices().iter().all(|v| v.note != 50 || !v.gate));
+    }
+
+    #[test]
+    fn a_new_engine_gets_nothing_held_back_for_the_old_one() {
+        let (tx, rx) = sync_channel(1);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        b.handle(r#"{"t":"on","note":60,"vel":0.8,"ch":0}"#, &rec);
+        b.handle(r#"{"t":"on","note":64,"vel":0.8,"ch":0}"#, &rec); // held back
+        // The host restarts processing: the queue and what was held back are dropped.
+        while rx.try_recv().is_ok() {}
+        b.discard_held();
+        let mut e = engine_for(&b, rx);
+        b.handle(r#"{"t":"poll"}"#, &rec);
+        e.receive();
+        assert!(gated_notes(&e).is_empty(), "nothing from before the restart plays");
     }
 
     #[test]
