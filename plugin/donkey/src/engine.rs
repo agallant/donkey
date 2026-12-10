@@ -87,6 +87,10 @@ const PATCH: u32 = GUARD << 1;
 const TUNING: u32 = GUARD << 2;
 const PANIC: u32 = GUARD << 3;
 const OVERFLOW: u32 = GUARD << 4;
+/// Closed with a panic or overflow flag, in the same word so the two change together: the interface
+/// holds back its notes until the audio thread has dealt with it, so none sent after it is caught
+/// up in it.
+const GATE: u32 = GUARD << 5;
 
 /// What the interface sends that must not be lost to a full queue (the audio thread may not be
 /// running to empty it): the latest value of each continuous control, the latest patch, tuning
@@ -101,9 +105,6 @@ pub struct Inbox {
     patch: Mutex<Option<Box<[f32]>>>,
     /// Some(tuning) when a change is waiting (the tuning itself None for equal temperament).
     tuning: Mutex<Option<Option<Box<[f64]>>>>,
-    /// Set with a panic or overflow flag: the interface holds back its notes until the audio
-    /// thread has dealt with it, so none sent after it is caught up in it.
-    gate: AtomicBool,
 }
 
 impl Inbox {
@@ -147,14 +148,12 @@ impl Inbox {
 
     /// A panic that couldn't wait for room in the queue. Closes the gate.
     pub fn panic(&self) {
-        self.gate.store(true, Ordering::Release);
-        self.flag(PANIC);
+        self.flag(GATE | PANIC);
     }
 
     /// Notes or other ordered messages had to be dropped. Closes the gate.
     pub fn overflowed(&self) {
-        self.gate.store(true, Ordering::Release);
-        self.flag(OVERFLOW);
+        self.flag(GATE | OVERFLOW);
     }
 
     /// The interface has gone (its editor closed): the audio thread lets go of the notes and
@@ -165,7 +164,24 @@ impl Inbox {
 
     /// Is the interface to hold back its notes (a panic or overflow not yet dealt with)?
     pub fn gated(&self) -> bool {
-        self.gate.load(Ordering::Acquire)
+        self.dirty.load(Ordering::Acquire) & GATE != 0
+    }
+
+    /// Takes what is waiting, leaving the gate as it is.
+    fn take(&self) -> u32 {
+        self.dirty.fetch_and(GATE, Ordering::AcqRel)
+    }
+
+    /// A panic or overflow has been dealt with: opens the gate, unless another has come up since
+    /// it was taken (then the gate stays closed until that one is dealt with too).
+    fn reopen(&self) {
+        let mut cur = self.dirty.load(Ordering::Acquire);
+        while cur & (PANIC | OVERFLOW) == 0 {
+            match self.dirty.compare_exchange_weak(cur, cur & !GATE, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break,
+                Err(now) => cur = now,
+            }
+        }
     }
 
     /// Drops a patch, tuning or overload setting not yet taken up: they were for a project the
@@ -520,7 +536,7 @@ impl Engine {
     /// Takes in what the background and main threads have sent.
     pub fn receive(&mut self) {
         let inbox = self.inbox.clone();
-        let dirty = inbox.dirty.swap(0, Ordering::AcqRel);
+        let dirty = inbox.take();
         // Settings and the patch first: notes waiting in the queue play with them.
         if dirty & GUARD != 0 {
             self.apply(Msg::Guard(inbox.guard.load(Ordering::Acquire)));
@@ -573,10 +589,7 @@ impl Engine {
         }
         if dirty & (PANIC | OVERFLOW) != 0 {
             // Dealt with: the interface may send what it held back (unless another came up meanwhile).
-            inbox.gate.store(false, Ordering::Release);
-            if inbox.dirty.load(Ordering::Acquire) & (PANIC | OVERFLOW) != 0 {
-                inbox.gate.store(true, Ordering::Release);
-            }
+            inbox.reopen();
         }
     }
 
@@ -1058,6 +1071,38 @@ mod tests {
         e.receive();
         let gated: Vec<i32> = e.synth.voices().iter().filter(|v| v.gate).map(|v| v.note).collect();
         assert_eq!(gated, vec![64]);
+    }
+
+    #[test]
+    fn a_fallback_that_comes_up_while_another_is_dealt_with_keeps_the_gate_closed() {
+        let inbox = Inbox::default();
+        inbox.panic();
+        // The audio thread takes the first panic...
+        let taken = inbox.take();
+        assert!(taken & PANIC != 0 && inbox.gated());
+        // ...a second fallback comes up before it has finished with it...
+        inbox.overflowed();
+        // ...and finishing with the first leaves the gate closed for the second.
+        inbox.reopen();
+        assert!(inbox.gated(), "notes wait until the second is dealt with");
+        let taken = inbox.take();
+        assert!(taken & OVERFLOW != 0 && taken & PANIC == 0);
+        inbox.reopen();
+        assert!(!inbox.gated());
+    }
+
+    #[test]
+    fn the_gate_opens_once_a_panic_is_dealt_with() {
+        let (tx, rx) = sync_channel(8);
+        let mut e = Engine::with_rng(48000.0, 512, &donkey_dsp::params::default_values(), rx, Arc::new(Default::default()), Rng::new(7));
+        e.prepare();
+        let inbox = e.inbox.clone();
+        tx.try_send(Msg::Live(Live::On { note: 60, vel: 0.8, ch: 0 })).unwrap();
+        inbox.panic();
+        assert!(inbox.gated());
+        e.receive();
+        assert!(!inbox.gated());
+        assert!(e.synth.voices().iter().all(|v| !v.gate), "the note sent before the panic is stopped");
     }
 
     #[test]
