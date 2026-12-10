@@ -292,6 +292,8 @@ pub struct Engine {
     /// the pedal: what to let go of if its queue overflows.
     ui_held: [u32; 128],
     ui_sustain: bool,
+    /// Whether the host's MIDI holds the pedal. The synth has one pedal: it's down while either is.
+    pub(crate) host_sustain: bool,
     /// What the interface sends outside the queue (shared with bridge.rs).
     pub inbox: Arc<Inbox>,
 }
@@ -372,6 +374,7 @@ impl Engine {
             inbox: Arc::new(Inbox::default()),
             ui_held: [0; 128],
             ui_sustain: false,
+            host_sustain: false,
         };
         e.fx.update(&e.fx_values);
         e.fx.snap();
@@ -621,16 +624,19 @@ impl Engine {
                     self.ui_held[note as usize] &= !bit;
                 }
             }
-            Live::Sustain(on) => self.ui_sustain = on,
             _ => {}
         }
+    }
+
+    pub(crate) fn ui_sustain(&self) -> bool {
+        self.ui_sustain
     }
 
     /// Lets go of the interface's notes and pedal; what the host plays carries on.
     fn release_ui(&mut self) {
         if self.ui_sustain {
             self.ui_sustain = false;
-            self.synth.set_sustain(false);
+            self.synth.set_sustain(self.host_sustain);
         }
         for note in 0..128 {
             let mut chans = std::mem::take(&mut self.ui_held[note]);
@@ -767,13 +773,17 @@ impl Engine {
                     s.set_xy(i, v);
                 }
             }
-            Live::Sustain(on) => s.set_sustain(on),
+            Live::Sustain(on) => {
+                self.ui_sustain = on;
+                s.set_sustain(on || self.host_sustain);
+            }
         }
     }
 
     pub fn panic(&mut self) {
         self.ui_held = [0; 128];
         self.ui_sustain = false;
+        self.host_sustain = false;
         self.synth.all_notes_off(true);
         self.synth.reset_expression();
     }
@@ -961,6 +971,29 @@ mod tests {
         e.receive();
         let gated: Vec<i32> = e.synth.voices().iter().filter(|v| v.gate).map(|v| v.note).collect();
         assert_eq!(gated, vec![48], "the host's note plays on, the interface's is let go");
+    }
+
+    #[test]
+    fn an_overflow_leaves_the_hosts_pedal_down() {
+        use crate::midi::Sink;
+        let (tx, rx) = sync_channel(2);
+        let mut e = Engine::with_rng(48000.0, 512, &donkey_dsp::params::default_values(), rx, Arc::new(Default::default()), Rng::new(7));
+        e.prepare();
+        // The host holds a note with its pedal.
+        Sink::sustain(&mut e, true);
+        e.note_on(48, 0.8, 0);
+        e.note_off(48, 0);
+        // The interface presses its pedal too, and its next messages don't fit.
+        tx.try_send(Msg::Live(Live::Sustain(true))).unwrap();
+        tx.try_send(Msg::Live(Live::On { note: 60, vel: 0.8, ch: 0 })).unwrap();
+        assert!(tx.try_send(Msg::Live(Live::Off { note: 60, ch: 0 })).is_err());
+        e.inbox.overflowed();
+        e.receive();
+        let held: Vec<i32> = e.synth.voices().iter().filter(|v| v.active && v.gate).map(|v| v.note).collect();
+        assert!(held.contains(&48), "the host's pedal still holds its note: {held:?}");
+        // Once the host lets go of its pedal, both notes end.
+        Sink::sustain(&mut e, false);
+        assert!(e.synth.voices().iter().all(|v| !v.gate));
     }
 
     #[test]
