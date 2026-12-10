@@ -106,8 +106,9 @@ pub struct Ctx {
     pub voice_cap: usize,
     /// Per-channel expression (bend, pressure, slide) for channels 0..=16.
     pub chan_expr: [[f64; 3]; 17],
-    /// Polyphonic pressure on held keys (channel * 128 + note), NaN where there is none.
-    pub key_pressure: Vec<f64>,
+    /// Per-note expression (bend, pressure, slide) on held keys (channel * 128 + note), NaN where
+    /// the key has none of its own: a voice that starts on the key later (an arp step) takes it.
+    pub key_expr: Vec<[f64; 3]>,
     pub noise_modulated: bool,
     pub rng: Rng,
 }
@@ -159,6 +160,9 @@ pub struct Voice {
     tone_l: [f32; OSC_COUNT],
     tone_r: [f32; OSC_COUNT],
     pub source: Source,
+    /// The key it plays for: the note itself, or the key an arp note comes from (a step can
+    /// transpose it). What a host's choke names.
+    pub key: i32,
 }
 
 #[inline]
@@ -228,6 +232,7 @@ impl Voice {
             tone_l: [0.0; OSC_COUNT],
             tone_r: [0.0; OSC_COUNT],
             source: Source::Direct,
+            key: 0,
         }
     }
 

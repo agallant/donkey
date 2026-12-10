@@ -88,8 +88,13 @@ impl Compressor {
         self.set_pre_delay();
     }
 
+    /// Frames of look-ahead: how far behind its input the output runs.
+    pub fn latency(&self) -> usize {
+        ((PRE_DELAY * self.sr) as usize).min(MAX_PRE_DELAY - 1)
+    }
+
     fn set_pre_delay(&mut self) {
-        let frames = ((PRE_DELAY * self.sr) as usize).min(MAX_PRE_DELAY - 1);
+        let frames = self.latency();
         if frames != self.last_pre_frames {
             self.last_pre_frames = frames;
             for b in &mut self.pre {

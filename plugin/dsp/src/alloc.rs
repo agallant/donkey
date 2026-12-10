@@ -16,6 +16,8 @@ pub struct HeldNote {
     pub channel: i32,
     pub source: Source,
     pub group: i32,
+    /// The key it plays for (see `Voice::key`).
+    pub key: i32,
 }
 
 /// A key held directly (see `held_direct`).
@@ -27,17 +29,25 @@ pub struct Direct {
     pub part_mask: u32,
 }
 
-/// Gives a voice that just started (or moved to another key) its channel's and key's expression.
-pub fn prime(ctx: &Ctx, v: &mut Voice, channel: i32, note: i32) {
+/// Gives a voice that just started (or moved to another key) its channel's expression, and the
+/// key's own where it has any.
+/// `key` is the key it plays for: an arp note a step transposed follows the key it comes from.
+pub fn prime(ctx: &Ctx, v: &mut Voice, channel: i32, key: i32) {
     let e = &ctx.chan_expr[if (1..=16).contains(&channel) { channel as usize } else { 0 }];
     v.expr_bend = e[0];
     v.expr_pressure = e[1];
     v.expr_slide = e[2];
-    let k = channel * 128 + note;
-    if (0..ctx.key_pressure.len() as i32).contains(&k) {
-        let kp = ctx.key_pressure[k as usize];
-        if !kp.is_nan() {
-            v.expr_pressure = kp;
+    let k = channel * 128 + key;
+    if (0..ctx.key_expr.len() as i32).contains(&k) {
+        let [b, p, s] = ctx.key_expr[k as usize];
+        if !b.is_nan() {
+            v.expr_bend = b;
+        }
+        if !p.is_nan() {
+            v.expr_pressure = p;
+        }
+        if !s.is_nan() {
+            v.expr_slide = s;
         }
     }
 }
@@ -107,7 +117,8 @@ impl Allocator {
         (start, count.max(start + 1))
     }
 
-    pub fn play(&mut self, ctx: &mut Ctx, note: i32, velocity: f64, source: Source, channel: i32, mask: u32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn play(&mut self, ctx: &mut Ctx, note: i32, velocity: f64, source: Source, channel: i32, key: i32, mask: u32) {
         if mask == 0 {
             return;
         }
@@ -130,15 +141,16 @@ impl Allocator {
         self.alternate = -self.alternate;
         for &(group, _, m) in &groups[..ng] {
             if group == POLY {
-                self.play_poly(ctx, note, velocity, source, channel, m);
+                self.play_poly(ctx, note, velocity, source, channel, key, m);
             } else {
-                self.play_mono(ctx, group, note, velocity, source, channel, m);
+                self.play_mono(ctx, group, note, velocity, source, channel, key, m);
             }
         }
         self.last_note = note;
     }
 
-    fn play_poly(&mut self, ctx: &mut Ctx, note: i32, velocity: f64, source: Source, channel: i32, mask: u32) {
+    #[allow(clippy::too_many_arguments)]
+    fn play_poly(&mut self, ctx: &mut Ctx, note: i32, velocity: f64, source: Source, channel: i32, key: i32, mask: u32) {
         let (start, end) = self.pool(ctx);
         let mut voice = None;
         for i in start..end {
@@ -159,15 +171,16 @@ impl Allocator {
         v.start(ctx, note, velocity, from, true, order, alt, mask);
         v.channel = channel;
         v.source = source;
+        v.key = key;
         v.group = POLY;
-        prime(ctx, v, channel, note);
+        prime(ctx, v, channel, key);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn play_mono(&mut self, ctx: &mut Ctx, group: i32, note: i32, velocity: f64, source: Source, channel: i32, mask: u32) {
+    fn play_mono(&mut self, ctx: &mut Ctx, group: i32, note: i32, velocity: f64, source: Source, channel: i32, key: i32, mask: u32) {
         let own = if group == GLOBAL_MONO { ctx.p(P.voice_mode) } else { ctx.p(P.part[group as usize].voice) - 1.0 };
         self.stack.retain(|h| !(h.group == group && h.note == note && h.channel == channel && h.source == source));
-        self.stack.push(HeldNote { note, velocity, part_mask: mask, channel, source, group });
+        self.stack.push(HeldNote { note, velocity, part_mask: mask, channel, source, group, key });
         let vi = self.group_voice(ctx, group);
         let mut voice_mask = mask;
         for h in &self.stack {
@@ -184,8 +197,9 @@ impl Allocator {
         v.start(ctx, note, velocity, from, !legato, order, alt, voice_mask);
         v.channel = channel;
         v.source = source;
+        v.key = key;
         v.group = group;
-        prime(ctx, v, channel, note);
+        prime(ctx, v, channel, key);
     }
 
     fn steal(&self, start: usize, end: usize) -> usize {
@@ -220,8 +234,27 @@ impl Allocator {
         self.sync_all(ctx);
     }
 
-    pub fn sounding(&self, note: i32, channel: i32) -> bool {
-        self.stack.iter().any(|h| h.note == note && h.channel == channel) || self.voices.iter().any(|v| v.gate && v.note == note && v.channel == channel)
+    /// Whether anything is sounding or held for this key (whatever pitch an arp step moved it to).
+    pub fn sounding(&self, key: i32, channel: i32) -> bool {
+        self.stack.iter().any(|h| h.key == key && h.channel == channel) || self.voices.iter().any(|v| v.gate && v.key == key && v.channel == channel)
+    }
+
+    /// A tied arp note carries on for another key: the voice and its stack entries play for that
+    /// key now, with its expression (the note itself isn't started again).
+    pub fn adopt(&mut self, ctx: &mut Ctx, note: i32, channel: i32, source: Source, key: i32) {
+        for h in self.stack.iter_mut() {
+            if h.note == note && h.channel == channel && h.source == source {
+                h.key = key;
+            }
+        }
+        for v in self.voices.iter_mut() {
+            if v.gate && v.group == POLY && v.note == note && v.channel == channel && v.source == source && v.key != key {
+                v.key = key;
+                prime(ctx, v, channel, key);
+            }
+        }
+        // A mono voice follows its lane's top entry.
+        self.sync_all(ctx);
     }
 
     pub fn held_direct(&self, out: &mut Vec<Direct>) {
@@ -261,15 +294,15 @@ impl Allocator {
         let bit = 1u32 << q;
         let group = part_group(ctx, q);
         let same = |s: Source, n: i32, c: i32| s == Source::Arp && n == note && c == channel;
-        let mut velocity = -1.0;
+        let (mut velocity, mut key) = (-1.0, note);
         for h in &self.stack {
             if same(h.source, h.note, h.channel) {
-                velocity = h.velocity;
+                (velocity, key) = (h.velocity, h.key);
             }
         }
         for v in &self.voices {
             if v.gate && v.group == POLY && same(v.source, v.note, v.channel) {
-                velocity = v.velocity;
+                (velocity, key) = (v.velocity, v.key);
             }
         }
         if velocity < 0.0 {
@@ -283,7 +316,7 @@ impl Allocator {
             if let Some(i) = found {
                 self.voices[i].part_mask |= bit;
             } else {
-                self.play_poly(ctx, note, velocity, Source::Arp, channel, bit);
+                self.play_poly(ctx, note, velocity, Source::Arp, channel, key, bit);
             }
             return;
         }
@@ -291,7 +324,7 @@ impl Allocator {
             e.part_mask |= bit;
             self.sync(ctx, group);
         } else {
-            self.play_mono(ctx, group, note, velocity, Source::Arp, channel, bit);
+            self.play_mono(ctx, group, note, velocity, Source::Arp, channel, key, bit);
         }
     }
 
@@ -356,13 +389,20 @@ impl Allocator {
             }
         }
         let v = &mut self.voices[vi];
-        if v.note != top.note || v.channel != top.channel {
+        let moved = v.note != top.note || v.channel != top.channel;
+        if moved {
             v.retarget(&ctx.tuning, top.note, top.velocity, mask, top.channel);
-            prime(ctx, v, top.channel, top.note);
             self.last_note = top.note;
         } else {
             v.part_mask = mask;
             v.velocity = top.velocity;
+        }
+        // The voice plays for the top entry now: its source, and its key with that key's expression
+        // (even on the same pitch, when another key's entry ended).
+        v.source = top.source;
+        if moved || v.key != top.key {
+            v.key = top.key;
+            prime(ctx, v, top.channel, top.key);
         }
     }
 

@@ -1,7 +1,9 @@
 # Plugin: checks the native plugin's sound engine (plugin/) against the web app's on each desktop
-# platform. The TypeScript engine renders reference audio and the Rust port must match it sample
-# by sample; on Linux the browser's own effect nodes (in the runner's Chrome) are rendered too, and
-# the native effects rack must stay close to them.
+# platform, then builds the plugin itself (CLAP, VST3 and, on macOS, Audio Unit), runs each
+# format's official validator on it, and keeps the result as a downloadable artifact. The
+# TypeScript engine renders reference audio and the Rust port must match it sample by sample; on
+# Linux the browser's own effect nodes (in the runner's Chrome) are rendered too, and the native
+# effects rack must stay close to them.
 name: Plugin
 
 on:
@@ -63,3 +65,95 @@ jobs:
           export GOLDEN_REQUIRED=1
           if [ "$RUNNER_OS" = Linux ]; then export FX_GOLDEN_REQUIRED=1; fi
           cargo test --release --locked
+
+  build:
+    name: Plugin (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported runner for Linux, so the plugin runs on distributions as old as its glibc.
+          - os: ubuntu-22.04
+            lib: libdonkey.so
+          - os: windows-latest
+            lib: donkey.dll
+          - os: macos-latest
+            lib: libdonkey.dylib
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # macOS: one universal library for Apple silicon and Intel Macs back to 10.13.
+      MACOSX_DEPLOYMENT_TARGET: '10.13'
+      LIB: ${{ matrix.lib }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: setup
+        uses: $/.github/actions/setup
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [ "$RUNNER_OS" = macOS ]; then rustup target add x86_64-apple-darwin aarch64-apple-darwin; fi
+
+      - name: Build
+        working-directory: plugin
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            cargo build --release --locked -p donkey --target aarch64-apple-darwin
+            cargo build --release --locked -p donkey --target x86_64-apple-darwin
+            lipo -create -output "target/release/$LIB" \
+              "target/aarch64-apple-darwin/release/$LIB" "target/x86_64-apple-darwin/release/$LIB"
+          else
+            # Windows: the C runtime linked in, so it loads without a Visual C++ redistributable.
+            if [ "$RUNNER_OS" = Windows ]; then export RUSTFLAGS="-C target-feature=+crt-static"; fi
+            cargo build --release --locked -p donkey
+          fi
+
+      - name: Bundle
+        run: |
+          npm run plugin:bundle -- "plugin/target/release/$LIB" plugin/target/bundle
+          if [ "$RUNNER_OS" = macOS ]; then
+            # Ad-hoc signatures: Apple silicon refuses to load unsigned code.
+            for b in plugin/target/bundle/*; do codesign --force --sign - "$b"; done
+          fi
+
+      - name: Validate (CLAP)
+        run: |
+          cargo install --locked --git https://github.com/free-audio/clap-validator --tag 0.4.1 clap-validator
+          # Two of its checks trip over nih-plug itself rather than the plugin: it doesn't ask the
+          # host to rescan values after the host loads a state, and it trusts the length field of
+          # a state blob (random bytes make it allocate wildly). Real hosts only hand back states
+          # the plugin saved.
+          clap-validator validate --only-failed -x 'state-invalid-random|state-reproducibility' plugin/target/bundle/Donkey.clap
+
+      - name: Validate (VST3)
+        run: |
+          git clone --quiet --depth=1 --branch v3.8.1_build_84 https://github.com/steinbergmedia/vst3sdk "$RUNNER_TEMP/vst3sdk"
+          cd "$RUNNER_TEMP/vst3sdk"
+          git submodule --quiet update --init --depth=1 base cmake public.sdk pluginterfaces
+          cmake -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Release -B build > /dev/null
+          cmake --build build --config Release --target validator > /dev/null
+          validator="$(find build/bin -type f \( -name validator -o -name validator.exe \) | head -n 1)"
+          "$validator" -e "$GITHUB_WORKSPACE/plugin/target/bundle/Donkey.vst3"
+
+      - name: Validate (Audio Unit)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R plugin/target/bundle/Donkey.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -a > /dev/null
+          auval -strict -v aumu Dnky Dnky
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Donkey-${{ runner.os }}
+          path: plugin/target/bundle/
+          retention-days: 14

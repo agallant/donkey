@@ -1,0 +1,20 @@
+[package]
+name = "donkey"
+description = "Donkey as a CLAP plugin (and VST3/AU through clap-wrapper)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+donkey-dsp = { path = "../dsp" }
+# CLAP only: the VST3 and AU builds come from clap-wrapper (below), so nih-plug's own VST3
+# backend (and its GPL bindings) stays out.
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683", default-features = false }
+# VST3 and AU entry points that wrap the CLAP plugin (clap-wrapper, with its SDKs vendored).
+clap-wrapper = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

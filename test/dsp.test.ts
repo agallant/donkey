@@ -163,8 +163,8 @@ describe('arpeggiator', () => {
     a.keyUp(60, true);
     a.keyDown(60, 0.9, true);
     expect(a.sequence(ArpMode.played, 1)).toEqual([
-      { note: 60, velocity: 0.9, channel: 0 },
-      { note: 64, velocity: 0.5, channel: 0 },
+      { note: 60, velocity: 0.9, channel: 0, key: 60 },
+      { note: 64, velocity: 0.5, channel: 0, key: 64 },
     ]);
   });
 

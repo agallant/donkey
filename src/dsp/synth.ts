@@ -56,8 +56,11 @@ export class Synth implements AllocHost {
   private sustain = false;
   /** Keys let go while the sustain pedal is down (channel * 128 + note). */
   private sustained = new Set<number>();
-  /** Polyphonic pressure on held keys (channel * 128 + note), kept apart from the stack so it outlives any one source's entry. */
-  private keyPressure = new Map<number, number>();
+  /**
+   * Per-note expression on held keys (channel * 128 + note), kept apart from the stack so it
+   * outlives any one source's entry: a voice an arp starts on the key later takes it too.
+   */
+  private keyExpr = new Map<number, Partial<Record<'bend' | 'pressure' | 'slide', number>>>();
   private arp: Arp;
   private arpSettings: ArpSettings = {
     mode: 0,
@@ -78,7 +81,11 @@ export class Synth implements AllocHost {
     onCycle: (first) => this.onArpCycle(first),
   };
   // The arp ends only the notes it started, on the channel they came from.
-  private arpOut: ArpOutput = { on: (n, v, ch = 0) => this.play(n, v, 'arp', ch), off: (n, ch = 0) => this.stop(n, ch, 'arp') };
+  private arpOut: ArpOutput = {
+    on: (n, v, ch = 0, key = n) => this.play(n, v, 'arp', ch, key),
+    off: (n, ch = 0) => this.stop(n, ch, 'arp'),
+    adopt: (n, ch, key) => this.alloc.adopt(n, ch, 'arp', key),
+  };
   /** One arp per part, for parts on their own arp. */
   private partArps: Arp[] = [];
   private partArpSettings: ArpSettings[] = [];
@@ -98,7 +105,11 @@ export class Synth implements AllocHost {
     for (let q = 0; q < PART_COUNT; q++) {
       const src: NoteSource = `part${q}`;
       this.partArps.push(new Arp(rnd));
-      this.partArpOut.push({ on: (n, v, ch = 0) => this.play(n, v, src, ch), off: (n, ch = 0) => this.stop(n, ch, src) });
+      this.partArpOut.push({
+        on: (n, v, ch = 0, key = n) => this.play(n, v, src, ch, key),
+        off: (n, ch = 0) => this.stop(n, ch, src),
+        adopt: (n, ch, key) => this.alloc.adopt(n, ch, src, key),
+      });
       this.partArpSettings.push({
         mode: ArpMode.up,
         beats: 0.25,
@@ -229,7 +240,7 @@ export class Synth implements AllocHost {
       return;
     }
     this.sustained.delete(channel * 128 + note);
-    this.keyPressure.delete(channel * 128 + note); // a fresh press starts without the last one's pressure
+    this.keyExpr.delete(channel * 128 + note); // a fresh press starts without the last one's expression
     // Keys go to each arp whose parts accept them (a key no arpeggiated part takes would only
     // use up a step of the sequence and play nothing); the other parts play it as it's pressed.
     if (this.partMask(note, 'arp', channel) !== 0) this.arp.keyDown(note, velocity, this.params[P.arp.latch] > 0.5, channel);
@@ -290,8 +301,10 @@ export class Synth implements AllocHost {
     // A key only ends the notes it played itself: an arp's notes end on its gate, tie and clear
     // events (a latched, tied note must outlive the key).
     this.stop(note, channel, 'direct');
-    // The key's pressure stays while something an arp started on it is still sounding or queued.
-    if (!this.alloc.sounding(note, channel)) this.keyPressure.delete(channel * 128 + note);
+    // The key's expression stays while anything can still play it: a voice or stack entry, or an
+    // arp that keeps the key (latched) for its next steps.
+    const kept = this.alloc.sounding(note, channel) || this.arp.holds(note, channel) || this.partArps.some((a) => a.holds(note, channel));
+    if (!kept) this.keyExpr.delete(channel * 128 + note);
   }
 
   setSustain(on: boolean): void {
@@ -342,24 +355,31 @@ export class Synth implements AllocHost {
     return n;
   }
 
-  /** A voice starting on a key takes its channel's current expression, and the key's own pressure (poly aftertouch). */
-  prime(v: Voice, channel: number, note: number): void {
+  /**
+   * A voice starting on a key takes its channel's current expression, and the key's own where it
+   * has any (poly aftertouch, per-note expression). `key` is the key it plays for: an arp note a
+   * step transposed follows the key it comes from.
+   */
+  prime(v: Voice, channel: number, key: number): void {
     const e = this.chanExpr[channel >= 1 && channel <= 16 ? channel : 0];
     v.exprBend = e.bend;
     v.exprPressure = e.pressure;
     v.exprSlide = e.slide;
-    const kp = this.keyPressure.get(channel * 128 + note);
-    if (kp !== undefined) v.exprPressure = kp;
+    const k = this.keyExpr.get(channel * 128 + key);
+    if (k?.bend !== undefined) v.exprBend = k.bend;
+    if (k?.pressure !== undefined) v.exprPressure = k.pressure;
+    if (k?.slide !== undefined) v.exprSlide = k.slide;
   }
 
   /** Starts a note on the voice layer (after the arpeggiator). */
-  private play(note: number, velocity: number, source: NoteSource = 'arp', channel = 0): void {
-    this.alloc.play(note, velocity, source, channel, this.partMask(note, source, channel));
+  private play(note: number, velocity: number, source: NoteSource = 'arp', channel = 0, key = note): void {
+    this.alloc.play(note, velocity, source, channel, this.partMask(note, source, channel), key);
   }
 
   /**
    * Expressive MIDI. `kind` is the pitch offset in semitones, pressure (0..1) or slide (0..1).
-   * With a `note`, only that note on that channel moves (polyphonic aftertouch); without one, the
+   * With a `note`, only that note on that channel moves (polyphonic aftertouch, a plugin host's
+   * per-note expression), including notes an arp starts on that key later; without one, the
    * whole channel does, including notes that start on it later (MPE member channels).
    * Channel 0 and out-of-range values are ignored, and everything is clamped.
    */
@@ -368,14 +388,19 @@ export class Synth implements AllocHost {
     const v = kind === 'bend' ? Math.max(-96, Math.min(96, value)) : Math.max(0, Math.min(1, value));
     if (note < 0) {
       this.chanExpr[channel][kind] = v;
-      // Channel pressure replaces any per-note pressure on its channel (they drive the same value).
-      if (kind === 'pressure') for (const k of [...this.keyPressure.keys()]) if (Math.floor(k / 128) === channel) this.keyPressure.delete(k);
+      // A channel-wide value replaces the per-note ones on its channel (they drive the same value).
+      for (const [k, e] of this.keyExpr) if (Math.floor(k / 128) === channel) delete e[kind];
+    } else {
+      // Remembered for the key: voices an arp starts on it later, and a mono or legato voice
+      // coming back to it when it's the top key again, take it too.
+      const k = channel * 128 + note;
+      const e = this.keyExpr.get(k) ?? {};
+      e[kind] = v;
+      this.keyExpr.set(k, e);
     }
-    // Mono and legato keep one voice for the whole stack: remember a held key's own pressure so it
-    // comes back when that key is the top one again.
-    else if (kind === 'pressure') this.keyPressure.set(channel * 128 + note, v);
     for (const voice of this.voices) {
-      if (!voice.active || voice.channel !== channel || (note >= 0 && voice.note !== note)) continue;
+      // A note follows its key, whatever pitch an arp step moved it to.
+      if (!voice.active || voice.channel !== channel || (note >= 0 && voice.key !== note)) continue;
       if (kind === 'bend') voice.exprBend = v;
       else if (kind === 'pressure') voice.exprPressure = v;
       else voice.exprSlide = v;
@@ -386,8 +411,8 @@ export class Synth implements AllocHost {
   resetExpression(): void {
     for (const c of this.chanExpr) c.bend = c.pressure = c.slide = 0;
     for (const voice of this.voices) voice.exprBend = voice.exprPressure = voice.exprSlide = 0;
-    // A held mono key must not bring back a pressure that was just cleared.
-    this.keyPressure.clear();
+    // A held mono key must not bring back an expression that was just cleared.
+    this.keyExpr.clear();
   }
 
   /** Ends a note; `channel` -1 ends it whichever MIDI channel it came from. */

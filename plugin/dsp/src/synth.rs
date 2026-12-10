@@ -73,9 +73,9 @@ fn part_mask(ctx: &Ctx, note: i32, source: Source, channel: i32) -> u32 {
     mask
 }
 
-fn play(ctx: &mut Ctx, alloc: &mut Allocator, note: i32, velocity: f64, source: Source, channel: i32) {
+fn play(ctx: &mut Ctx, alloc: &mut Allocator, note: i32, velocity: f64, source: Source, channel: i32, key: i32) {
     let mask = part_mask(ctx, note, source, channel);
-    alloc.play(ctx, note, velocity, source, channel, mask);
+    alloc.play(ctx, note, velocity, source, channel, key, mask);
 }
 
 fn chain_pattern(params: &[f32], chain: &Chain) -> Option<&'static PatternData> {
@@ -153,11 +153,14 @@ struct Host<'a> {
 }
 
 impl ArpHost for Host<'_> {
-    fn on(&mut self, note: i32, velocity: f64, channel: i32) {
-        play(self.ctx, self.alloc, note, velocity, self.source, channel);
+    fn on(&mut self, note: i32, velocity: f64, channel: i32, key: i32) {
+        play(self.ctx, self.alloc, note, velocity, self.source, channel, key);
     }
     fn off(&mut self, note: i32, channel: i32) {
         self.alloc.stop(self.ctx, note, channel, Some(self.source));
+    }
+    fn adopt(&mut self, note: i32, channel: i32, key: i32) {
+        self.alloc.adopt(self.ctx, note, channel, self.source, key);
     }
     fn on_cycle(&mut self, first: bool, s: &mut ArpSettings) {
         let Some(chain) = self.chain.as_deref_mut() else { return };
@@ -223,7 +226,7 @@ impl Synth {
             tuning: equal_table(),
             voice_cap: 0,
             chan_expr: [[0.0; 3]; 17],
-            key_pressure: vec![f64::NAN; 17 * 128],
+            key_expr: vec![[f64::NAN; 3]; 17 * 128],
             noise_modulated: false,
             rng,
         };
@@ -380,8 +383,9 @@ impl Synth {
         }
         let k = channel * 128 + note;
         self.sustained.retain(|&x| x != k);
-        if (0..self.ctx.key_pressure.len() as i32).contains(&k) {
-            self.ctx.key_pressure[k as usize] = f64::NAN;
+        // A fresh press starts without the last one's expression.
+        if (0..self.ctx.key_expr.len() as i32).contains(&k) {
+            self.ctx.key_expr[k as usize] = [f64::NAN; 3];
         }
         let latch = self.ctx.params[P.arp.latch] > 0.5;
         if part_mask(&self.ctx, note, Source::Arp, channel) != 0 {
@@ -393,7 +397,7 @@ impl Synth {
                 self.part_arps[q].key_down(note, velocity, latch, channel);
             }
         }
-        play(&mut self.ctx, &mut self.alloc, note, velocity, Source::Direct, channel);
+        play(&mut self.ctx, &mut self.alloc, note, velocity, Source::Direct, channel, note);
     }
 
     fn arped_parts(&self) -> u32 {
@@ -423,11 +427,59 @@ impl Synth {
             self.part_arps[q].key_up(note, self.ctx.params[P.part[q].latch] > 0.5, channel);
         }
         self.alloc.stop(&mut self.ctx, note, channel, Some(Source::Direct));
-        if !self.alloc.sounding(note, channel) {
+        // The key's expression stays while anything can still play it: a voice or stack entry,
+        // or an arp that keeps the key (latched) for its next steps.
+        if !self.alloc.sounding(note, channel) && !self.arp.holds(note, channel) && !self.part_arps.iter().any(|a| a.holds(note, channel)) {
             let k = channel * 128 + note;
-            if (0..self.ctx.key_pressure.len() as i32).contains(&k) {
-                self.ctx.key_pressure[k as usize] = f64::NAN;
+            if (0..self.ctx.key_expr.len() as i32).contains(&k) {
+                self.ctx.key_expr[k as usize] = [f64::NAN; 3];
             }
+        }
+    }
+
+    /// Stops a note at once, whatever state it's in (a plugin host's choke): held, kept by the
+    /// sustain pedal, in the arps, or ringing out after its release. Other notes play on. (The web
+    /// app has nothing that sends this.)
+    pub fn choke(&mut self, note: i32, channel: i32) {
+        let k = channel * 128 + note;
+        self.sustained.retain(|&x| x != k);
+        // Out of the arps even when latched, ratchets still to come included: a choke is not a
+        // key being let go.
+        self.arp.forget_key(note, channel);
+        for q in 0..PART_COUNT {
+            self.part_arps[q].forget_key(note, channel);
+        }
+        // What the key sounds is found by the key a voice or mono entry plays for, not its pitch (an
+        // arp step can transpose it). A note another key's arp also lands on carries on for that key.
+        let (arp, part_arps) = (&self.arp, &self.part_arps);
+        let heir = |source: Source, n: i32| match source {
+            Source::Direct => None,
+            Source::Arp => arp.source_of(n, channel),
+            Source::Part(q) => part_arps[q].source_of(n, channel),
+        };
+        self.alloc.stack.retain_mut(|h| {
+            if h.key != note || h.channel != channel {
+                return true;
+            }
+            heir(h.source, h.note).map(|key| h.key = key).is_some()
+        });
+        // A mono voice falls back to what its lane still holds before anything is stopped.
+        self.alloc.sync_all(&mut self.ctx);
+        for v in self.alloc.voices.iter_mut() {
+            if !v.active || v.key != note || v.channel != channel {
+                continue;
+            }
+            match heir(v.source, v.note) {
+                Some(key) if v.gate => {
+                    // Carries on for that key, with its expression.
+                    v.key = key;
+                    prime(&self.ctx, v, channel, key);
+                }
+                _ => v.kill(),
+            }
+        }
+        if (0..self.ctx.key_expr.len() as i32).contains(&k) {
+            self.ctx.key_expr[k as usize] = [f64::NAN; 3];
         }
     }
 
@@ -498,19 +550,23 @@ impl Synth {
         }
         let v = if kind == 0 { value.clamp(-96.0, 96.0) } else { value.clamp(0.0, 1.0) };
         if note < 0 {
+            // A channel-wide value replaces the per-note ones on its channel (they drive the same value).
             self.ctx.chan_expr[channel as usize][kind] = v;
-            if kind == 1 {
-                let base = channel as usize * 128;
-                self.ctx.key_pressure[base..base + 128].fill(f64::NAN);
+            let base = channel as usize * 128;
+            for e in &mut self.ctx.key_expr[base..base + 128] {
+                e[kind] = f64::NAN;
             }
-        } else if kind == 1 {
+        } else {
+            // Remembered for the key: voices an arp starts on it later, and a mono or legato
+            // voice coming back to it, take it too.
             let k = channel * 128 + note;
-            if (0..self.ctx.key_pressure.len() as i32).contains(&k) {
-                self.ctx.key_pressure[k as usize] = v;
+            if (0..self.ctx.key_expr.len() as i32).contains(&k) {
+                self.ctx.key_expr[k as usize][kind] = v;
             }
         }
         for voice in self.alloc.voices.iter_mut() {
-            if !voice.active || voice.channel != channel || (note >= 0 && voice.note != note) {
+            // A note follows its key, whatever pitch an arp step moved it to.
+            if !voice.active || voice.channel != channel || (note >= 0 && voice.key != note) {
                 continue;
             }
             match kind {
@@ -528,7 +584,7 @@ impl Synth {
             v.expr_pressure = 0.0;
             v.expr_slide = 0.0;
         }
-        self.ctx.key_pressure.fill(f64::NAN);
+        self.ctx.key_expr.fill([f64::NAN; 3]);
     }
 
     pub fn set_mod_wheel(&mut self, v: f64) {
@@ -666,5 +722,138 @@ mod tests {
         let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
         s.process(&mut l, &mut r, BLOCK, None);
         assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+    }
+
+    fn sounding(s: &Synth) -> Vec<i32> {
+        let mut v: Vec<i32> = s.alloc.voices.iter().filter(|v| v.active).map(|v| v.note).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_choke_stops_what_its_key_plays_through_the_arp() {
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        // A step transposes the key: its voice plays another note.
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.arp.mode, arp_mode::UP as f64);
+        s.set_param(P.arp.steps, 1.0);
+        s.set_param(P.arp.step[0].tr, 12.0);
+        s.note_on(60, 1.0, 2);
+        s.process(&mut l, &mut r, BLOCK, None);
+        assert_eq!(sounding(&s), [72]);
+        s.choke(60, 2);
+        assert!(sounding(&s).is_empty());
+        // Two keys land on one note: choking either leaves it to the other.
+        for (first, second) in [(60, 72), (72, 60)] {
+            let mut s = Synth::new(48_000.0, Rng::new(1));
+            s.set_param(P.arp.mode, arp_mode::CHORD as f64);
+            s.set_param(P.arp.octaves, 2.0);
+            s.set_param(P.arp.steps, 1.0);
+            s.note_on(60, 1.0, 2);
+            s.note_on(72, 1.0, 2);
+            s.process(&mut l, &mut r, BLOCK, None);
+            assert_eq!(sounding(&s), [60, 72, 84]);
+            s.choke(first, 2);
+            assert_eq!(sounding(&s), if first == 60 { [72, 84] } else { [60, 72] });
+            s.choke(second, 2);
+            assert!(sounding(&s).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_tied_arp_note_is_choked_with_the_key_it_carries_on_for() {
+        // Step 1 plays key 60 up an octave and ties into step 2, which plays key 72: the same pitch.
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.arp.mode, arp_mode::UP as f64);
+        s.set_param(P.arp.steps, 2.0);
+        s.set_param(P.arp.step[0].tr, 12.0);
+        s.set_param(P.arp.step[0].tie, 1.0);
+        s.note_on(60, 1.0, 2);
+        s.note_on(72, 1.0, 2);
+        for _ in 0..(7_500 / BLOCK) {
+            s.process(&mut l, &mut r, BLOCK, None); // into step 2
+        }
+        let keys: Vec<(i32, i32)> = s.alloc.voices.iter().filter(|v| v.gate).map(|v| (v.note, v.key)).collect();
+        assert_eq!(keys, [(72, 72)]);
+        s.choke(72, 2);
+        assert!(sounding(&s).is_empty());
+        s.note_off(60, 2);
+        assert!(s.alloc.voices.iter().all(|v| !v.gate));
+    }
+
+    #[test]
+    fn a_voice_takes_the_expression_of_the_key_it_now_plays_for() {
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        let gated = |s: &Synth, note: i32| s.alloc.voices.iter().position(|v| v.gate && v.note == note).unwrap();
+        // A tied arp note carries on for key 72.
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.arp.mode, arp_mode::UP as f64);
+        s.set_param(P.arp.steps, 2.0);
+        s.set_param(P.arp.step[0].tr, 12.0);
+        s.set_param(P.arp.step[0].tie, 1.0);
+        s.note_on(60, 1.0, 2);
+        s.note_on(72, 1.0, 2);
+        s.expression(0, 2, 2.0, 60);
+        s.expression(0, 2, -3.0, 72);
+        s.expression(1, 2, 0.6, 72);
+        for _ in 0..(7_500 / BLOCK) {
+            s.process(&mut l, &mut r, BLOCK, None);
+        }
+        let v = &s.alloc.voices[gated(&s, 72)];
+        assert_eq!((v.key, v.expr_bend, v.expr_pressure), (72, -3.0, 0.6));
+        // A choke leaves a shared note to the other key.
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.arp.mode, arp_mode::CHORD as f64);
+        s.set_param(P.arp.octaves, 2.0);
+        s.set_param(P.arp.steps, 1.0);
+        s.note_on(60, 1.0, 2);
+        s.note_on(72, 1.0, 2);
+        s.expression(0, 2, 2.0, 60);
+        s.expression(0, 2, -3.0, 72);
+        s.process(&mut l, &mut r, BLOCK, None);
+        let vi = gated(&s, 72);
+        let (gone, left, bend) = if s.alloc.voices[vi].key == 72 { (72, 60, 2.0) } else { (60, 72, -3.0) };
+        s.choke(gone, 2);
+        let v = &s.alloc.voices[vi];
+        assert_eq!((v.gate, v.key, v.expr_bend), (true, left, bend));
+    }
+
+    /// Global mono; part A plays keys directly, part B is arpeggiated.
+    fn mono_with_arp_part() -> Synth {
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.osc[1].on, 1.0);
+        s.set_param(P.osc[1].part, 1.0);
+        s.set_param(P.part[0].arp, 0.0);
+        s.set_param(P.part[1].arp, 1.0);
+        s.set_param(P.arp.mode, arp_mode::UP as f64);
+        s.set_param(P.voice_mode, 1.0);
+        s
+    }
+
+    #[test]
+    fn a_mono_voice_takes_its_top_entrys_key_source_and_expression() {
+        // Key 72 played directly, and key 60's arp note transposed onto the same pitch.
+        let mut s = mono_with_arp_part();
+        s.expression(1, 2, 0.2, 72);
+        s.expression(1, 2, 0.9, 60);
+        play(&mut s.ctx, &mut s.alloc, 72, 1.0, Source::Direct, 2, 72);
+        play(&mut s.ctx, &mut s.alloc, 72, 1.0, Source::Arp, 2, 60);
+        let vi = s.alloc.voices.iter().position(|v| v.gate).unwrap();
+        assert_eq!((s.alloc.voices[vi].key, s.alloc.voices[vi].expr_pressure), (60, 0.9));
+        s.alloc.stop(&mut s.ctx, 72, 2, Some(Source::Arp));
+        let v = &s.alloc.voices[vi];
+        assert_eq!((v.gate, v.note, v.key, v.source, v.expr_pressure), (true, 72, 72, Source::Direct, 0.2));
+        // Falling back to an arp entry makes the voice the arp's again, so a tie can hand it on.
+        let mut s = mono_with_arp_part();
+        play(&mut s.ctx, &mut s.alloc, 72, 1.0, Source::Arp, 2, 60);
+        s.note_on(65, 1.0, 3);
+        s.note_off(65, 3);
+        let vi = s.alloc.voices.iter().position(|v| v.gate).unwrap();
+        assert_eq!((s.alloc.voices[vi].note, s.alloc.voices[vi].source), (72, Source::Arp));
+        s.expression(2, 2, 0.4, 72);
+        s.alloc.adopt(&mut s.ctx, 72, 2, Source::Arp, 72);
+        let v = &s.alloc.voices[vi];
+        assert_eq!((v.key, v.expr_slide), (72, 0.4));
     }
 }

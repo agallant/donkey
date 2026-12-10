@@ -146,6 +146,8 @@ export class Voice {
   private toneR = new Float32Array(OSC_COUNT);
   /** Where it came from: played directly, by the shared arp or by a part's own arp (for a mono voice, the source that started it last). */
   source: NoteSource = 'direct';
+  /** The key it plays for: the note itself, or the key an arp note comes from (a step can transpose it). Per-note expression follows the key. */
+  key = 0;
 
   /**
    * Starts a note. With retrigger false (legato) the envelopes carry on and only the pitch moves.

@@ -14,7 +14,8 @@
     "levels": "rolldown tools/levels.ts --file node_modules/.cache/levels.mjs --format esm --platform node && node node_modules/.cache/levels.mjs",
     "plugin:spec": "rolldown tools/plugin-spec.ts --file node_modules/.cache/plugin-spec.mjs --format esm --platform node && node node_modules/.cache/plugin-spec.mjs",
     "plugin:golden": "rolldown tools/golden.ts --file node_modules/.cache/golden.mjs --format esm --platform node && node node_modules/.cache/golden.mjs",
-    "plugin:fx-golden": "rolldown tools/fx-golden-page.ts --file node_modules/.cache/fx-golden-page.js --format iife && rolldown tools/fx-golden.ts --file node_modules/.cache/fx-golden.mjs --format esm --platform node && node node_modules/.cache/fx-golden.mjs"
+    "plugin:fx-golden": "rolldown tools/fx-golden-page.ts --file node_modules/.cache/fx-golden-page.js --format iife && rolldown tools/fx-golden.ts --file node_modules/.cache/fx-golden.mjs --format esm --platform node && node node_modules/.cache/fx-golden.mjs",
+    "plugin:bundle": "rolldown tools/plugin-bundle.ts --file node_modules/.cache/plugin-bundle.mjs --format esm --platform node && node node_modules/.cache/plugin-bundle.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
