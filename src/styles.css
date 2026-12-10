@@ -1424,3 +1424,32 @@ a.btn {
 .plugin-window-slot {
   display: contents;
 }
+
+/* ---- Share sound ---------------------------------------------------------------------------- */
+.share-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.share-qr-box {
+  align-self: center;
+  width: min(280px, 72vw, 40dvh);
+}
+
+.share-qr {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+
+.share-link {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+}
+
+.shared-toast {
+  max-width: calc(100vw - 32px);
+}

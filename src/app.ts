@@ -7,6 +7,8 @@ import { Library } from './presets/library';
 import type { Patch } from './presets/patch';
 import { INIT } from './presets/factory';
 import { PresetBrowser } from './ui/browser';
+import { ShareSheet, shareBase } from './ui/share';
+import { soundInHash, unpackSound } from './presets/share';
 import { PatternDialog } from './ui/patterns';
 import { RandomizerDialog } from './ui/randomizer';
 import { knob } from './ui/controls';
@@ -266,6 +268,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
 
   // ---- Presets ------------------------------------------------------------------------------
   const loadPatch = (p: Patch) => store.load(p);
+  const share = new ShareSheet(() => store.snapshot(), shareBase(plugin, location, import.meta.env.BASE_URL));
   // Only presets picked in the browser (or imported) count as "recent"; stepping with ‹ › doesn't.
   const browser: PresetBrowser = new PresetBrowser(
     store,
@@ -275,6 +278,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
       browser.favourites.touch(p.name);
     },
     () => randomizer.open(),
+    () => void share.open(),
   );
   const randomizer = new RandomizerDialog(store);
   // A long press suppresses the click that follows it; if that click never arrives, don't let the flag outlive the dialog.
@@ -599,7 +603,41 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
 
   const releaseKeys = computerKeyboard(sink, () => keyboard.octave, setOctave, (n, on) => keyboard.light(n, on));
 
-  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog, learnBar(midiLearn, root));
+  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog, share.dialog, learnBar(midiLearn, root));
+
+  // ---- A shared sound: a link with #sound=… opens it -----------------------------------------
+  // Not inside the plugin, whose page has no address of its own to follow a link to.
+  if (!plugin) {
+    let sharedToast: HTMLElement | null = null;
+    const tell = (text: string, opened: boolean) => {
+      sharedToast?.remove();
+      const t: HTMLElement = h(
+        'div',
+        { class: 'toast shared-toast', role: 'status' },
+        h('span', {}, text),
+        opened && h('button', { type: 'button', class: 'btn btn-primary', onclick: () => { t.remove(); browser.open(); } }, 'Save…'),
+        h('button', { type: 'button', class: 'btn', 'aria-label': 'Dismiss', onclick: () => t.remove() }, '✕'),
+      );
+      sharedToast = t;
+      document.body.append(t);
+    };
+    const openShared = async () => {
+      const packed = soundInHash(location.hash);
+      if (!packed) return;
+      // The link has done its job: take it out of the address, so a reload (or adding the app to
+      // the home screen from here) doesn't load the sound over later edits.
+      history.replaceState(history.state, '', location.pathname + location.search);
+      try {
+        const p = await unpackSound(packed);
+        store.load(p);
+        tell(`Opened “${p.name}”, a shared sound. Undo (↶) brings back the sound you had.`, true);
+      } catch (err) {
+        tell(err instanceof Error ? err.message : 'Could not open that sound.', false);
+      }
+    };
+    void openShared();
+    window.addEventListener('hashchange', () => void openShared());
+  }
   const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
   select(start);
 
