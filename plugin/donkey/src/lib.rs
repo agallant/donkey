@@ -4,6 +4,8 @@
 pub mod bridge;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod editor;
+#[cfg(target_os = "linux")]
+mod embed;
 pub mod engine;
 #[cfg(target_os = "linux")]
 mod linux_editor;

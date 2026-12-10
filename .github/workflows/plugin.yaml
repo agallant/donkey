@@ -114,9 +114,22 @@ jobs:
           BUILD_SHA: ${{ github.sha }}
           BUILD_LABEL: plugin
 
+      # Linux: the window helper for users who opt in to the interface in the DAW's own window
+      # (plugin/webview), carried inside the plugin. It links WebKitGTK 4.1 and runs as a program
+      # of its own; the plugin checks it starts on the user's system before offering it.
+      - name: Build the window helper (Linux)
+        if: runner.os == 'Linux'
+        working-directory: plugin
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev xvfb xauth
+          cargo build --release --locked -p donkey-webview
+          xvfb-run -a target/release/donkey-webview --check
+
       - name: Build
         working-directory: plugin
         run: |
+          if [ "$RUNNER_OS" = Linux ]; then export DONKEY_WEBVIEW_BIN="$PWD/target/release/donkey-webview"; fi
           if [ "$RUNNER_OS" = macOS ]; then
             cargo build --release --locked -p donkey --target aarch64-apple-darwin
             cargo build --release --locked -p donkey --target x86_64-apple-darwin

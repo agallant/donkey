@@ -101,7 +101,8 @@ Intel, macOS 11 or later with Safari 15.4 or later), Windows 10 or later, or Lin
   window needs the WebView2 Runtime, which up-to-date Windows includes.
 - **Linux:** VST3 and CLAP. The interface opens in your web browser: opening Donkey's window in
   the DAW opens a tab with the full app, which works while that window is open. The window keeps
-  a button to open the tab again.
+  a button to open the tab again and, where WebKitGTK 4.1 is installed, one to show the interface
+  in the window itself instead.
 
 Every setting is a host parameter you can automate, and patches load and save with the project.
 How it's built and how it plays: [plugin/README.md](plugin/README.md).

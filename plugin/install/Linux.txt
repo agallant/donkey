@@ -17,3 +17,11 @@ The tab is served by the plug-in itself, on your computer only (http://127.0.0.1
 next free port when more than one instance is open), and works without an internet connection.
 Presets you save there are kept by your browser for that address. If no tab opens, check that
 xdg-open opens your browser (xdg-settings get default-web-browser).
+
+You can have the interface in Donkey's window in your DAW instead of the browser, if your system
+has WebKitGTK 4.1 (most distributions from 2022 on: on Debian and Ubuntu it's the package
+libwebkit2gtk-4.1-0, on Fedora webkit2gtk4.1, on Arch webkit2gtk-4.1). Donkey checks that it
+works before offering it: then the window has a "Show it in this window" button, and the
+interface's menu (About) has "Show the interface in". The choice is kept for every project.
+Presets you save in the window are kept apart from the browser's: use Export in the preset browser
+to move them.
