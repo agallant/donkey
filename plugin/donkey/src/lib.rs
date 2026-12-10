@@ -207,6 +207,7 @@ impl Plugin for Donkey {
             self.bridge.inbox.forget_settings();
         }
         self.bridge.sample_rate.store(config.sample_rate.to_bits(), Ordering::Release);
+        self.bridge.active.store(true, Ordering::Release);
         self.engine = Some(engine);
         let extra = self.params.extra.lock().map(|e| e.clone()).unwrap_or_default();
         self.apply_extra(&extra);
@@ -215,6 +216,12 @@ impl Plugin for Donkey {
             context.set_latency_samples(e.latency() as u32);
         }
         true
+    }
+
+    fn deactivate(&mut self) {
+        // The host may destroy the plugin next: nothing may call it after that.
+        self.bridge.active.store(false, Ordering::Release);
+        self.bridge.stop_drain();
     }
 
     fn reset(&mut self) {

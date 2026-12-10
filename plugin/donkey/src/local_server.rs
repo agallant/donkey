@@ -54,10 +54,10 @@ struct Shared {
     port: u16,
     token: String,
     stop: AtomicBool,
-    /// Which connection is the page's (0: none yet).
-    current: AtomicU64,
+    /// Which connection is the page's (0: none). Held while a page's message is handled and while
+    /// a page takes over or goes, so the handler hears from one page at a time.
+    current: std::sync::Mutex<u64>,
     next: AtomicU64,
-    connected: AtomicBool,
     /// When a page last asked to connect.
     asked: std::sync::Mutex<Option<Instant>>,
 }
@@ -80,9 +80,8 @@ impl Server {
             port,
             token: token()?,
             stop: AtomicBool::new(false),
-            current: AtomicU64::new(0),
+            current: std::sync::Mutex::new(0),
             next: AtomicU64::new(1),
-            connected: AtomicBool::new(false),
             asked: std::sync::Mutex::new(None),
         });
         let s = shared.clone();
@@ -97,7 +96,7 @@ impl Server {
 
     /// Is a page connected now?
     pub fn connected(&self) -> bool {
-        self.shared.connected.load(Ordering::Acquire)
+        self.shared.current.lock().is_ok_and(|c| *c != 0)
     }
 
     /// Is a page connected, or trying to connect, now?
@@ -258,16 +257,15 @@ fn connection(mut stream: TcpStream, peer: SocketAddr, s: &Arc<Shared>) {
 /// The page's connection, for as long as it lasts (or until a newer page takes over).
 fn socket(mut ws: WebSocket<TcpStream>, s: &Shared) {
     let me = s.next.fetch_add(1, Ordering::AcqRel);
-    let before = s.current.swap(me, Ordering::AcqRel);
-    // The page this one replaces is gone, with whatever it was holding.
-    if before != 0 && s.connected.load(Ordering::Acquire) {
-        s.handler.closed(true);
-    }
-    s.connected.store(true, Ordering::Release);
-    let code = loop {
-        if s.current.load(Ordering::Acquire) != me {
-            break Some(REPLACED);
+    {
+        let Ok(mut current) = s.current.lock() else { return };
+        // The page this one replaces is gone, with whatever it was holding.
+        if *current != 0 {
+            s.handler.closed(true);
         }
+        *current = me;
+    }
+    let code = loop {
         if s.stop.load(Ordering::Acquire) {
             break None;
         }
@@ -276,28 +274,38 @@ fn socket(mut ws: WebSocket<TcpStream>, s: &Shared) {
         }
         match ws.read() {
             Ok(Message::Text(text)) => {
-                let mut ok = true;
-                for m in s.handler.message(text.as_str()) {
-                    ok &= ws.send(Message::text(m)).is_ok();
-                }
-                if !ok {
+                // Only while this is still the page's connection: a page replaced while its
+                // message was on the way is too late.
+                let replies = match s.current.lock() {
+                    Ok(current) if *current == me => s.handler.message(text.as_str()),
+                    _ => break Some(REPLACED),
+                };
+                if !replies.into_iter().all(|m| ws.send(Message::text(m)).is_ok()) {
                     break None;
                 }
             }
             Ok(Message::Close(_)) => break None,
             Ok(_) => {}
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {
+                if s.current.lock().map_or(true, |c| *c != me) {
+                    break Some(REPLACED);
+                }
+            }
             Err(_) => break None,
         }
     };
+    {
+        // Still the page's connection: there's no page now.
+        if let Ok(mut current) = s.current.lock() {
+            if *current == me {
+                *current = 0;
+                s.handler.closed(false);
+            }
+        }
+    }
     let frame = code.map(|c| CloseFrame { code: CloseCode::from(c), reason: "".into() });
     let _ = ws.close(frame);
     let _ = ws.flush();
-    // Still the page's connection: there's no page now.
-    if s.current.compare_exchange(me, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-        s.connected.store(false, Ordering::Release);
-        s.handler.closed(false);
-    }
 }
 
 #[cfg(test)]

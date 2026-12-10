@@ -13,7 +13,6 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 /// The panel's size in the host's window.
 pub const SIZE: (u32, u32) = (440, 168);
@@ -88,20 +87,18 @@ fn open(page: &Arc<Page>, server: &Mutex<Option<Server>>, unless_waiting: bool) 
 }
 
 fn open_url(url: &str) {
-    let child = std::process::Command::new("xdg-open")
-        .arg(url)
+    // xdg-open can run for as long as the browser it starts: the shell starts it in the
+    // background and is gone at once, so there's no child of ours left to wait for.
+    let status = std::process::Command::new("sh")
+        .args(["-c", "xdg-open \"$1\" >/dev/null 2>&1 &", "sh", url])
         // Hosts that ship their own libraries point this at them, which can break the browser.
         .env_remove("LD_LIBRARY_PATH")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
-    match child {
-        // xdg-open returns once the browser has the address: wait for it so it doesn't linger.
-        Ok(mut c) => {
-            let _ = std::thread::Builder::new().name("donkey-xdg-open".into()).spawn(move || c.wait());
-        }
-        Err(e) => nih_error!("Could not open the browser (xdg-open): {e}. Open {url} yourself."),
+        .status();
+    if !status.is_ok_and(|s| s.success()) {
+        nih_error!("Could not open the browser (xdg-open). Open {url} yourself.");
     }
 }
 
@@ -120,25 +117,16 @@ impl Drop for Open {
         }
         // The page is told, lets go of its notes (Handler::closed) and waits for the window.
         let host = self.page.host.lock().ok().and_then(|mut h| h.take());
-        // Edits still waiting for the host to take earlier ones were sent on the page's next
-        // message, and there won't be one: send them as the host takes the rest.
-        let bridge = self.page.bridge.clone();
-        if let (Some(host), true) = (host, bridge.has_waiting()) {
-            std::thread::spawn(move || {
-                for _ in 0..500 {
-                    bridge.flush(&(&*bridge.params, &*host));
-                    if !bridge.has_waiting() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            });
+        if let Some(host) = host {
+            self.page.bridge.drain_later(host);
         }
     }
 }
 
 impl Editor for BrowserEditor {
     fn spawn(&self, parent: ParentWindowHandle, context: Arc<dyn GuiContext>) -> Box<dyn Any + Send> {
+        // The page sends what's waiting from now on.
+        self.page.bridge.stop_drain();
         if let Ok(mut h) = self.page.host.lock() {
             *h = Some(context);
         }

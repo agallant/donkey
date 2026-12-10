@@ -197,6 +197,8 @@ describe('plugin bridge over a WebSocket (Linux: the app in the browser)', () =>
   /** What the page says now ('' for nothing), and the retry waiting to run. */
   let shown: string;
   let retry: (() => void) | null;
+  /** A sheet (modal dialog) open when the notice appears. */
+  let sheet: { open: boolean; close(): void };
 
   beforeEach(() => {
     shown = '';
@@ -226,7 +228,13 @@ describe('plugin bridge over a WebSocket (Linux: the app in the browser)', () =>
         shown = '';
       },
     });
-    vi.stubGlobal('document', { querySelector: () => box, createElement: node, body: { append: (b: unknown) => (box = b) } });
+    sheet = { open: true, close() { this.open = false; } };
+    vi.stubGlobal('document', {
+      querySelector: () => box,
+      querySelectorAll: () => (sheet.open ? [sheet] : []),
+      createElement: node,
+      body: { append: (b: unknown) => (box = b) },
+    });
   });
 
   it('connects with the token from its address, and waits for the socket to send', async () => {
@@ -254,6 +262,7 @@ describe('plugin bridge over a WebSocket (Linux: the app in the browser)', () =>
     // The window closes: the page says so and tries again.
     first.onclose!({ code: 4002 });
     expect(shown).toBe(goneMessage(4002));
+    expect(sheet.open).toBe(false);
     retry!();
     const second = FakeSocket.last!;
     expect(second).not.toBe(first);

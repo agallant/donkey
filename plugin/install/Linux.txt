@@ -15,5 +15,6 @@ and every setting is still a parameter in your DAW as well.
 
 The tab is served by the plug-in itself, on your computer only (http://127.0.0.1:47800, or the
 next free port when more than one instance is open), and works without an internet connection.
-Presets you save there are kept by your browser for that address. If no tab opens, check that
+Presets you save there are kept by your browser for that address; a tab on another port (when
+47800 was taken) doesn't see them, so use Export in the preset browser to move them across. If no tab opens, check that
 xdg-open opens your browser (xdg-settings get default-web-browser).

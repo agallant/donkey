@@ -99,6 +99,8 @@ function showGone(text: string | null): void {
   let box = document.querySelector<HTMLElement>('.plugin-gone');
   if (!text) return box?.remove();
   if (!box) {
+    // Above everything, including an open sheet (a modal dialog sits above the rest of the page).
+    for (const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) d.close();
     box = document.createElement('div');
     box.className = 'plugin-gone';
     box.setAttribute('role', 'alert');

@@ -83,20 +83,7 @@ impl Drop for Open {
             w.take();
         }
         self.bridge.editor_closed();
-        // Edits still waiting for the host to take earlier ones were sent on the page's next
-        // message, and there won't be one: send them as the host takes the rest.
-        if self.bridge.has_waiting() {
-            let (bridge, host) = (self.bridge.clone(), self.host.clone());
-            std::thread::spawn(move || {
-                for _ in 0..500 {
-                    bridge.flush(&(&*bridge.params, &*host));
-                    if !bridge.has_waiting() {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-            });
-        }
+        self.bridge.drain_later(self.host.clone());
     }
 }
 
@@ -106,6 +93,8 @@ pub struct WebEditor {
 
 impl Editor for WebEditor {
     fn spawn(&self, parent: ParentWindowHandle, context: Arc<dyn GuiContext>) -> Box<dyn Any + Send> {
+        // The page sends what's waiting from now on.
+        self.bridge.stop_drain();
         let webview: Rc<RefCell<Option<WebView>>> = Rc::new(RefCell::new(None));
         let bridge = self.bridge.clone();
         let cell = webview.clone();

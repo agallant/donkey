@@ -73,8 +73,10 @@ requests on a connection of its own) with a button that opens the page again. Th
 while the host's window is open, as the webview does on macOS and Windows (the window holds the
 host's context, which holds the plugin). When the window closes, the page says so and reconnects
 by itself when it opens again, without a second tab. The server runs until the plugin is
-removed. Presets saved in that tab are kept by the browser for the address
-`http://127.0.0.1:47800`.
+removed. Presets saved in that tab are kept by the browser for its address: usually
+`http://127.0.0.1:47800`, but another port when that one is taken (another instance's window is
+open, or another program uses it), and a tab on another port doesn't see them. Export moves them
+across.
 
 ## Keeping the port in step
 

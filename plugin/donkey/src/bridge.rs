@@ -130,6 +130,12 @@ pub struct Bridge {
     extra_seen: AtomicU32,
     /// MIDI settings for the audio thread: the MPE mode and the Aux controller (pack_midi).
     pub midi: AtomicU32,
+    /// Sends edits still waiting for the host once the interface has closed (drain_later).
+    drain: Mutex<Option<std::thread::JoinHandle<()>>>,
+    drain_stop: Arc<AtomicBool>,
+    /// Is the plugin active (between initialize and deactivate)? Only then can the host be
+    /// counted on to be there for the drain.
+    pub active: AtomicBool,
 }
 
 fn mpe_mode(s: &str) -> MpeMode {
@@ -176,6 +182,47 @@ impl Bridge {
             stats_seen: AtomicU32::new(0),
             extra_seen: AtomicU32::new(0),
             midi: AtomicU32::new(0),
+            drain: Mutex::new(None),
+            drain_stop: Arc::new(AtomicBool::new(false)),
+            active: AtomicBool::new(false),
+        }
+    }
+
+    /// The interface has closed with edits still waiting for the host to take earlier ones: they
+    /// were sent on the page's next message, and there won't be one. Sends them as the host takes
+    /// the rest, until stop_drain (the plugin deactivating, or the interface opening again).
+    pub fn drain_later(self: &Arc<Self>, host: Arc<dyn GuiContext>) {
+        self.stop_drain();
+        // An inactive plugin can be destroyed at any moment, with no deactivate to stop this
+        // first: what's waiting goes with the next page instead.
+        if !self.has_waiting() || !self.active.load(Ordering::Acquire) {
+            return;
+        }
+        let (bridge, stop) = (self.clone(), self.drain_stop.clone());
+        let thread = std::thread::Builder::new().name("donkey-drain".into()).spawn(move || {
+            for _ in 0..500 {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                bridge.flush(&(&*bridge.params, &*host));
+                if !bridge.has_waiting() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+        if let (Ok(t), Ok(mut d)) = (thread, self.drain.lock()) {
+            *d = Some(t);
+        }
+    }
+
+    /// Stops the drain, and waits for it (at most one flush).
+    pub fn stop_drain(&self) {
+        let t = self.drain.lock().ok().and_then(|mut d| d.take());
+        if let Some(t) = t {
+            self.drain_stop.store(true, Ordering::Release);
+            let _ = t.join();
+            self.drain_stop.store(false, Ordering::Release);
         }
     }
 
@@ -451,7 +498,17 @@ impl Bridge {
             p.fill(false);
         }
         self.extra_seen.store(self.params.extra_seq.load(Ordering::Acquire), Ordering::Release);
-        let values: Vec<f64> = (0..PARAM_COUNT).map(|i| self.value(i)).collect();
+        // Edits on their way to the host count as made: the host's echo of them is the page's own
+        // (a page taking over from another one hears nothing more about them).
+        let values: Vec<f64> = match self.outbox.lock() {
+            Ok(o) => (0..PARAM_COUNT)
+                .map(|i| {
+                    let n = if !o.waiting[i].is_nan() { o.waiting[i] } else { o.sent[i] };
+                    if n.is_nan() { self.value(i) } else { plain(&PARAMS[i], n) }
+                })
+                .collect(),
+            Err(_) => (0..PARAM_COUNT).map(|i| self.value(i)).collect(),
+        };
         let extra = self.params.extra.lock().map(|e| e.clone()).unwrap_or_default();
         let sr = f32::from_bits(self.sample_rate.load(Ordering::Acquire));
         // The settings a browser keeps on the device, which the plugin keeps with the project.
@@ -548,6 +605,23 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Msg::Live(Live::On { note: 60, .. }))));
         // Malformed messages are ignored.
         assert!(b.handle("{nope", &rec).is_empty());
+    }
+
+    #[test]
+    fn a_page_taking_over_sees_edits_still_on_their_way() {
+        let (tx, _rx) = sync_channel(16);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        let i = index_of("f1.cutoff").unwrap();
+        b.handle(r#"{"t":"ready"}"#, &rec);
+        b.handle(&format!(r#"{{"t":"param","i":{i},"v":1234}}"#), &rec);
+        // Another page connects before the host has taken the write.
+        let init: serde_json::Value = serde_json::from_str(&b.handle(r#"{"t":"ready"}"#, &rec).concat()).unwrap();
+        assert!((init["values"][i].as_f64().unwrap() - 1234.0).abs() < 0.01);
+        // The echo then needs no telling.
+        let (_, n) = rec.0.borrow()[0];
+        b.host_changed("f1.cutoff", n);
+        assert!(b.handle(r#"{"t":"poll"}"#, &rec).is_empty());
     }
 
     /// Plays the host's part: takes every write sent so far and echoes it back.
