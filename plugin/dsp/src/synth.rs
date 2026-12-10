@@ -160,7 +160,7 @@ impl ArpHost for Host<'_> {
         self.alloc.stop(self.ctx, note, channel, Some(self.source));
     }
     fn adopt(&mut self, note: i32, channel: i32, key: i32) {
-        self.alloc.adopt(note, channel, self.source, key);
+        self.alloc.adopt(self.ctx, note, channel, self.source, key);
     }
     fn on_cycle(&mut self, first: bool, s: &mut ArpSettings) {
         let Some(chain) = self.chain.as_deref_mut() else { return };
@@ -470,7 +470,11 @@ impl Synth {
                 continue;
             }
             match heir(v.source, v.note) {
-                Some(key) if v.gate => v.key = key,
+                Some(key) if v.gate => {
+                    // Carries on for that key, with its expression.
+                    v.key = key;
+                    prime(&self.ctx, v, channel, key);
+                }
                 _ => v.kill(),
             }
         }
@@ -776,5 +780,80 @@ mod tests {
         assert!(sounding(&s).is_empty());
         s.note_off(60, 2);
         assert!(s.alloc.voices.iter().all(|v| !v.gate));
+    }
+
+    #[test]
+    fn a_voice_takes_the_expression_of_the_key_it_now_plays_for() {
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        let gated = |s: &Synth, note: i32| s.alloc.voices.iter().position(|v| v.gate && v.note == note).unwrap();
+        // A tied arp note carries on for key 72.
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.arp.mode, arp_mode::UP as f64);
+        s.set_param(P.arp.steps, 2.0);
+        s.set_param(P.arp.step[0].tr, 12.0);
+        s.set_param(P.arp.step[0].tie, 1.0);
+        s.note_on(60, 1.0, 2);
+        s.note_on(72, 1.0, 2);
+        s.expression(0, 2, 2.0, 60);
+        s.expression(0, 2, -3.0, 72);
+        s.expression(1, 2, 0.6, 72);
+        for _ in 0..(7_500 / BLOCK) {
+            s.process(&mut l, &mut r, BLOCK, None);
+        }
+        let v = &s.alloc.voices[gated(&s, 72)];
+        assert_eq!((v.key, v.expr_bend, v.expr_pressure), (72, -3.0, 0.6));
+        // A choke leaves a shared note to the other key.
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.arp.mode, arp_mode::CHORD as f64);
+        s.set_param(P.arp.octaves, 2.0);
+        s.set_param(P.arp.steps, 1.0);
+        s.note_on(60, 1.0, 2);
+        s.note_on(72, 1.0, 2);
+        s.expression(0, 2, 2.0, 60);
+        s.expression(0, 2, -3.0, 72);
+        s.process(&mut l, &mut r, BLOCK, None);
+        let vi = gated(&s, 72);
+        let (gone, left, bend) = if s.alloc.voices[vi].key == 72 { (72, 60, 2.0) } else { (60, 72, -3.0) };
+        s.choke(gone, 2);
+        let v = &s.alloc.voices[vi];
+        assert_eq!((v.gate, v.key, v.expr_bend), (true, left, bend));
+    }
+
+    /// Global mono; part A plays keys directly, part B is arpeggiated.
+    fn mono_with_arp_part() -> Synth {
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.osc[1].on, 1.0);
+        s.set_param(P.osc[1].part, 1.0);
+        s.set_param(P.part[0].arp, 0.0);
+        s.set_param(P.part[1].arp, 1.0);
+        s.set_param(P.arp.mode, arp_mode::UP as f64);
+        s.set_param(P.voice_mode, 1.0);
+        s
+    }
+
+    #[test]
+    fn a_mono_voice_takes_its_top_entrys_key_source_and_expression() {
+        // Key 72 played directly, and key 60's arp note transposed onto the same pitch.
+        let mut s = mono_with_arp_part();
+        s.expression(1, 2, 0.2, 72);
+        s.expression(1, 2, 0.9, 60);
+        play(&mut s.ctx, &mut s.alloc, 72, 1.0, Source::Direct, 2, 72);
+        play(&mut s.ctx, &mut s.alloc, 72, 1.0, Source::Arp, 2, 60);
+        let vi = s.alloc.voices.iter().position(|v| v.gate).unwrap();
+        assert_eq!((s.alloc.voices[vi].key, s.alloc.voices[vi].expr_pressure), (60, 0.9));
+        s.alloc.stop(&mut s.ctx, 72, 2, Some(Source::Arp));
+        let v = &s.alloc.voices[vi];
+        assert_eq!((v.gate, v.note, v.key, v.source, v.expr_pressure), (true, 72, 72, Source::Direct, 0.2));
+        // Falling back to an arp entry makes the voice the arp's again, so a tie can hand it on.
+        let mut s = mono_with_arp_part();
+        play(&mut s.ctx, &mut s.alloc, 72, 1.0, Source::Arp, 2, 60);
+        s.note_on(65, 1.0, 3);
+        s.note_off(65, 3);
+        let vi = s.alloc.voices.iter().position(|v| v.gate).unwrap();
+        assert_eq!((s.alloc.voices[vi].note, s.alloc.voices[vi].source), (72, Source::Arp));
+        s.expression(2, 2, 0.4, 72);
+        s.alloc.adopt(&mut s.ctx, 72, 2, Source::Arp, 72);
+        let v = &s.alloc.voices[vi];
+        assert_eq!((v.key, v.expr_slide), (72, 0.4));
     }
 }

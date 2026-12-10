@@ -186,11 +186,18 @@ export class Allocator {
     return this.stack.some((h) => h.key === key && h.channel === channel) || this.voices.some((v) => v.gate && v.key === key && v.channel === channel);
   }
 
-  /** A tied arp note carries on for another key: the voice and its stack entries play for that key now. */
+  /** A tied arp note carries on for another key: the voice and its stack entries play for that key now, with its expression (the note itself isn't started again). */
   adopt(note: number, channel: number, source: NoteSource, key: number): void {
     const same = (h: { note: number; channel: number; source: NoteSource }) => h.note === note && h.channel === channel && h.source === source;
     for (const h of this.stack) if (same(h)) h.key = key;
-    for (const v of this.voices) if (v.gate && same(v)) v.key = key;
+    for (const v of this.voices) {
+      if (v.gate && v.group === POLY && same(v) && v.key !== key) {
+        v.key = key;
+        this.host.prime(v, channel, key);
+      }
+    }
+    // A mono voice follows its lane's top entry.
+    this.syncAll();
   }
 
   /** The keys sounding directly on any part: in the note stack (mono groups) and the pool's direct voices. */
@@ -288,16 +295,21 @@ export class Allocator {
     }
     let mask = 0;
     for (const h of this.stack) if (h.group === group && h.note === top.note && h.channel === top.channel) mask |= h.partMask;
-    if (v.note !== top.note || v.channel !== top.channel) {
+    const moved = v.note !== top.note || v.channel !== top.channel;
+    if (moved) {
       v.retarget(this.host, top.note, top.velocity, mask, top.channel);
-      // The key now sounding brings its own channel's expression, and its own per-note pressure.
-      this.host.prime(v, top.channel, top.key);
       this.lastNote = top.note;
     } else {
       v.partMask = mask;
       v.velocity = top.velocity; // the surviving entry's velocity, if another source's entry ended
     }
-    v.key = top.key;
+    // The voice plays for the top entry now: its source, and its key with that key's channel and
+    // per-note expression (even on the same pitch, when another key's entry ended).
+    v.source = top.source;
+    if (moved || v.key !== top.key) {
+      v.key = top.key;
+      this.host.prime(v, top.channel, top.key);
+    }
   }
 
   /**

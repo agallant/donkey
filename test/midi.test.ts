@@ -379,6 +379,22 @@ describe('expression in the synth', () => {
     expect(v.exprBend).toBe(-0.5);
   });
 
+  it('a tied arp note takes the expression of the key it carries on for', () => {
+    const s = makeSynth({ ...BASIC, 'arp.mode': ArpMode.up, 'arp.steps': 2, 'arp.s1.tr': 12, 'arp.s1.tie': 1 });
+    s.noteOn(60, 1, 2);
+    s.noteOn(72, 1, 2);
+    s.expression('bend', 2, 2, 60);
+    s.expression('pressure', 2, 0.6, 72);
+    s.expression('bend', 2, -3, 72);
+    render(s, 0.05);
+    const v = s.voices.find((x) => x.active && x.note === 72)!;
+    expect(v.exprBend).toBe(2); // key 60's
+    render(s, 0.1); // tied into key 72's step
+    expect(v.key).toBe(72);
+    expect(v.exprBend).toBe(-3);
+    expect(v.exprPressure).toBe(0.6);
+  });
+
   it('a latched arp key let go between steps keeps its own pitch and slide', () => {
     const s = makeSynth({ ...BASIC, 'arp.mode': ArpMode.up, 'arp.latch': 1 });
     s.noteOn(60, 1, 2);
@@ -408,6 +424,39 @@ describe('expression in the synth', () => {
     s.noteOff(67, 3); // ...and gives the voice back to the arp note
     expect(s.voices[0].note).toBe(60);
     expect(s.voices[0].exprPressure).toBeCloseTo(0.7);
+  });
+
+  it('mono: the voice takes the surviving entry\'s key, source and expression at the same pitch', () => {
+    // Part A plays key 72 directly; part B's arp plays key 60 transposed to 72 on the same voice.
+    const s = makeSynth({ ...BASIC, 'osc2.on': 1, 'osc2.part': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1, 'arp.mode': ArpMode.up });
+    const synth = s as unknown as { play(n: number, v: number, src: 'direct' | 'arp', ch: number, key: number): void; stop(n: number, ch: number, src: 'direct' | 'arp'): void };
+    s.noteOn(72, 1, 2);
+    s.expression('pressure', 2, 0.2, 72);
+    s.expression('pressure', 2, 0.9, 60);
+    synth.play(72, 1, 'arp', 2, 60);
+    const v = s.voices[0];
+    expect(v.key).toBe(60);
+    expect(v.exprPressure).toBe(0.9);
+    synth.stop(72, 2, 'arp'); // the arp gate ends: the direct key is left
+    expect(v.gate && v.note === 72).toBe(true);
+    expect(v.key).toBe(72);
+    expect(v.source).toBe('direct');
+    expect(v.exprPressure).toBe(0.2);
+  });
+
+  it('mono: falling back to an arp entry makes the voice the arp\'s again', () => {
+    const s = makeSynth({ ...BASIC, 'osc2.on': 1, 'osc2.part': 1, 'part1.arp': 0, 'part2.arp': 1, 'voice.mode': 1, 'arp.mode': ArpMode.up });
+    const synth = s as unknown as { play(n: number, v: number, src: 'direct' | 'arp', ch: number, key: number): void };
+    synth.play(72, 1, 'arp', 2, 60);
+    s.noteOn(65, 1, 3);
+    s.noteOff(65, 3); // back to the arp note
+    const v = s.voices[0];
+    expect(v.note).toBe(72);
+    expect(v.source).toBe('arp');
+    s.expression('slide', 2, 0.4, 72);
+    s.alloc.adopt(72, 2, 'arp', 72); // tied into key 72's step
+    expect(v.key).toBe(72);
+    expect(v.exprSlide).toBe(0.4);
   });
 
   it('mono: a channel-wide reset clears the pressure saved on held keys of that channel', () => {

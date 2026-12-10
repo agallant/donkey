@@ -239,18 +239,22 @@ impl Allocator {
         self.stack.iter().any(|h| h.key == key && h.channel == channel) || self.voices.iter().any(|v| v.gate && v.key == key && v.channel == channel)
     }
 
-    /// A tied arp note carries on for another key: the voice and its stack entries play for that key now.
-    pub fn adopt(&mut self, note: i32, channel: i32, source: Source, key: i32) {
+    /// A tied arp note carries on for another key: the voice and its stack entries play for that
+    /// key now, with its expression (the note itself isn't started again).
+    pub fn adopt(&mut self, ctx: &mut Ctx, note: i32, channel: i32, source: Source, key: i32) {
         for h in self.stack.iter_mut() {
             if h.note == note && h.channel == channel && h.source == source {
                 h.key = key;
             }
         }
         for v in self.voices.iter_mut() {
-            if v.gate && v.note == note && v.channel == channel && v.source == source {
+            if v.gate && v.group == POLY && v.note == note && v.channel == channel && v.source == source && v.key != key {
                 v.key = key;
+                prime(ctx, v, channel, key);
             }
         }
+        // A mono voice follows its lane's top entry.
+        self.sync_all(ctx);
     }
 
     pub fn held_direct(&self, out: &mut Vec<Direct>) {
@@ -385,15 +389,21 @@ impl Allocator {
             }
         }
         let v = &mut self.voices[vi];
-        if v.note != top.note || v.channel != top.channel {
+        let moved = v.note != top.note || v.channel != top.channel;
+        if moved {
             v.retarget(&ctx.tuning, top.note, top.velocity, mask, top.channel);
-            prime(ctx, v, top.channel, top.key);
             self.last_note = top.note;
         } else {
             v.part_mask = mask;
             v.velocity = top.velocity;
         }
-        v.key = top.key;
+        // The voice plays for the top entry now: its source, and its key with that key's expression
+        // (even on the same pitch, when another key's entry ended).
+        v.source = top.source;
+        if moved || v.key != top.key {
+            v.key = top.key;
+            prime(ctx, v, top.channel, top.key);
+        }
     }
 
     /// The allocation invariants, as a list of what is broken (empty when they all hold).
