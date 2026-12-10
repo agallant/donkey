@@ -499,11 +499,19 @@ impl Bridge {
         }
         self.extra_seen.store(self.params.extra_seq.load(Ordering::Acquire), Ordering::Release);
         // Edits on their way to the host count as made: the host's echo of them is the page's own
-        // (a page taking over from another one hears nothing more about them).
+        // (a page taking over from another one hears nothing more about them). One the host has
+        // echoed already is taken, and the host may have moved on since: its value is the host's.
         let values: Vec<f64> = match self.outbox.lock() {
             Ok(o) => (0..PARAM_COUNT)
                 .map(|i| {
-                    let n = if !o.waiting[i].is_nan() { o.waiting[i] } else { o.sent[i] };
+                    let echoed = f32::from_bits(self.from_page[i].load(Ordering::Acquire)).is_nan();
+                    let n = if !o.waiting[i].is_nan() {
+                        o.waiting[i]
+                    } else if echoed {
+                        f32::NAN
+                    } else {
+                        o.sent[i]
+                    };
                     if n.is_nan() { self.value(i) } else { plain(&PARAMS[i], n) }
                 })
                 .collect(),
@@ -622,6 +630,23 @@ mod tests {
         let (_, n) = rec.0.borrow()[0];
         b.host_changed("f1.cutoff", n);
         assert!(b.handle(r#"{"t":"poll"}"#, &rec).is_empty());
+    }
+
+    #[test]
+    fn a_page_taking_over_sees_automation_after_an_echo() {
+        let (tx, _rx) = sync_channel(16);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        let i = index_of("f1.cutoff").unwrap();
+        b.handle(r#"{"t":"ready"}"#, &rec);
+        b.handle(&format!(r#"{{"t":"param","i":{i},"v":1234}}"#), &rec);
+        // The host takes the write, then automation moves it on, all before the next message.
+        host_takes(&b, &rec);
+        b.host_changed("f1.cutoff", 0.9);
+        let init: serde_json::Value = serde_json::from_str(&b.handle(r#"{"t":"ready"}"#, &rec).concat()).unwrap();
+        let shown = init["values"][i].as_f64().unwrap();
+        assert!((shown - 1234.0).abs() > 0.01, "the taken write isn't shown over the host's value");
+        assert!((shown - b.value(i)).abs() < 1e-9);
     }
 
     /// Plays the host's part: takes every write sent so far and echoes it back.

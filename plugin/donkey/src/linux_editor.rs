@@ -41,8 +41,17 @@ impl Handler for Page {
         self.bridge.handle(text, &(&*self.bridge.params, &*host))
     }
 
-    fn closed(&self, _replaced: bool) {
+    fn closed(&self, replaced: bool) {
         self.bridge.editor_closed();
+        // The page has gone (not handed over to another one): edits it left waiting for the host
+        // were to go with its next message. Sends them while the host's window is still open; a
+        // page that reconnects sends from then on too, and the window opening or closing again,
+        // or the plugin deactivating, stops this.
+        if !replaced {
+            if let Some(host) = self.host() {
+                self.bridge.drain_later(host);
+            }
+        }
     }
 }
 
