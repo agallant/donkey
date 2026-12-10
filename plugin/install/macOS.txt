@@ -1,5 +1,9 @@
 Donkey plugin for macOS (Apple silicon and Intel, macOS 11 or later)
 
+Donkey's window needs Safari 15.4 or later, which macOS 12.3 and later already have. On an
+older Mac, update Safari first: System Preferences > Software Update (on macOS 11, choose
+"More info..." and tick Safari).
+
 1. Copy the plug-ins into your plug-in folders (Finder: Go > Go to Folder...):
      Donkey.component  ->  ~/Library/Audio/Plug-Ins/Components   (Logic, GarageBand, and other Audio Unit hosts)
      Donkey.vst3       ->  ~/Library/Audio/Plug-Ins/VST3         (Ableton Live, Cubase, Reaper, Studio One...)

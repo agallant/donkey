@@ -87,8 +87,9 @@ jobs:
       run:
         shell: bash
     env:
-      # macOS: one universal library for Apple silicon and Intel Macs on macOS 11 or later (the
-      # window's web app needs the WebKit of Safari 14 or later, which macOS 11 includes).
+      # macOS: one universal library for Apple silicon and Intel Macs on macOS 11 or later. The
+      # window's web app needs the WebKit of Safari 15.4 or later (its sheets are <dialog>s):
+      # built into macOS 12.3 and later, a Safari update on macOS 11 (see plugin/install/macOS.txt).
       MACOSX_DEPLOYMENT_TARGET: '11.0'
       LIB: ${{ matrix.lib }}
     steps:

@@ -92,7 +92,7 @@ storage for sites that aren't on the home screen).
 
 Download the zip for your system from the
 [latest release](https://github.com/agallant/donkey/releases/latest): macOS (Apple silicon and
-Intel, macOS 11 or later), Windows 10 or later, or Linux (x86-64). `INSTALL.txt` inside says which folder each format goes in.
+Intel, macOS 11 or later with Safari 15.4 or later), Windows 10 or later, or Linux (x86-64). `INSTALL.txt` inside says which folder each format goes in.
 
 - **macOS:** Audio Unit (Logic, GarageBand), VST3 and CLAP. The plugin isn't notarized by Apple,
   so run the one-line `xattr` command from `INSTALL.txt` once after copying it, or macOS won't
