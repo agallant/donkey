@@ -674,9 +674,9 @@ function buildAbout(
       tuningPanel(setTuning, initial.tuning),
       h('h3', { class: 'sheet-sub' }, 'Performance'),
       performancePanel(setGuard, initial.guard),
-      h('h3', { class: 'sheet-sub' }, 'Install & offline'),
-      h('p', {}, 'Add Donkey to your home screen (Share → Add to Home Screen on iPhone and iPad; Install app in Chrome). It then works offline. Your presets live on this device: use Export in the preset browser to back them up.'),
-      h('p', {}, 'On iPhone, sound plays even with the silent switch on in recent iOS versions; if you hear nothing, check the volume and the switch.'),
+      h('h3', { class: 'sheet-sub web-only' }, 'Install & offline'),
+      h('p', { class: 'web-only' }, 'Add Donkey to your home screen (Share → Add to Home Screen on iPhone and iPad; Install app in Chrome). It then works offline. Your presets live on this device: use Export in the preset browser to back them up.'),
+      h('p', { class: 'web-only' }, 'On iPhone, sound plays even with the silent switch on in recent iOS versions; if you hear nothing, check the volume and the switch.'),
       h('p', { class: 'build' }, `Build ${__BUILD_LABEL__} · ${__BUILD_SHA__}`),
     ),
   );
