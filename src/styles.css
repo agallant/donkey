@@ -1419,3 +1419,12 @@ a.btn {
   font-size: 1.1rem;
   line-height: 1.5;
 }
+
+/* ---- Export MIDI ---------------------------------------------------------------------------- */
+.midi-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  align-items: start;
+  gap: 12px;
+  margin: 12px 0;
+}

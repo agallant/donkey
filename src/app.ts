@@ -8,6 +8,7 @@ import type { Patch } from './presets/patch';
 import { INIT } from './presets/factory';
 import { PresetBrowser } from './ui/browser';
 import { PatternDialog } from './ui/patterns';
+import { MidiExportSheet } from './ui/midiexport';
 import { RandomizerDialog } from './ui/randomizer';
 import { knob } from './ui/controls';
 import { Scope, setResponseSampleRate } from './ui/displays';
@@ -281,6 +282,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     diceHeld = false;
   });
   const patterns = new PatternDialog(store);
+  const midiExport = new MidiExportSheet(store);
   const nameEl = h('span', { class: 'preset-name-text' });
   const catEl = h('span', { class: 'preset-cat' });
   const renderName = () => {
@@ -431,7 +433,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     ['mod', 'Mod', () => mod.el],
     ['matrix', 'Matrix', () => matrixView(store)],
     ['fx', 'FX', () => fxView(store)],
-    ['play', 'Play', () => playView(store, xy, () => patterns.open())],
+    ['play', 'Play', () => playView(store, xy, () => patterns.open(), () => midiExport.open())],
   ];
   const tablist = h('nav', { class: 'tabs', role: 'tablist', 'aria-label': 'Sections' });
   const pages = h('main', { class: 'pages' });
@@ -598,7 +600,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
 
   const releaseKeys = computerKeyboard(sink, () => keyboard.octave, setOctave, (n, on) => keyboard.light(n, on));
 
-  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog, learnBar(midiLearn, root));
+  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog, midiExport.dialog, learnBar(midiLearn, root));
   const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
   select(start);
 

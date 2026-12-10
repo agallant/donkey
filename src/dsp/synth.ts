@@ -4,6 +4,7 @@
 
 import { Allocator, type AllocHost } from './alloc';
 import { Arp, ArpMode, type ArpOutput, type ArpSettings } from './arp';
+import type { PlayedNote } from './midifile';
 import { D, P } from './layout';
 import { Lfo } from './lfo';
 import {
@@ -95,7 +96,7 @@ export class Synth implements AllocHost {
 
   constructor(
     readonly sr: number,
-    rnd: () => number = Math.random,
+    private readonly rnd: () => number = Math.random,
   ) {
     const sine = sineTable();
     this.tables = Array.from({ length: userIndex(OSC_COUNT - 1) + 1 }, () => sine);
@@ -512,6 +513,49 @@ export class Synth implements AllocHost {
     const src = [pat.on, pat.tr, pat.vel, pat.stepGate, pat.prob, pat.rat, pat.tie];
     const rest = [0, 0, 1, 1, 1, 1, 0];
     for (let k = 0; k < arrays.length; k++) for (let i = 0; i < ARP_STEPS; i++) arrays[k][i] = i < pat.steps ? src[k][i] : rest[k];
+  }
+
+  /**
+   * What the shared arpeggiator plays over `seconds` with `keys` held (at `velocity`), pattern
+   * chain included, without making a sound: for exporting a pattern. Starts from the top of the
+   * pattern; a fresh synth (or one that isn't playing) gives the same result as playing it.
+   */
+  recordArp(keys: readonly number[], seconds: number, velocity = 0.8): PlayedNote[] {
+    const played: PlayedNote[] = [];
+    const sounding = new Map<number, PlayedNote>();
+    let t = 0;
+    const end = (n: number) => {
+      const x = sounding.get(n);
+      if (x) {
+        x.end = t;
+        sounding.delete(n);
+      }
+    };
+    const out: ArpOutput = {
+      on: (n, v) => {
+        end(n);
+        const x = { note: n, velocity: v, start: t, end: t };
+        sounding.set(n, x);
+        played.push(x);
+      },
+      off: (n) => end(n),
+    };
+    const arp = new Arp(this.rnd);
+    for (const k of keys) arp.keyDown(k, velocity, false);
+    // As when the chain was already on before the keys went down: it starts at slot A.
+    this.fillArp();
+    this.chainWaiting = false;
+    // Small steps keep the timing to a fraction of a MIDI tick.
+    const step = 16;
+    const total = Math.round(seconds * this.sr);
+    for (let at = 0; at < total; at += step) {
+      t = at / this.sr;
+      this.fillArp();
+      arp.process(Math.min(step, total - at), this.sr, this.arpSettings, out);
+    }
+    t = total / this.sr;
+    for (const n of [...sounding.keys()]) end(n);
+    return played;
   }
 
   /** At the start of each pass through the pattern: move along the chain if it's on. */

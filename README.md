@@ -40,6 +40,7 @@ the app's About screen)
   transpose, velocity, gate, chance to play, 1–4 repeats and ties; tap tempo. 41 **factory
   patterns** (basslines, riffs, arps, chord stabs, odd meters, Euclidean rhythms) apply to any
   sound, and a **pattern chain** plays up to eight of them in turn.
+  **Export MIDI** (Pattern → MIDI…) saves what the arp or sequencer plays as a MIDI file for a DAW.
 - **Parts** (a closed section at the bottom of the Osc tab): put oscillators in Parts A–D to layer
   sounds or split the keyboard, each with level, pan, key range, MIDI channel, an optional own
   envelope, voice mode (poly, mono or legato per part), Tone, an **FX Send** (keep a bass dry
