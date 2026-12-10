@@ -60,7 +60,8 @@ impl Sink for Engine {
         self.synth.set_aux(v);
     }
     fn sustain(&mut self, on: bool) {
-        self.synth.set_sustain(on);
+        self.host_sustain = on;
+        self.synth.set_sustain(on || self.ui_sustain());
     }
 }
 

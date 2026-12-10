@@ -102,6 +102,14 @@ jobs:
           rustup default stable
           if [ "$RUNNER_OS" = macOS ]; then rustup target add x86_64-apple-darwin aarch64-apple-darwin; fi
 
+      # The interface: the web app, built for the plugin's own address (served from /) and
+      # embedded in the plugin by plugin/donkey/build.rs.
+      - name: Build the interface
+        run: npm run build
+        env:
+          BUILD_SHA: ${{ github.sha }}
+          BUILD_LABEL: plugin
+
       - name: Build
         working-directory: plugin
         run: |

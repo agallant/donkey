@@ -1389,3 +1389,9 @@ a.btn {
   gap: 8px;
   padding: 2px 0;
 }
+
+/* Inside the plugin: the host records and routes MIDI, and there's no install or update to offer. */
+.in-plugin .rec,
+.in-plugin .web-only {
+  display: none;
+}

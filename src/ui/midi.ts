@@ -279,7 +279,7 @@ export class MidiParser {
  * The small MIDI settings section: MPE mode and the Aux controller. It edits `settings` in place
  * (the parser reads it live) and remembers the choice on the device.
  */
-export function midiSettingsPanel(settings: MidiSettings): HTMLElement {
+export function midiSettingsPanel(settings: MidiSettings, onChange?: (s: MidiSettings) => void): HTMLElement {
   const mpe = h(
     'select',
     { id: 'midi-mpe', class: 'select' },
@@ -291,6 +291,7 @@ export function midiSettingsPanel(settings: MidiSettings): HTMLElement {
   mpe.addEventListener('change', () => {
     settings.mpe = sanitizeMidiSettings({ ...settings, mpe: mpe.value as MpeMode }).mpe;
     saveMidiSettings(settings);
+    onChange?.(settings);
   });
   const aux = h('input', { id: 'midi-aux', class: 'input', type: 'number', min: '0', max: '119', step: '1', inputmode: 'numeric' }) as HTMLInputElement;
   aux.value = settings.auxCc ? String(settings.auxCc) : '';
@@ -300,6 +301,7 @@ export function midiSettingsPanel(settings: MidiSettings): HTMLElement {
     settings.auxCc = validAuxCc(n) ? n : 0;
     aux.value = settings.auxCc ? String(settings.auxCc) : '';
     saveMidiSettings(settings);
+    onChange?.(settings);
   });
   return h(
     'div',

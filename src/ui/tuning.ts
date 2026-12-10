@@ -5,28 +5,35 @@ import { SCALES, type Scale, builtinIndex, cleanScale, parseScl, tuningTable } f
 import { h } from './dom';
 import { storage } from './storage';
 
-const KEY = 'donkey.tuning';
+export const TUNING_KEY = 'donkey.tuning';
+const KEY = TUNING_KEY;
 const NOTE_NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
 
-interface TuningSetting {
+export interface TuningSetting {
   scale: Scale | null;
   root: number;
 }
 
-function load(): TuningSetting {
-  const saved = storage.get<Record<string, unknown>>(KEY);
-  const root = saved && Number.isInteger(saved.root) && (saved.root as number) >= 0 && (saved.root as number) < 12 ? (saved.root as number) : 0;
-  return { scale: saved ? cleanScale(saved.scale) : null, root };
+/** A tuning setting as saved (on the device, or with a plugin project), checked. */
+export function cleanTuningSetting(saved: unknown): TuningSetting {
+  const s = saved && typeof saved === 'object' ? (saved as Record<string, unknown>) : null;
+  const root = s && Number.isInteger(s.root) && (s.root as number) >= 0 && (s.root as number) < 12 ? (s.root as number) : 0;
+  return { scale: s ? cleanScale(s.scale) : null, root };
 }
 
-/** Each key's pitch under the saved tuning, or null for equal temperament. */
-export function loadTuning(): Float32Array | null {
-  const t = load();
+/** The tuning saved on this device. */
+export function loadTuningSetting(): TuningSetting {
+  return cleanTuningSetting(storage.get<unknown>(KEY));
+}
+
+/** Each key's pitch under a tuning, or null for equal temperament. */
+export function tuningPitches(t: TuningSetting): Float32Array | null {
   return t.scale ? tuningTable(t.scale, t.root) : null;
 }
 
-export function tuningPanel(onChange: (pitches: Float32Array | null) => void): HTMLElement {
-  let setting = load();
+/** `initial` is the tuning to show (the device's, unless the plugin's project has its own). */
+export function tuningPanel(onChange: (pitches: Float32Array | null, setting: TuningSetting) => void, initial = loadTuningSetting()): HTMLElement {
+  let setting = initial;
   const scaleSel = h('select', { id: 'tuning-scale', class: 'select' }) as HTMLSelectElement;
   const rootSel = h('select', { id: 'tuning-root', class: 'select' }, ...NOTE_NAMES.map((n, i) => h('option', { value: String(i) }, n))) as HTMLSelectElement;
   const rootRow = h('div', { class: 'midi-settings' }, h('label', { for: 'tuning-root' }, 'Root'), rootSel);
@@ -48,7 +55,7 @@ export function tuningPanel(onChange: (pitches: Float32Array | null) => void): H
     setting = next;
     storage.set(KEY, next.scale ? next : null);
     fill();
-    onChange(next.scale ? tuningTable(next.scale, next.root) : null);
+    onChange(tuningPitches(next), next);
   };
 
   scaleSel.addEventListener('change', () => {

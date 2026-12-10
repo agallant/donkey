@@ -1,0 +1,172 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PARAMS, PARAM_COUNT, defaultValues } from '../src/dsp/params';
+
+// The page's side of the conversation with the native plugin (src/audio/plugin.ts), with a fake
+// webview standing in for the plugin.
+
+const pi = (id: string) => PARAMS.findIndex((d) => d.id === id);
+
+interface FakeWindow {
+  __DONKEY_PLUGIN__?: { version: string };
+  __donkeyReceive?: (m: unknown) => void;
+  ipc?: { postMessage(s: string): void };
+  setInterval: (fn: () => void, ms: number) => number;
+}
+
+let sent: Record<string, unknown>[];
+let fake: FakeWindow;
+let reloads: number;
+
+beforeEach(() => {
+  vi.resetModules();
+  sent = [];
+  reloads = 0;
+  fake = {
+    __DONKEY_PLUGIN__: { version: 'test' },
+    ipc: { postMessage: (s) => sent.push(JSON.parse(s) as Record<string, unknown>) },
+    setInterval: () => 0,
+  };
+  const store = new Map<string, string>();
+  vi.stubGlobal('window', fake);
+  vi.stubGlobal('location', { reload: () => reloads++ });
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const init = (over: Record<string, unknown> = {}) => ({
+  t: 'init',
+  sampleRate: 44100,
+  values: Array.from(defaultValues()),
+  ui: '',
+  settings: { mpe: 'on', auxCc: 2, guard: false, tuning: '' },
+  ...over,
+});
+
+describe('plugin bridge (page side)', () => {
+  it('is only in plugin mode inside the plugin', async () => {
+    const { pluginInfo } = await import('../src/audio/plugin');
+    expect(pluginInfo()).toEqual({ version: 'test' });
+    delete fake.ipc;
+    expect(pluginInfo()).toBeNull();
+  });
+
+  it('starts from the plugin state and starts over when the host loads another', async () => {
+    const { connectPlugin, pluginEvents, pluginTables, projectSettings, savedUi } = await import('../src/audio/plugin');
+    const ready = connectPlugin();
+    expect(sent).toEqual([{ t: 'ready' }]);
+    fake.__donkeyReceive!(init({ ui: JSON.stringify({ name: 'Mine' }), tables: ['', 'abc', '', ''] }));
+    const got = await ready;
+    expect(got.sampleRate).toBe(44100);
+    expect(savedUi<{ name: string }>(got)?.name).toBe('Mine');
+    expect(savedUi(init({ ui: '{broken' }) as never)).toBeNull();
+
+    // The project's settings come straight from the plugin, whatever storage holds (or can't).
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('blocked');
+      },
+    });
+    const settings = projectSettings({ ...got, settings: { ...got.settings, tuning: '{"scale":{"name":"Pyth","cents":[700,1200]},"root":2}' } });
+    expect(settings.midi).toEqual({ mpe: 'on', auxCc: 2 });
+    expect(settings.guard).toBe(false);
+    expect(settings.tuning.root).toBe(2);
+    expect(settings.tuning.scale?.name).toBe('Pyth');
+    expect(projectSettings({ ...got, settings: { ...got.settings, tuning: '{broken' } }).tuning.scale).toBeNull();
+    // The custom tables are the plugin's.
+    expect(pluginTables(got)).toEqual(['', 'abc', '', '']);
+    expect(pluginTables(init() as never)).toEqual(['', '', '', '']);
+
+    const changes: [number, number][] = [];
+    pluginEvents.onParams = (c) => changes.push(...c);
+    fake.__donkeyReceive!({ t: 'params', changes: [[3, 0.5]] });
+    expect(changes).toEqual([[3, 0.5]]);
+
+    expect(reloads).toBe(0);
+    fake.__donkeyReceive!(init());
+    expect(reloads).toBe(1);
+  });
+
+  it('sends edits made here, not changes that came from the host', async () => {
+    const { PluginEngine } = await import('../src/audio/plugin');
+    const values = defaultValues();
+    const e = new PluginEngine(48000, values, values, () => ['', '', '', '']);
+    const cutoff = pi('f1.cutoff');
+
+    e.paramChanged(cutoff);
+    expect(sent).toEqual([]);
+
+    values[cutoff] = 1000;
+    e.paramChanged(cutoff);
+    expect(sent).toEqual([{ t: 'param', i: cutoff, v: 1000 }]);
+
+    // Automation from the host: the store takes the value, and nothing goes back.
+    sent.length = 0;
+    e.hostChanged(cutoff, 2000);
+    values[cutoff] = 2000;
+    e.paramChanged(cutoff);
+    expect(sent).toEqual([]);
+
+    // A whole patch, with the custom tables that differ from what the plugin has.
+    e.patchChanged();
+    expect(sent[0]).toMatchObject({ t: 'patch' });
+    expect((sent[0].values as number[]).length).toBe(PARAM_COUNT);
+    expect(sent.filter((m) => m.t === 'user')).toHaveLength(4);
+
+    // Tables the plugin already holds aren't sent back to it.
+    sent.length = 0;
+    const tables = ['', 'abc', '', ''];
+    const f = new PluginEngine(48000, values, values, () => tables, tables);
+    f.sync();
+    expect(sent.filter((m) => m.t === 'user')).toEqual([]);
+  });
+
+  it('leaves the plugin\'s wheels and pads alone on opening, unless moved here', async () => {
+    const { sendControls } = await import('../src/audio/plugin');
+    const calls: string[] = [];
+    const e = {
+      bend: (v: number) => calls.push(`bend ${v}`),
+      wheel: (v: number) => calls.push(`wheel ${v}`),
+      pressure: (v: number) => calls.push(`pressure ${v}`),
+      aux: (v: number) => calls.push(`aux ${v}`),
+      xy: (i: number, v: number) => calls.push(`xy${i} ${v}`),
+    };
+    const start = { bend: 0, wheel: 0, pressure: 0, aux: 0, xy: [0.5, 0.5, 0.5, 0.5] };
+    sendControls(e, start, start);
+    expect(calls).toEqual([]);
+    sendControls(e, { ...start, wheel: 0.7, xy: [0.5, 0.2, 0.5, 0.5] }, start);
+    expect(calls).toEqual(['wheel 0.7', 'xy1 0.2']);
+    // A new browser engine takes everything.
+    calls.length = 0;
+    sendControls(e, start, null);
+    expect(calls).toHaveLength(8);
+  });
+
+  it('keeps the patch name and tags with the project, but not the values and tables', async () => {
+    const { projectUi } = await import('../src/audio/plugin');
+    const ui = JSON.parse(projectUi({ name: 'Mine', category: 'Bass', tags: ['warm'], macroNames: ['Cut'], dirty: true })) as Record<string, unknown>;
+    expect(ui).toEqual({ name: 'Mine', category: 'Bass', tags: ['warm'], macros: ['Cut'], dirty: true });
+  });
+
+  it('keeps MIDI and tuning settings with the project', async () => {
+    const { PluginEngine } = await import('../src/audio/plugin');
+    const e = new PluginEngine(48000, defaultValues(), defaultValues(), () => []);
+    e.midiSettings({ mpe: 'off', auxCc: 16 });
+    // The setting comes from the panel with the pitches, not read back from storage.
+    const scale = { name: 'x', cents: [1200] };
+    e.tuning(new Float32Array(128), { scale, root: 2 });
+    e.tuning(null, { scale: null, root: 2 });
+    expect(sent[0]).toEqual({ t: 'midi', mpe: 'off', aux: 16 });
+    expect(sent[1]).toMatchObject({ t: 'tuning', setting: '{"scale":{"name":"x","cents":[1200]},"root":2}' });
+    expect((sent[1].pitches as number[]).length).toBe(128);
+    expect(sent[2]).toMatchObject({ t: 'tuning', pitches: null });
+  });
+});

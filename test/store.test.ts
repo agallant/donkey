@@ -110,3 +110,29 @@ describe('Store.editParams', () => {
     expect(s.values[cutoff]).not.toBe(1234);
   });
 });
+
+describe('Store inside the plugin', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('tells of every change at once, not only once changes settle', () => {
+    vi.useFakeTimers();
+    const s = new Store();
+    let changes = 0;
+    let saves = 0;
+    s.onChange(() => changes++);
+    s.onSave(() => saves++);
+    s.set(pi('f1.cutoff'), 1234);
+    s.markSaved('Mine', 'Bass');
+    expect(changes).toBe(2);
+    expect(saves).toBe(0);
+    vi.advanceTimersByTime(1000);
+    expect(saves).toBe(1);
+  });
+
+  it('takes the custom tables from the plugin over the saved state\'s', () => {
+    const s = new Store();
+    const patch = { ...FACTORY[0], tables: { osc1: 'stale' } };
+    s.adopt(patch, s.values, ['fresh', '', '', '']);
+    expect(s.userTables).toEqual(['fresh', '', '', '']);
+  });
+});

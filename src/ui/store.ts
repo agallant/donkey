@@ -48,6 +48,8 @@ export class Store {
   private heldCaptured = false;
   private historyHooks = new Set<() => void>();
   private tableHooks = new Set<(osc: number) => void>();
+  private saveHooks = new Set<(patch: Patch & { dirty: boolean }) => void>();
+  private changeHooks = new Set<() => void>();
 
   constructor() {
     const saved = storage.get<Patch>(CURRENT_KEY);
@@ -94,6 +96,48 @@ export class Store {
 
   onParam(h: (index: number) => void): void {
     this.paramHooks.add(h);
+  }
+
+  /**
+   * A value changed outside the app (a DAW's automation, when the app runs inside the plugin):
+   * shown at once, but neither an undo step nor an edit of the preset.
+   */
+  setFromHost(index: number, value: number): void {
+    const v = sanitize(PARAMS[index], value);
+    if (this.values[index] === v) return;
+    this.values[index] = v;
+    this.subs.get(index)?.forEach((l) => l(v));
+    this.paramHooks.forEach((h) => h(index));
+    this.scheduleSave();
+  }
+
+  /**
+   * Takes over a saved state without making it an undo step: the plugin's project state when the
+   * app opens inside it. `values` are the host's and `tables` the plugin's, which win over the
+   * patch's own.
+   */
+  adopt(patch: Patch & { dirty?: boolean }, values: ArrayLike<number>, tables: string[] = patchTables(patch)): void {
+    this.past = [];
+    this.future = [];
+    this.apply({
+      values: Float32Array.from(values),
+      name: String(patch.name ?? 'Init'),
+      category: String(patch.category ?? 'User'),
+      tags: cleanTags(patch.tags),
+      macros: cleanMacros(patch.macros),
+      tables,
+      dirty: Boolean(patch.dirty),
+    });
+  }
+
+  /** Called with the state each time it is saved (shortly after changes settle). */
+  onSave(h: (patch: Patch & { dirty: boolean }) => void): void {
+    this.saveHooks.add(h);
+  }
+
+  /** Called right after every change (onSave waits for changes to settle). */
+  onChange(h: () => void): void {
+    this.changeHooks.add(h);
   }
 
   onPatch(h: () => void): void {
@@ -299,9 +343,12 @@ export class Store {
   }
 
   private scheduleSave(): void {
+    this.changeHooks.forEach((h) => h());
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
-      storage.set(CURRENT_KEY, { ...this.snapshot(), dirty: this.dirty });
+      const state = { ...this.snapshot(), dirty: this.dirty };
+      storage.set(CURRENT_KEY, state);
+      this.saveHooks.forEach((h) => h(state));
     }, 400);
   }
 }

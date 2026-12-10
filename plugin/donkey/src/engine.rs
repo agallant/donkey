@@ -14,9 +14,9 @@ use donkey_dsp::rng::Rng;
 use donkey_dsp::synth::Synth;
 use donkey_dsp::voice::BLOCK;
 use donkey_dsp::wavetables::{build_additive, build_table, build_user, sine_table, AdditiveSpec};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const OSC_TYPE_TABLE: f32 = 1.0;
 const OSC_TYPE_ADDITIVE: f32 = 3.0;
@@ -52,6 +52,7 @@ pub enum Garbage {
     Table(Arc<[f32]>),
     Reverb(Box<Convolver>),
     Tuning(Box<[f64]>),
+    Patch(Box<[f32]>),
 }
 
 /// Messages to the audio thread: finished background work, and changes from the main thread.
@@ -69,6 +70,157 @@ pub enum Msg {
     Patch(Box<[f32]>),
     Guard(bool),
     Panic,
+    /// Playing from the interface (its keyboard, wheels and pads).
+    Live(Live),
+}
+
+/// The continuous controls the interface moves, in [`Inbox`] order.
+const BEND: usize = 0;
+const WHEEL: usize = 1;
+const PRESSURE: usize = 2;
+const AUX: usize = 3;
+const XY: usize = 4;
+const CONTROLS: usize = XY + 4;
+// Flags in `Inbox::dirty`, after one per control.
+const GUARD: u32 = 1 << CONTROLS;
+const PATCH: u32 = GUARD << 1;
+const TUNING: u32 = GUARD << 2;
+const PANIC: u32 = GUARD << 3;
+const OVERFLOW: u32 = GUARD << 4;
+/// Closed with a panic or overflow flag, in the same word so the two change together: the interface
+/// holds back its notes until the audio thread has dealt with it, so none sent after it is caught
+/// up in it.
+const GATE: u32 = GUARD << 5;
+
+/// What the interface sends that must not be lost to a full queue (the audio thread may not be
+/// running to empty it): the latest value of each continuous control, the latest patch, tuning
+/// and overload setting, and a panic. Notes go through the queue, in order; if it ever overflows,
+/// the audio thread lets go of whatever the interface is holding once it catches up (its notes and
+/// its pedal, not the host's), so no note is left without its release.
+#[derive(Default)]
+pub struct Inbox {
+    dirty: AtomicU32,
+    controls: [AtomicU64; CONTROLS],
+    guard: AtomicBool,
+    patch: Mutex<Option<Box<[f32]>>>,
+    /// Some(tuning) when a change is waiting (the tuning itself None for equal temperament).
+    tuning: Mutex<Option<Option<Box<[f64]>>>>,
+}
+
+impl Inbox {
+    fn flag(&self, f: u32) {
+        self.dirty.fetch_or(f, Ordering::AcqRel);
+    }
+
+    /// A continuous control (bend, wheel, pressure, aux, the XY pads): only the latest value counts.
+    pub fn control(&self, l: Live) {
+        let (c, v) = match l {
+            Live::Bend(v) => (BEND, v),
+            Live::Wheel(v) => (WHEEL, v),
+            Live::Pressure(v) => (PRESSURE, v),
+            Live::Aux(v) => (AUX, v),
+            Live::Xy(i, v) if i < 4 => (XY + i, v),
+            _ => return,
+        };
+        self.controls[c].store(v.to_bits(), Ordering::Release);
+        self.flag(1 << c);
+    }
+
+    pub fn guard(&self, on: bool) {
+        self.guard.store(on, Ordering::Release);
+        self.flag(GUARD);
+    }
+
+    /// A whole patch; a newer one takes the place of one not yet taken up.
+    pub fn patch(&self, values: Box<[f32]>) {
+        if let Ok(mut p) = self.patch.lock() {
+            *p = Some(values);
+        }
+        self.flag(PATCH);
+    }
+
+    pub fn tuning(&self, pitches: Option<Box<[f64]>>) {
+        if let Ok(mut t) = self.tuning.lock() {
+            *t = Some(pitches);
+        }
+        self.flag(TUNING);
+    }
+
+    /// A panic that couldn't wait for room in the queue. Closes the gate.
+    pub fn panic(&self) {
+        self.flag(GATE | PANIC);
+    }
+
+    /// Notes or other ordered messages had to be dropped. Closes the gate.
+    pub fn overflowed(&self) {
+        self.flag(GATE | OVERFLOW);
+    }
+
+    /// The interface has gone (its editor closed): the audio thread lets go of the notes and
+    /// pedal it held, as after an overflow. The host's carry on.
+    pub fn release_interface(&self) {
+        self.overflowed();
+    }
+
+    /// Is the interface to hold back its notes (a panic or overflow not yet dealt with)?
+    pub fn gated(&self) -> bool {
+        self.dirty.load(Ordering::Acquire) & GATE != 0
+    }
+
+    /// Takes what is waiting, leaving the gate as it is.
+    fn take(&self) -> u32 {
+        self.dirty.fetch_and(GATE, Ordering::AcqRel)
+    }
+
+    /// A panic or overflow has been dealt with: opens the gate, unless another has come up since
+    /// it was taken (then the gate stays closed until that one is dealt with too).
+    fn reopen(&self) {
+        let mut cur = self.dirty.load(Ordering::Acquire);
+        while cur & (PANIC | OVERFLOW) == 0 {
+            match self.dirty.compare_exchange_weak(cur, cur & !GATE, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break,
+                Err(now) => cur = now,
+            }
+        }
+    }
+
+    /// Drops a patch, tuning or overload setting not yet taken up: they were for a project the
+    /// host has since replaced with another.
+    pub fn forget_settings(&self) {
+        self.dirty.fetch_and(!(PATCH | TUNING | GUARD), Ordering::AcqRel);
+        if let Ok(mut p) = self.patch.lock() {
+            p.take();
+        }
+        if let Ok(mut t) = self.tuning.lock() {
+            t.take();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn overflowed_yet(&self) -> bool {
+        self.dirty.load(Ordering::Acquire) & OVERFLOW != 0
+    }
+
+    #[cfg(test)]
+    pub fn has_patch(&self) -> bool {
+        self.patch.lock().map(|p| p.is_some()).unwrap_or(false)
+    }
+}
+
+/// What the interface plays: the web app's worklet messages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Live {
+    On { note: i32, vel: f64, ch: i32 },
+    Off { note: i32, ch: i32 },
+    Bend(f64),
+    Wheel(f64),
+    Pressure(f64),
+    /// k: 0 pitch offset (semitones), 1 pressure, 2 slide; `note` -1 for a whole channel.
+    Expr { k: usize, ch: i32, v: f64, note: i32 },
+    ExprReset,
+    Aux(f64),
+    Xy(usize, f64),
+    Sustain(bool),
 }
 
 impl Job {
@@ -169,6 +321,14 @@ pub struct Engine {
     frames: usize,
     quanta: usize,
     pub stats: Arc<Stats>,
+    /// The notes the interface holds, one bit per channel (0..32) for each key, and whether it holds
+    /// the pedal: what to let go of if its queue overflows.
+    ui_held: [u32; 128],
+    ui_sustain: bool,
+    /// Whether the host's MIDI holds the pedal. The synth has one pedal: it's down while either is.
+    pub(crate) host_sustain: bool,
+    /// What the interface sends outside the queue (shared with bridge.rs).
+    pub inbox: Arc<Inbox>,
 }
 
 impl Engine {
@@ -244,6 +404,10 @@ impl Engine {
             frames: 0,
             quanta: 0,
             stats: Arc::new(Stats::default()),
+            inbox: Arc::new(Inbox::default()),
+            ui_held: [0; 128],
+            ui_sustain: false,
+            host_sustain: false,
         };
         e.fx.update(&e.fx_values);
         e.fx.snap();
@@ -371,8 +535,61 @@ impl Engine {
 
     /// Takes in what the background and main threads have sent.
     pub fn receive(&mut self) {
+        let inbox = self.inbox.clone();
+        let dirty = inbox.take();
+        // Settings and the patch first: notes waiting in the queue play with them.
+        if dirty & GUARD != 0 {
+            self.apply(Msg::Guard(inbox.guard.load(Ordering::Acquire)));
+        }
+        if dirty & PATCH != 0 {
+            match inbox.patch.try_lock() {
+                Ok(mut p) => {
+                    if let Some(values) = p.take() {
+                        drop(p);
+                        self.set_all(&values);
+                        self.discard(Garbage::Patch(values));
+                    }
+                }
+                // The main thread is putting a newer one there: take it next time.
+                Err(_) => inbox.flag(PATCH),
+            }
+        }
+        if dirty & TUNING != 0 {
+            match inbox.tuning.try_lock() {
+                Ok(mut t) => {
+                    if let Some(pitches) = t.take() {
+                        drop(t);
+                        self.apply(Msg::Tuning(pitches));
+                    }
+                }
+                Err(_) => inbox.flag(TUNING),
+            }
+        }
+        for c in 0..CONTROLS {
+            if dirty & (1 << c) != 0 {
+                let v = f64::from_bits(inbox.controls[c].load(Ordering::Acquire));
+                self.play(match c {
+                    BEND => Live::Bend(v),
+                    WHEEL => Live::Wheel(v),
+                    PRESSURE => Live::Pressure(v),
+                    AUX => Live::Aux(v),
+                    _ => Live::Xy(c - XY, v),
+                });
+            }
+        }
         while let Ok(m) = self.rx.try_recv() {
             self.apply(m);
+        }
+        // After the queue: a panic stops what was sent before it, and after an overflow what the
+        // interface holds may be missing its release (in what didn't fit).
+        if dirty & PANIC != 0 {
+            self.panic();
+        } else if dirty & OVERFLOW != 0 {
+            self.release_ui();
+        }
+        if dirty & (PANIC | OVERFLOW) != 0 {
+            // Dealt with: the interface may send what it held back (unless another came up meanwhile).
+            inbox.reopen();
         }
     }
 
@@ -415,7 +632,10 @@ impl Engine {
                     self.discard(Garbage::Tuning(p));
                 }
             }
-            Msg::Patch(values) => self.set_all(&values),
+            Msg::Patch(values) => {
+                self.set_all(&values);
+                self.discard(Garbage::Patch(values));
+            }
             Msg::Guard(on) => {
                 self.guard.set_enabled(on);
                 if !on {
@@ -423,6 +643,45 @@ impl Engine {
                 }
             }
             Msg::Panic => self.panic(),
+            Msg::Live(l) => {
+                self.track_ui(l);
+                self.play(l);
+            }
+        }
+    }
+
+    /// Keeps count of what the interface holds (its messages come only through the queue).
+    fn track_ui(&mut self, l: Live) {
+        match l {
+            Live::On { note, ch, .. } | Live::Off { note, ch } if (0..128).contains(&note) && (0..32).contains(&ch) => {
+                let bit = 1u32 << ch;
+                if matches!(l, Live::On { .. }) {
+                    self.ui_held[note as usize] |= bit;
+                } else {
+                    self.ui_held[note as usize] &= !bit;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn ui_sustain(&self) -> bool {
+        self.ui_sustain
+    }
+
+    /// Lets go of the interface's notes and pedal; what the host plays carries on.
+    fn release_ui(&mut self) {
+        if self.ui_sustain {
+            self.ui_sustain = false;
+            self.synth.set_sustain(self.host_sustain);
+        }
+        for note in 0..128 {
+            let mut chans = std::mem::take(&mut self.ui_held[note]);
+            while chans != 0 {
+                let ch = chans.trailing_zeros();
+                chans &= chans - 1;
+                self.synth.note_off(note as i32, ch as i32);
+            }
         }
     }
 
@@ -535,9 +794,36 @@ impl Engine {
         self.synth.choke(note, channel);
     }
 
+    pub fn play(&mut self, l: Live) {
+        let s = &mut self.synth;
+        match l {
+            Live::On { note, vel, ch } => s.note_on(note, vel, ch),
+            Live::Off { note, ch } => s.note_off(note, ch),
+            Live::Bend(v) => s.set_bend(v),
+            Live::Wheel(v) => s.set_mod_wheel(v),
+            Live::Pressure(v) => s.set_pressure(v),
+            Live::Expr { k, ch, v, note } => s.expression(k, ch, v, note),
+            Live::ExprReset => s.reset_expression(),
+            Live::Aux(v) => s.set_aux(v),
+            Live::Xy(i, v) => {
+                if i < 4 {
+                    s.set_xy(i, v);
+                }
+            }
+            Live::Sustain(on) => {
+                self.ui_sustain = on;
+                s.set_sustain(on || self.host_sustain);
+            }
+        }
+    }
+
     pub fn panic(&mut self) {
+        self.ui_held = [0; 128];
+        self.ui_sustain = false;
         self.synth.all_notes_off(true);
         self.synth.reset_expression();
+        // The host's pedal stays as the host left it (a host reset lifts it through the MIDI path).
+        self.synth.set_sustain(self.host_sustain);
     }
 
     // ---- Rendering ----------------------------------------------------------------------------
@@ -691,6 +977,153 @@ mod tests {
         for block in [1, 31, 64, 441, 512, 1024] {
             assert!(play(block, 4800, 300) == a, "block {block} sounds different");
         }
+    }
+
+    #[test]
+    fn an_overflowed_queue_leaves_no_note_hanging() {
+        let (tx, rx) = sync_channel(2);
+        let mut e = Engine::with_rng(48000.0, 512, &donkey_dsp::params::default_values(), rx, Arc::new(Default::default()), Rng::new(7));
+        e.prepare();
+        // The audio thread isn't running: two notes fit, the release of the first doesn't.
+        tx.try_send(Msg::Live(Live::On { note: 60, vel: 0.8, ch: 0 })).unwrap();
+        tx.try_send(Msg::Live(Live::Sustain(true))).unwrap();
+        assert!(tx.try_send(Msg::Live(Live::Off { note: 60, ch: 0 })).is_err());
+        e.inbox.overflowed();
+        e.receive();
+        assert!(e.synth.voices().iter().all(|v| !v.gate), "nothing left playing without its release");
+        // The pedal let go with everything else: a new note ends when released.
+        e.play(Live::On { note: 64, vel: 0.8, ch: 0 });
+        e.play(Live::Off { note: 64, ch: 0 });
+        assert!(e.synth.voices().iter().all(|v| !v.gate));
+    }
+
+    #[test]
+    fn an_overflow_lets_go_of_the_interfaces_notes_not_the_hosts() {
+        let (tx, rx) = sync_channel(1);
+        let mut e = Engine::with_rng(48000.0, 512, &donkey_dsp::params::default_values(), rx, Arc::new(Default::default()), Rng::new(7));
+        e.prepare();
+        e.note_on(48, 0.8, 0); // the host's
+        tx.try_send(Msg::Live(Live::On { note: 60, vel: 0.8, ch: 0 })).unwrap();
+        assert!(tx.try_send(Msg::Live(Live::Off { note: 60, ch: 0 })).is_err());
+        e.inbox.overflowed();
+        e.receive();
+        let gated: Vec<i32> = e.synth.voices().iter().filter(|v| v.gate).map(|v| v.note).collect();
+        assert_eq!(gated, vec![48], "the host's note plays on, the interface's is let go");
+    }
+
+    #[test]
+    fn an_overflow_leaves_the_hosts_pedal_down() {
+        use crate::midi::Sink;
+        let (tx, rx) = sync_channel(2);
+        let mut e = Engine::with_rng(48000.0, 512, &donkey_dsp::params::default_values(), rx, Arc::new(Default::default()), Rng::new(7));
+        e.prepare();
+        // The host holds a note with its pedal.
+        Sink::sustain(&mut e, true);
+        e.note_on(48, 0.8, 0);
+        e.note_off(48, 0);
+        // The interface presses its pedal too, and its next messages don't fit.
+        tx.try_send(Msg::Live(Live::Sustain(true))).unwrap();
+        tx.try_send(Msg::Live(Live::On { note: 60, vel: 0.8, ch: 0 })).unwrap();
+        assert!(tx.try_send(Msg::Live(Live::Off { note: 60, ch: 0 })).is_err());
+        e.inbox.overflowed();
+        e.receive();
+        let held: Vec<i32> = e.synth.voices().iter().filter(|v| v.active && v.gate).map(|v| v.note).collect();
+        assert!(held.contains(&48), "the host's pedal still holds its note: {held:?}");
+        // Once the host lets go of its pedal, both notes end.
+        Sink::sustain(&mut e, false);
+        assert!(e.synth.voices().iter().all(|v| !v.gate));
+    }
+
+    #[test]
+    fn a_panic_leaves_the_hosts_pedal_down() {
+        use crate::midi::Sink;
+        let mut e = engine(512);
+        Sink::sustain(&mut e, true);
+        e.note_on(48, 0.8, 0);
+        e.apply(Msg::Panic);
+        assert!(e.synth.voices().iter().all(|v| !v.gate), "the panic stops the host's note too");
+        // The host's pedal is still down: with the on-screen pedal pressed too, its next note rings
+        // on after release, and the editor closing (which lets go of the on-screen pedal) doesn't
+        // end it.
+        e.play(Live::Sustain(true));
+        e.note_on(50, 0.8, 0);
+        Sink::note_off(&mut e, 50, 0);
+        e.release_ui();
+        assert!(e.synth.voices().iter().any(|v| v.note == 50 && v.gate));
+        Sink::sustain(&mut e, false);
+        assert!(e.synth.voices().iter().all(|v| !v.gate));
+    }
+
+    #[test]
+    fn a_patch_from_the_inbox_takes_effect() {
+        let mut e = engine(512);
+        let mut values = donkey_dsp::params::default_values();
+        let cutoff = index_of("f1.cutoff").unwrap();
+        values[cutoff] = 1234.0;
+        e.inbox.patch(values.into_boxed_slice());
+        e.receive();
+        assert_eq!(e.values[cutoff], 1234.0);
+        assert!(!e.inbox.has_patch(), "taken up");
+    }
+
+    #[test]
+    fn settings_for_a_replaced_project_are_forgotten() {
+        let mut e = engine(512);
+        let cutoff = index_of("f1.cutoff").unwrap();
+        let before = e.values[cutoff];
+        let mut values = donkey_dsp::params::default_values();
+        values[cutoff] = 1234.0;
+        e.inbox.patch(values.into_boxed_slice());
+        e.inbox.guard(false);
+        e.inbox.forget_settings();
+        assert!(!e.inbox.has_patch());
+        e.receive();
+        assert_eq!(e.values[cutoff], before, "the old project's patch isn't taken up");
+    }
+
+    #[test]
+    fn a_note_played_after_a_panic_plays_on() {
+        let (tx, rx) = sync_channel(8);
+        let mut e = Engine::with_rng(48000.0, 512, &donkey_dsp::params::default_values(), rx, Arc::new(Default::default()), Rng::new(7));
+        e.prepare();
+        tx.try_send(Msg::Live(Live::On { note: 60, vel: 0.8, ch: 0 })).unwrap();
+        tx.try_send(Msg::Panic).unwrap();
+        tx.try_send(Msg::Live(Live::On { note: 64, vel: 0.8, ch: 0 })).unwrap();
+        e.receive();
+        let gated: Vec<i32> = e.synth.voices().iter().filter(|v| v.gate).map(|v| v.note).collect();
+        assert_eq!(gated, vec![64]);
+    }
+
+    #[test]
+    fn a_fallback_that_comes_up_while_another_is_dealt_with_keeps_the_gate_closed() {
+        let inbox = Inbox::default();
+        inbox.panic();
+        // The audio thread takes the first panic...
+        let taken = inbox.take();
+        assert!(taken & PANIC != 0 && inbox.gated());
+        // ...a second fallback comes up before it has finished with it...
+        inbox.overflowed();
+        // ...and finishing with the first leaves the gate closed for the second.
+        inbox.reopen();
+        assert!(inbox.gated(), "notes wait until the second is dealt with");
+        let taken = inbox.take();
+        assert!(taken & OVERFLOW != 0 && taken & PANIC == 0);
+        inbox.reopen();
+        assert!(!inbox.gated());
+    }
+
+    #[test]
+    fn the_gate_opens_once_a_panic_is_dealt_with() {
+        let (tx, rx) = sync_channel(8);
+        let mut e = Engine::with_rng(48000.0, 512, &donkey_dsp::params::default_values(), rx, Arc::new(Default::default()), Rng::new(7));
+        e.prepare();
+        let inbox = e.inbox.clone();
+        tx.try_send(Msg::Live(Live::On { note: 60, vel: 0.8, ch: 0 })).unwrap();
+        inbox.panic();
+        assert!(inbox.gated());
+        e.receive();
+        assert!(!inbox.gated());
+        assert!(e.synth.voices().iter().all(|v| !v.gate), "the note sent before the panic is stopped");
     }
 
     #[test]

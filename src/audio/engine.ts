@@ -4,6 +4,7 @@
 
 import { CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, additiveIndex, pi, userIndex } from '../dsp/params';
 import { type AdditiveSpec, additiveSpec, sineTable } from '../dsp/wavetables';
+import type { TuningSetting } from '../ui/tuning';
 import { FxChain } from './fx';
 import type { FromCompute, FromWorklet, ToCompute, ToWorklet, WorkletStats } from './messages';
 import { Recorder } from './recorder';
@@ -20,6 +21,43 @@ for (let o = 0; o < OSC_COUNT; o++) {
   for (const id of ids) ADDITIVE_PARAMS.set(pi(id), o);
 }
 const ENGINE_PARAMS = new Set(PARAMS.map((d, i) => (d.id.startsWith('fx.') || d.id === 'master.volume' ? -1 : i)).filter((i) => i >= 0));
+
+/**
+ * What the app needs from whatever makes the sound: the Web Audio engine below, or the native
+ * plugin hosting the app (plugin.ts).
+ */
+export interface SoundEngine {
+  readonly sampleRate: number;
+  /** Taps the output for the scope; null where there is none. */
+  readonly analyser: AnalyserNode | null;
+  /** Whether sound is running (the browser can suspend it). */
+  readonly running: boolean;
+  resume(): Promise<void>;
+  suspend(): Promise<void>;
+  onStateChange(fn: () => void): void;
+  /** The context to capture a microphone with, or null where there is none. */
+  readonly micContext: AudioContext | null;
+  /** Starts recording what plays, or null where something else records (a DAW). */
+  record(): Recorder | null;
+  onStats: ((s: WorkletStats) => void) | null;
+  paramChanged(index: number): void;
+  patchChanged(): void;
+  userTableChanged(o: number): void;
+  noteOn(note: number, vel: number, ch?: number): void;
+  noteOff(note: number, ch?: number): void;
+  bend(v: number): void;
+  wheel(v: number): void;
+  pressure(v: number): void;
+  expression(kind: 'bend' | 'pressure' | 'slide', ch: number, v: number, note?: number): void;
+  resetExpression(): void;
+  aux(v: number): void;
+  xy(i: number, v: number): void;
+  sustain(on: boolean): void;
+  panic(): void;
+  guard(on: boolean): void;
+  /** `setting` is the scale and root the pitches come from (kept with a plugin project). */
+  tuning(pitches: ArrayLike<number> | null, setting?: TuningSetting): void;
+}
 
 /** Builds wavetables and impulse responses in a worker and caches the tables. */
 export class Compute {
@@ -170,7 +208,7 @@ interface AudioSessionNavigator {
   audioSession?: { type: string };
 }
 
-export class Engine {
+export class Engine implements SoundEngine {
   readonly ctx: AudioContext;
   readonly fx: FxChain;
   private node: AudioWorkletNode;
@@ -234,6 +272,28 @@ export class Engine {
   }
 
   private read = (id: string): number => this.values[pi(id)];
+
+  get sampleRate(): number {
+    return this.ctx.sampleRate;
+  }
+  get analyser(): AnalyserNode {
+    return this.fx.analyser;
+  }
+  get running(): boolean {
+    return this.ctx.state === 'running';
+  }
+  resume(): Promise<void> {
+    return this.ctx.resume();
+  }
+  suspend(): Promise<void> {
+    return this.ctx.suspend();
+  }
+  onStateChange(fn: () => void): void {
+    this.ctx.addEventListener('statechange', fn);
+  }
+  get micContext(): AudioContext {
+    return this.ctx;
+  }
 
   private post(m: ToWorklet): void {
     this.node.port.postMessage(m);
