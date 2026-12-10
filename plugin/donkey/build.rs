@@ -1,7 +1,8 @@
-//! Embeds the web app (the plugin's interface) in the library on the platforms that show it:
-//! every file of its build (`npm run build`, in ../../dist or $DONKEY_UI_DIR) becomes a static
-//! byte slice. Without a build the interface is a page saying so; the plugin still works, with
-//! the host's own parameter editor.
+//! Embeds the web app (the plugin's interface) in the library on the platforms that show it
+//! (in a webview on macOS and Windows, in the browser on Linux): every file of its build
+//! (`npm run build`, in ../../dist or $DONKEY_UI_DIR) becomes a static byte slice. Without a
+//! build the interface is a page saying so; the plugin still works, with the host's own
+//! parameter editor.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -27,7 +28,7 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../dist"));
     let mut files = Vec::new();
-    if os == "macos" || os == "windows" {
+    if os == "macos" || os == "windows" || os == "linux" {
         println!("cargo:rerun-if-changed={}", dir.display());
         walk(&dir, &dir, &mut files);
     }

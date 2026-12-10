@@ -5,8 +5,14 @@ pub mod bridge;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod editor;
 pub mod engine;
+#[cfg(target_os = "linux")]
+mod linux_editor;
+#[cfg(target_os = "linux")]
+mod local_server;
 pub mod midi;
 pub mod params;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod ui_assets;
 
 use donkey_dsp::generated::{OSC_COUNT, PARAMS, PARAM_COUNT};
 use bridge::Bridge;
@@ -169,6 +175,11 @@ impl Plugin for Donkey {
         Some(Box::new(editor::WebEditor { bridge: self.bridge.clone() }))
     }
 
+    #[cfg(target_os = "linux")]
+    fn editor(&mut self, _executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        Some(Box::new(linux_editor::BrowserEditor::new(self.bridge.clone())))
+    }
+
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
         let rx = match (self.rx.take(), self.engine.take()) {
             (Some(rx), _) => rx,
@@ -196,6 +207,7 @@ impl Plugin for Donkey {
             self.bridge.inbox.forget_settings();
         }
         self.bridge.sample_rate.store(config.sample_rate.to_bits(), Ordering::Release);
+        self.bridge.active.store(true, Ordering::Release);
         self.engine = Some(engine);
         let extra = self.params.extra.lock().map(|e| e.clone()).unwrap_or_default();
         self.apply_extra(&extra);
@@ -204,6 +216,12 @@ impl Plugin for Donkey {
             context.set_latency_samples(e.latency() as u32);
         }
         true
+    }
+
+    fn deactivate(&mut self) {
+        // The host may destroy the plugin next: nothing may call it after that.
+        self.bridge.active.store(false, Ordering::Release);
+        self.bridge.stop_drain();
     }
 
     fn reset(&mut self) {

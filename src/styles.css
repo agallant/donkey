@@ -1400,3 +1400,22 @@ a.btn {
 .download a:not(.btn) {
   color: var(--accent);
 }
+
+/* The plugin's interface in the browser (Linux), once the page has lost the plugin. */
+.plugin-gone {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  background: rgba(18, 19, 22, 0.92);
+  color: var(--text);
+  text-align: center;
+}
+
+.plugin-gone p {
+  max-width: 32em;
+  font-size: 1.1rem;
+  line-height: 1.5;
+}

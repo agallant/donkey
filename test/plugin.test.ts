@@ -11,6 +11,7 @@ interface FakeWindow {
   __donkeyReceive?: (m: unknown) => void;
   ipc?: { postMessage(s: string): void };
   setInterval: (fn: () => void, ms: number) => number;
+  setTimeout?: (fn: () => void, ms: number) => number;
 }
 
 let sent: Record<string, unknown>[];
@@ -168,5 +169,123 @@ describe('plugin bridge (page side)', () => {
     expect(sent[1]).toMatchObject({ t: 'tuning', setting: '{"scale":{"name":"x","cents":[1200]},"root":2}' });
     expect((sent[1].pitches as number[]).length).toBe(128);
     expect(sent[2]).toMatchObject({ t: 'tuning', pitches: null });
+  });
+});
+
+describe('plugin bridge over a WebSocket (Linux: the app in the browser)', () => {
+  class FakeSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static last: FakeSocket | null = null;
+    readyState = FakeSocket.CONNECTING;
+    sent: string[] = [];
+    onopen: (() => void) | null = null;
+    onmessage: ((e: { data: unknown }) => void) | null = null;
+    onclose: ((e: { code: number }) => void) | null = null;
+    constructor(readonly url: string) {
+      FakeSocket.last = this;
+    }
+    send(s: string) {
+      this.sent.push(s);
+    }
+    open() {
+      this.readyState = FakeSocket.OPEN;
+      this.onopen?.();
+    }
+  }
+
+  /** What the page says now ('' for nothing), and the retry waiting to run. */
+  let shown: string;
+  let retry: (() => void) | null;
+  /** A sheet (modal dialog) open when the notice appears. */
+  let sheet: { open: boolean; close(): void };
+
+  beforeEach(() => {
+    shown = '';
+    retry = null;
+    fake.setTimeout = (fn) => {
+      retry = fn;
+      return 0;
+    };
+    FakeSocket.last = null;
+    delete fake.ipc;
+    fake.__DONKEY_PLUGIN__ = { version: 'test', ws: true } as never;
+    vi.stubGlobal('WebSocket', FakeSocket);
+    vi.stubGlobal('location', { host: '127.0.0.1:47800', search: '?k=abc123', reload: () => reloads++ });
+    let box: unknown = null;
+    const node = () => ({
+      className: '',
+      text: '',
+      setAttribute() {},
+      set textContent(t: string) {
+        this.text = t;
+      },
+      replaceChildren(p: { text: string }) {
+        shown = p.text;
+      },
+      remove() {
+        box = null;
+        shown = '';
+      },
+    });
+    sheet = { open: true, close() { this.open = false; } };
+    vi.stubGlobal('document', {
+      querySelector: () => box,
+      querySelectorAll: () => (sheet.open ? [sheet] : []),
+      createElement: node,
+      body: { append: (b: unknown) => (box = b) },
+    });
+  });
+
+  it('connects with the token from its address, and waits for the socket to send', async () => {
+    const { connectPlugin, pluginInfo, socketUrl } = await import('../src/audio/plugin');
+    expect(pluginInfo()).toEqual({ version: 'test', ws: true });
+    expect(socketUrl({ host: 'h:1', search: '' })).toBeNull();
+    const ready = connectPlugin();
+    const ws = FakeSocket.last!;
+    expect(ws.url).toBe('ws://127.0.0.1:47800/ws?k=abc123');
+    expect(ws.sent).toEqual([]);
+    ws.open();
+    expect(ws.sent.map((s) => JSON.parse(s) as unknown)).toEqual([{ t: 'ready' }]);
+    ws.onmessage!({ data: JSON.stringify(init()) });
+    ws.onmessage!({ data: '{broken' });
+    expect((await ready).sampleRate).toBe(44100);
+  });
+
+  it('waits while the DAW window is closed, and reconnects when it opens', async () => {
+    const { connectPlugin, goneMessage } = await import('../src/audio/plugin');
+    const ready = connectPlugin();
+    const first = FakeSocket.last!;
+    first.open();
+    first.onmessage!({ data: JSON.stringify(init()) });
+    await ready;
+    // The window closes: the page says so and tries again.
+    first.onclose!({ code: 4002 });
+    expect(shown).toBe(goneMessage(4002));
+    expect(sheet.open).toBe(false);
+    retry!();
+    const second = FakeSocket.last!;
+    expect(second).not.toBe(first);
+    // Turned away while the window is still closed: it keeps trying.
+    retry = null;
+    second.onclose!({ code: 1006 });
+    expect(retry).not.toBeNull();
+    retry!();
+    const third = FakeSocket.last!;
+    third.open();
+    expect(shown).toBe('');
+    expect(third.sent.map((s) => JSON.parse(s) as unknown)).toEqual([{ t: 'ready' }]);
+    // The plugin's full picture again: the page starts over from it.
+    third.onmessage!({ data: JSON.stringify(init()) });
+    expect(reloads).toBe(1);
+  });
+
+  it('steps aside for a newer tab', async () => {
+    const { connectPlugin, goneMessage, REPLACED } = await import('../src/audio/plugin');
+    void connectPlugin();
+    FakeSocket.last!.open();
+    FakeSocket.last!.onclose!({ code: REPLACED });
+    expect(shown).toBe(goneMessage(REPLACED));
+    expect(retry).toBeNull();
   });
 });

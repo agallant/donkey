@@ -12,7 +12,7 @@ This folder is a Cargo workspace:
 ## Building the plugin
 
 ```sh
-npm run build   # the interface, embedded in the plugin on macOS and Windows
+npm run build   # the interface, embedded in the plugin
 cd plugin && cargo build --release -p donkey && cd ..
 npm run plugin:bundle -- plugin/target/release/libdonkey.so plugin/target/bundle   # .dylib on macOS, donkey.dll on Windows
 ```
@@ -59,8 +59,24 @@ app sees `window.__DONKEY_PLUGIN__` and uses `src/audio/plugin.ts` in place of W
 - The patch's name, tags, macro names and custom tables are saved with the project. When the
   host loads another state, the window reloads from it.
 - Recording, the microphone, Web MIDI and the service worker are left out: the host records and
-  sends MIDI. Linux hosts get the plugin without a window, with every parameter in the host's
-  own editor (custom wavetables aren't parameters, so they can't be edited there).
+  sends MIDI.
+
+On Linux the app opens in the user's own browser instead: embedding WebKitGTK in a host's window
+would need a GTK main loop the host doesn't run (and GTK 3 crashes hosts built on GTK 2, such as
+Ardour). When the host first shows the plugin's window, `donkey/src/local_server.rs` starts a
+small server on 127.0.0.1 (port 47800, or the next free one) and `xdg-open` opens the app from it.
+The page talks to the plugin over a WebSocket with the same messages as the webview's IPC. Only
+that page can connect: the server checks the Host and Origin headers and a random token in the
+address it opened. One page is connected at a time; a newer tab takes over and the older one says
+so. The host's window shows a small panel (`donkey/src/linux_editor.rs`, drawn with X11's core
+requests on a connection of its own) with a button that opens the page again. The page works
+while the host's window is open, as the webview does on macOS and Windows (the window holds the
+host's context, which holds the plugin). When the window closes, the page says so and reconnects
+by itself when it opens again, without a second tab. The server runs until the plugin is
+removed. Presets saved in that tab are kept by the browser for its address: usually
+`http://127.0.0.1:47800`, but another port when that one is taken (another instance's window is
+open, or another program uses it), and a tab on another port doesn't see them. Export moves them
+across.
 
 ## Keeping the port in step
 

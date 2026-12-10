@@ -99,8 +99,9 @@ Intel, macOS 11 or later with Safari 15.4 or later), Windows 10 or later, or Lin
   open it.
 - **Windows:** VST3 and CLAP. The download isn't code-signed, so Windows may warn about it. The
   window needs the WebView2 Runtime, which up-to-date Windows includes.
-- **Linux:** VST3 and CLAP, without a window: the synth settings are parameters in the host's
-  own editor (custom wavetables are kept with the project but can't be edited there).
+- **Linux:** VST3 and CLAP. The interface opens in your web browser: opening Donkey's window in
+  the DAW opens a tab with the full app, which works while that window is open. The window keeps
+  a button to open the tab again.
 
 Every setting is a host parameter you can automate, and patches load and save with the project.
 How it's built and how it plays: [plugin/README.md](plugin/README.md).
