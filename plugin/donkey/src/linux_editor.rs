@@ -97,6 +97,23 @@ impl Page {
         true
     }
 
+    /// Is the panel to show in the window now? Under the same lock as choosing and starting the
+    /// interface, so a choice made meanwhile isn't undone by the panel's resize: false when the
+    /// interface was chosen (and can show) since `embed_now` said no, for the caller to try again.
+    /// Otherwise drops a choice that can't work here and fits the host's window to the panel.
+    fn panel_now(&self) -> bool {
+        let _switching = self.switch.lock();
+        if self.embedded.load(Ordering::Acquire) {
+            if embed::checked() == Some(true) && !self.refused.load(Ordering::Acquire) {
+                return false;
+            }
+            // Wanted, but it doesn't work here.
+            self.embedded.store(false, Ordering::Release);
+        }
+        self.resize();
+        true
+    }
+
     /// The size to give the host now (and remember having given).
     fn size_now(&self) -> (u32, u32) {
         let size = if self.embedding() { EMBEDDED_SIZE } else { SIZE };
@@ -362,11 +379,9 @@ fn show(parent: u32, page: &Arc<Page>, server: &Mutex<Option<Server>>, stop: &At
             drop(helper);
             first = false;
         } else {
-            if page.embedded.load(Ordering::Acquire) {
-                // Wanted, but it doesn't work here.
-                page.embedded.store(false, Ordering::Release);
+            if !page.panel_now() {
+                continue;
             }
-            page.resize();
             // On opening, a page that's open already reconnects; after the interface was in the
             // window, the browser takes over.
             open(page, server, first);
@@ -470,6 +485,23 @@ mod tests {
         let (p, host) = page(true, false);
         assert!(p.embed_now());
         assert_eq!(host.asked.load(Ordering::Acquire), 0);
+
+        // Chosen while the panel was being put up: the panel gives way, without resizing the
+        // window back to its own size, and the interface starts next.
+        let (p, host) = page(false, true);
+        p.set_embedded(true);
+        let asked = host.asked.load(Ordering::Acquire);
+        assert!(!p.panel_now());
+        assert_eq!(host.asked.load(Ordering::Acquire), asked);
+        assert!(p.embed_now());
+        // Not chosen (or refused): the panel shows, at its own size.
+        let (p, host) = page(false, true);
+        assert!(p.panel_now());
+        assert_eq!(host.asked.load(Ordering::Acquire), 1);
+        assert_eq!(p.size.lock().unwrap().1, SIZE);
+        host.takes.store(false, Ordering::Release);
+        p.set_embedded(true);
+        assert!(p.panel_now(), "a refused choice leaves the panel up");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
