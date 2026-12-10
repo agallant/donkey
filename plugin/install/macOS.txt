@@ -8,7 +8,7 @@ older Mac, update Safari first: System Preferences > Software Update (on macOS 1
      Donkey.component  ->  ~/Library/Audio/Plug-Ins/Components   (Logic, GarageBand, and other Audio Unit hosts)
      Donkey.vst3       ->  ~/Library/Audio/Plug-Ins/VST3         (Ableton Live, Cubase, Reaper, Studio One...)
      Donkey.clap       ->  ~/Library/Audio/Plug-Ins/CLAP         (Bitwig, Reaper, FL Studio...)
-   You only need the formats your DAW uses.
+   You only need the formats your DAW uses. If a folder doesn't exist yet, create it.
 
 2. Let macOS open them. Donkey isn't notarized by Apple (that needs a paid developer
    account), so macOS blocks plug-ins downloaded from the web. Open Terminal and run:
