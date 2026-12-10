@@ -1451,5 +1451,10 @@ a.btn {
 }
 
 .shared-toast {
+  width: max-content;
   max-width: calc(100vw - 32px);
+}
+
+.shared-toast .btn {
+  flex: none;
 }

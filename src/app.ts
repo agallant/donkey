@@ -630,7 +630,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
       try {
         const p = await unpackSound(packed);
         store.load(p);
-        tell(`Opened “${p.name}”, a shared sound. Undo (↶) brings back the sound you had.`, true);
+        tell(`Opened the shared sound “${p.name}”. Undo (↶) brings yours back.`, true);
       } catch (err) {
         tell(err instanceof Error ? err.message : 'Could not open that sound.', false);
       }
