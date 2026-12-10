@@ -7,5 +7,7 @@ Donkey plugin for Windows (64-bit, Windows 10 or later)
 
 2. Restart your DAW, or rescan plug-ins, and look for Donkey among the instruments.
 
-The plug-in's window uses Microsoft Edge WebView2, which Windows 10 and 11 already include.
+The plug-in's window uses the Microsoft Edge WebView2 Runtime, which Windows 11 and up-to-date
+Windows 10 already include. If Donkey's window stays empty, install the Evergreen Runtime from
+https://developer.microsoft.com/microsoft-edge/webview2/ and reopen it.
 Windows may warn that the download is uncommon; Donkey isn't code-signed.

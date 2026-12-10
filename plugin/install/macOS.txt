@@ -1,4 +1,4 @@
-Donkey plugin for macOS (Apple silicon and Intel, macOS 10.13 or later)
+Donkey plugin for macOS (Apple silicon and Intel, macOS 11 or later)
 
 1. Copy the plug-ins into your plug-in folders (Finder: Go > Go to Folder...):
      Donkey.component  ->  ~/Library/Audio/Plug-Ins/Components   (Logic, GarageBand, and other Audio Unit hosts)

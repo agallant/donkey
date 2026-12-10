@@ -60,7 +60,7 @@ app sees `window.__DONKEY_PLUGIN__` and uses `src/audio/plugin.ts` in place of W
   host loads another state, the window reloads from it.
 - Recording, the microphone, Web MIDI and the service worker are left out: the host records and
   sends MIDI. Linux hosts get the plugin without a window, with every parameter in the host's
-  own editor.
+  own editor (custom wavetables aren't parameters, so they can't be edited there).
 
 ## Keeping the port in step
 

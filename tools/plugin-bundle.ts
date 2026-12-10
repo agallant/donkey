@@ -40,7 +40,7 @@ function plist(extra = ''): string {
   <key>CFBundleShortVersionString</key><string>${version}</string>
   <key>CFBundleVersion</key><string>${version}</string>
   <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
-  <key>LSMinimumSystemVersion</key><string>10.13</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHumanReadableCopyright</key><string>${xml(VENDOR)}</string>
   <key>NSHighResolutionCapable</key><true/>${extra}
 </dict>

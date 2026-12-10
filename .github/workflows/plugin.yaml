@@ -16,7 +16,9 @@ permissions:
 
 concurrency:
   group: plugin-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a PR replaces its run; a run on main always finishes, so a release upload is
+  # never cut off halfway.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   dsp:
@@ -85,8 +87,9 @@ jobs:
       run:
         shell: bash
     env:
-      # macOS: one universal library for Apple silicon and Intel Macs back to 10.13.
-      MACOSX_DEPLOYMENT_TARGET: '10.13'
+      # macOS: one universal library for Apple silicon and Intel Macs on macOS 11 or later (the
+      # window's web app needs the WebKit of Safari 14 or later, which macOS 11 includes).
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
       LIB: ${{ matrix.lib }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -184,7 +187,7 @@ jobs:
   # the same, each build replaces its files.
   release:
     name: Release the plugin
-    needs: build
+    needs: [dsp, build]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10

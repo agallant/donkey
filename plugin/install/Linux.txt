@@ -7,5 +7,7 @@ Donkey plugin for Linux (x86-64)
 
 2. Restart your DAW, or rescan plug-ins, and look for Donkey among the instruments.
 
-On Linux the plug-in has no window of its own: every setting is a parameter in your DAW's
-generic plug-in editor. Use the web app (https://agallant.github.io/donkey/) to design patches.
+On Linux the plug-in has no window of its own. Its synth settings are parameters in your DAW's
+generic plug-in editor; custom wavetables are kept with the project but aren't parameters, so
+that editor can't change them. Use the web app (https://agallant.github.io/donkey/) to design
+patches.
