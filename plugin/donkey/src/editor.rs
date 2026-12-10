@@ -2,6 +2,7 @@
 //! Windows), served from the library itself, talking to the plugin through bridge.rs.
 
 use crate::bridge::Bridge;
+use crate::ui_assets;
 use nih_plug::prelude::*;
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use std::any::Any;
@@ -13,10 +14,6 @@ use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::http::{header::CONTENT_TYPE, Request, Response};
 use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
-mod assets {
-    include!(concat!(env!("OUT_DIR"), "/assets.rs"));
-}
-
 /// The window's size in logical pixels: room for the web app's tablet layout.
 pub const SIZE: (u32, u32) = (1100, 760);
 
@@ -25,32 +22,12 @@ const START: &str = "https://donkey.localhost/index.html";
 #[cfg(not(target_os = "windows"))]
 const START: &str = "donkey://localhost/index.html";
 
-const MISSING: &str = "<!doctype html><meta charset=utf-8><title>Donkey</title><body style=\"font:16px system-ui;background:#17181c;color:#eee;padding:2em\">This build of the plugin has no interface: build the web app (npm run build) before the plugin. Every setting is still in the host's parameter list.";
-
-fn mime(path: &str) -> &'static str {
-    match path.rsplit('.').next().unwrap_or("") {
-        "html" => "text/html; charset=utf-8",
-        "js" | "mjs" => "text/javascript; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "json" | "webmanifest" => "application/json",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "woff2" => "font/woff2",
-        "wasm" => "application/wasm",
-        _ => "application/octet-stream",
-    }
-}
-
 fn serve(path: &str) -> Response<Cow<'static, [u8]>> {
-    let path = path.trim_start_matches('/');
-    let path = if path.is_empty() { "index.html" } else { path };
-    let found = assets::ASSETS.iter().find(|(p, _)| *p == path).map(|(_, b)| Cow::Borrowed(*b));
-    let (status, body, kind) = match found {
-        Some(b) => (200, b, mime(path)),
-        None if path == "index.html" => (200, Cow::Borrowed(MISSING.as_bytes()), mime(path)),
-        None => (404, Cow::Borrowed(&b""[..]), "text/plain"),
+    let (status, body, kind) = match ui_assets::find(path) {
+        Some((b, kind)) => (200, b, kind),
+        None => (404, &b""[..], "text/plain"),
     };
-    Response::builder().status(status).header(CONTENT_TYPE, kind).body(body).unwrap_or_else(|_| Response::new(Cow::Borrowed(&b""[..])))
+    Response::builder().status(status).header(CONTENT_TYPE, kind).body(Cow::Borrowed(body)).unwrap_or_else(|_| Response::new(Cow::Borrowed(&b""[..])))
 }
 
 /// Where the webview keeps its data (presets the user saves, settings). WebView2 needs a writable
@@ -135,7 +112,9 @@ impl Editor for WebEditor {
         let host = context.clone();
         let ipc = move |req: Request<String>| {
             let setter = (&*bridge.params, &*context);
-            if let Some(js) = bridge.handle(req.body(), &setter) {
+            let replies = bridge.handle(req.body(), &setter);
+            if !replies.is_empty() {
+                let js: String = replies.iter().map(|m| format!("window.__donkeyReceive&&window.__donkeyReceive({m});")).collect();
                 if let Ok(w) = cell.try_borrow() {
                     if let Some(w) = w.as_ref() {
                         let _ = w.evaluate_script(&js);

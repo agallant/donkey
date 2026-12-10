@@ -7,7 +7,13 @@ Donkey plugin for Linux (x86-64)
 
 2. Restart your DAW, or rescan plug-ins, and look for Donkey among the instruments.
 
-On Linux the plug-in has no window of its own. Its synth settings are parameters in your DAW's
-generic plug-in editor; custom wavetables are kept with the project but aren't parameters, so
-that editor can't change them. Use the web app (https://agallant.github.io/donkey/) to design
-patches.
+Donkey's interface opens in your web browser. Open Donkey's window in your DAW and a browser tab
+opens with the full interface; the plug-in's window keeps a button to open it again if you close
+the tab. The tab works while Donkey's window is open in your DAW: close the window and the tab
+waits, then carries on when you open the window again. Closing the tab doesn't change the sound,
+and every setting is still a parameter in your DAW as well.
+
+The tab is served by the plug-in itself, on your computer only (http://127.0.0.1:47800, or the
+next free port when more than one instance is open), and works without an internet connection.
+Presets you save there are kept by your browser for that address. If no tab opens, check that
+xdg-open opens your browser (xdg-settings get default-web-browser).

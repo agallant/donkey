@@ -1,6 +1,8 @@
 // The app inside the native plugin (plugin/donkey): the plugin makes the sound, and this stands in
-// for the Web Audio engine. Messages go to the plugin through the webview's IPC channel; the plugin
-// answers each poll with what changed on its side (host automation, a restored project, meters).
+// for the Web Audio engine. Messages go to the plugin through the webview's IPC channel (macOS and
+// Windows) or, on Linux, where the app opens in the user's browser, a WebSocket to the plugin's own
+// server; the plugin answers each poll with what changed on its side (host automation, a restored
+// project, meters).
 //
 // Parameters are the host's: an edit here becomes a host parameter change, so it can be automated
 // and undone in the DAW, and automation played back by the host moves the knobs here.
@@ -14,6 +16,8 @@ import type { ToWorklet, WorkletStats } from './messages';
 /** What the plugin tells the page about itself, set before any of the app's code runs. */
 interface PluginInfo {
   version: string;
+  /** In the user's browser (Linux): the page talks to the plugin over a WebSocket. */
+  ws?: boolean;
 }
 
 /** Everything the plugin keeps for the interface with a project. */
@@ -54,14 +58,85 @@ const win = (typeof window === 'undefined' ? {} : window) as PluginWindow;
 
 /** The plugin hosting this page, or null in a browser. */
 export function pluginInfo(): PluginInfo | null {
-  return win.__DONKEY_PLUGIN__ && win.ipc ? win.__DONKEY_PLUGIN__ : null;
+  const info = win.__DONKEY_PLUGIN__;
+  return info && (win.ipc || info.ws) ? info : null;
 }
 
 /** How often the page asks the plugin for news (host automation, meters). */
 const POLL_MS = 33;
 
+/** The close code the plugin's server gives a page when a newer one takes over. */
+export const REPLACED = 4001;
+/** How long the page waits before trying the plugin's server again. */
+const RETRY_MS = 1000;
+
+/** The page's connection to the plugin's server (Linux), and what waits for it to open. */
+let socket: WebSocket | null = null;
+const queued: string[] = [];
+
+/** Where the page connects to the plugin: its server, with the token in the address it opened. */
+export function socketUrl(loc: { host: string; search: string }): string | null {
+  const k = new URLSearchParams(loc.search).get('k');
+  return k ? `ws://${loc.host}/ws?k=${encodeURIComponent(k)}` : null;
+}
+
 function send(m: ToPlugin): void {
-  win.ipc?.postMessage(JSON.stringify(m));
+  const s = JSON.stringify(m);
+  if (win.ipc) win.ipc.postMessage(s);
+  else if (socket?.readyState === WebSocket.OPEN) socket.send(s);
+  else if (socket?.readyState === WebSocket.CONNECTING && m.t !== 'poll') queued.push(s);
+}
+
+/** What the page says while it can't reach the plugin (null: it wasn't opened by the plugin). */
+export function goneMessage(code: number | null): string {
+  if (code === REPLACED) return 'Donkey is open in another tab now. You can close this one.';
+  if (code === null) return "This page wasn't opened by the plugin. Open Donkey's window in your DAW.";
+  return "Donkey's window is closed in your DAW, or the plugin was removed. Open Donkey's window to carry on here: this page reconnects by itself.";
+}
+
+/** Says why the page can't reach the plugin, or (null) clears that once it can. */
+function showGone(text: string | null): void {
+  let box = document.querySelector<HTMLElement>('.plugin-gone');
+  if (!text) return box?.remove();
+  if (!box) {
+    box = document.createElement('div');
+    box.className = 'plugin-gone';
+    box.setAttribute('role', 'alert');
+    document.body.append(box);
+  }
+  const p = document.createElement('p');
+  p.textContent = text;
+  box.replaceChildren(p);
+}
+
+/** Connects to the plugin's server: `again` once the page has been connected or turned away. */
+function openSocket(receive: (m: FromPlugin) => void, again = false): void {
+  const url = socketUrl(location);
+  if (!url) return showGone(goneMessage(null));
+  const ws = new WebSocket(url);
+  socket = ws;
+  ws.onopen = () => {
+    showGone(null);
+    // The plugin answers with the full picture (and the page starts over from it).
+    if (again) ws.send(JSON.stringify({ t: 'ready' } satisfies ToPlugin));
+    else for (const s of queued.splice(0)) ws.send(s);
+  };
+  ws.onmessage = (e: MessageEvent) => {
+    if (typeof e.data !== 'string') return;
+    let m: FromPlugin;
+    try {
+      m = JSON.parse(e.data) as FromPlugin;
+    } catch {
+      return;
+    }
+    receive(m);
+  };
+  ws.onclose = (e: CloseEvent) => {
+    showGone(goneMessage(e.code));
+    // Turned away, or the host's window has closed: it may open again. A newer tab is the
+    // interface now: this one stays out of its way.
+    if (e.code !== REPLACED) window.setTimeout(() => openSocket(receive, true), RETRY_MS);
+  };
 }
 
 /** Where the plugin's news goes once the app is running. */
@@ -78,7 +153,7 @@ export const pluginEvents: {
 export function connectPlugin(): Promise<PluginInit> {
   return new Promise((resolve) => {
     let first = true;
-    win.__donkeyReceive = (m) => {
+    const receive = (m: FromPlugin): void => {
       if (m.t === 'init') {
         if (first) {
           first = false;
@@ -87,6 +162,8 @@ export function connectPlugin(): Promise<PluginInit> {
       } else if (m.t === 'params') pluginEvents.onParams?.(m.changes);
       else if (m.t === 'stats') pluginEvents.onStats?.({ ...m, t: 'stats' });
     };
+    win.__donkeyReceive = receive;
+    if (!win.ipc) openSocket(receive);
     send({ t: 'ready' });
     window.setInterval(() => send({ t: 'poll' }), POLL_MS);
   });

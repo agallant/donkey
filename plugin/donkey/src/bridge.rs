@@ -346,9 +346,9 @@ impl Bridge {
         self.outbox.lock().map(|o| o.waiting.iter().any(|n| !n.is_nan())).unwrap_or(false)
     }
 
-    /// Handles one message from the page; returns the script to run in it, if any.
-    pub fn handle(&self, text: &str, setter: &dyn Setter) -> Option<String> {
-        let msg: FromPage = serde_json::from_str(text).ok()?;
+    /// Handles one message from the page; returns the messages for it (JSON), if any.
+    pub fn handle(&self, text: &str, setter: &dyn Setter) -> Vec<String> {
+        let Ok(msg) = serde_json::from_str::<FromPage>(text) else { return Vec::new() };
         let out = self.take(msg, setter);
         if let Ok(mut held) = self.held.lock() {
             Self::send_held(&self.tx, &self.inbox, &mut held);
@@ -357,9 +357,9 @@ impl Bridge {
         out
     }
 
-    fn take(&self, msg: FromPage, setter: &dyn Setter) -> Option<String> {
+    fn take(&self, msg: FromPage, setter: &dyn Setter) -> Vec<String> {
         match msg {
-            FromPage::Ready => return Some(self.init()),
+            FromPage::Ready => return vec![self.init()],
             FromPage::Poll => return self.poll(),
             FromPage::Param { i, v } => self.set_param(i, v, setter),
             FromPage::Patch { values } => {
@@ -375,15 +375,15 @@ impl Bridge {
             }
             FromPage::User { o, data } => {
                 if o >= OSC_COUNT {
-                    return None;
+                    return Vec::new();
                 }
                 {
-                    let Ok(mut e) = self.params.extra.lock() else { return None };
+                    let Ok(mut e) = self.params.extra.lock() else { return Vec::new() };
                     if e.user_tables.len() < OSC_COUNT {
                         e.user_tables.resize(OSC_COUNT, String::new());
                     }
                     if e.user_tables[o] == data {
-                        return None;
+                        return Vec::new();
                     }
                     e.user_tables[o] = data.clone();
                 }
@@ -440,7 +440,7 @@ impl Bridge {
             // In order with the notes around it.
             FromPage::Panic => self.ordered(Ordered::Panic),
         }
-        None
+        Vec::new()
     }
 
     /// Everything the page shows: on opening, and again when the host restores a project.
@@ -464,14 +464,14 @@ impl Bridge {
         });
         // The custom tables as the plugin holds them: they win over any copy in `ui`.
         let tables: Vec<&str> = (0..OSC_COUNT).map(|o| extra.user_tables.get(o).map_or("", String::as_str)).collect();
-        script(&json!({ "t": "init", "sampleRate": sr, "values": values, "ui": extra.ui, "tables": tables, "settings": settings }))
+        json!({ "t": "init", "sampleRate": sr, "values": values, "ui": extra.ui, "tables": tables, "settings": settings }).to_string()
     }
 
-    fn poll(&self) -> Option<String> {
+    fn poll(&self) -> Vec<String> {
         if self.params.extra_seq.load(Ordering::Acquire) != self.extra_seen.load(Ordering::Acquire) {
-            return Some(self.init());
+            return vec![self.init()];
         }
-        let mut out = String::new();
+        let mut out = Vec::new();
         if self.any_pending.swap(false, Ordering::AcqRel) {
             let mut changes = Vec::new();
             if let Ok(mut p) = self.pending.lock() {
@@ -482,7 +482,7 @@ impl Bridge {
                 }
             }
             if !changes.is_empty() {
-                out.push_str(&script(&json!({ "t": "params", "changes": changes })));
+                out.push(json!({ "t": "params", "changes": changes }).to_string());
             }
         }
         let s = &self.stats;
@@ -490,20 +490,17 @@ impl Bridge {
         if seq != self.stats_seen.swap(seq, Ordering::AcqRel) {
             let f = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
             let mods: Vec<f32> = s.mods.iter().map(f).collect();
-            out.push_str(&script(&json!({
+            out.push(json!({
                 "t": "stats",
                 "voices": s.voices.load(Ordering::Relaxed),
                 "load": f(&s.load),
                 "cap": s.cap.load(Ordering::Relaxed),
                 "mods": mods,
-            })));
+            })
+            .to_string());
         }
-        (!out.is_empty()).then_some(out)
+        out
     }
-}
-
-fn script(v: &serde_json::Value) -> String {
-    format!("window.__donkeyReceive&&window.__donkeyReceive({v});")
 }
 
 #[cfg(test)]
@@ -535,22 +532,22 @@ mod tests {
         let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
         let rec = Record::new(&b);
         let i = index_of("f1.cutoff").unwrap();
-        assert!(b.handle(r#"{"t":"ready"}"#, &rec).unwrap().contains("\"t\":\"init\""));
+        assert!(b.handle(r#"{"t":"ready"}"#, &rec).concat().contains("\"t\":\"init\""));
         b.handle(&format!(r#"{{"t":"param","i":{i},"v":1000}}"#), &rec);
         let (si, n) = rec.0.borrow()[0];
         assert_eq!(si, i);
         assert!((plain(&PARAMS[i], n) - 1000.0).abs() < 0.01);
         // The host echoes the change: the page already knows.
         b.host_changed("f1.cutoff", n);
-        assert!(b.handle(r#"{"t":"poll"}"#, &rec).is_none());
+        assert!(b.handle(r#"{"t":"poll"}"#, &rec).is_empty());
         // Automation from the host does reach the page.
         b.host_changed("f1.cutoff", 0.25);
-        assert!(b.handle(r#"{"t":"poll"}"#, &rec).unwrap().contains("\"params\""));
+        assert!(b.handle(r#"{"t":"poll"}"#, &rec).concat().contains("\"params\""));
         // Notes go straight to the audio thread.
         b.handle(r#"{"t":"on","note":60,"vel":0.8,"ch":0}"#, &rec);
         assert!(matches!(rx.try_recv(), Ok(Msg::Live(Live::On { note: 60, .. }))));
         // Malformed messages are ignored.
-        assert!(b.handle("{nope", &rec).is_none());
+        assert!(b.handle("{nope", &rec).is_empty());
     }
 
     /// Plays the host's part: takes every write sent so far and echoes it back.
@@ -772,7 +769,7 @@ mod tests {
         }
         b.handle(r#"{"t":"user","o":1,"data":"abc"}"#, &rec);
         // The page hears about all of it when it opens again.
-        let init = b.handle(r#"{"t":"ready"}"#, &rec).unwrap();
+        let init = b.handle(r#"{"t":"ready"}"#, &rec).concat();
         assert!(init.contains(r#""tables":["","abc","",""]"#));
         assert!(init.contains(r#""auxCc":0"#) && init.contains(r#""mpe":"auto""#) && init.contains(r#"\"root\":2"#));
         b.handle(r#"{"t":"tuning","pitches":null,"setting":"x"}"#, &rec);
