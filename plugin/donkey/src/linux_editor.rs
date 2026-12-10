@@ -15,6 +15,7 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// The panel's size in the host's window.
 pub const SIZE: (u32, u32) = (440, 168);
