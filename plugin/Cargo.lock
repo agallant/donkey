@@ -532,6 +532,7 @@ version = "0.1.0"
 dependencies = [
  "gdkx11",
  "gtk",
+ "webkit2gtk",
  "wry",
  "x11rb",
 ]

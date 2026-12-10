@@ -1419,3 +1419,8 @@ a.btn {
   font-size: 1.1rem;
   line-height: 1.5;
 }
+
+/* Linux plugin: holds the window choice, which can appear after the sheet is built. */
+.plugin-window-slot {
+  display: contents;
+}

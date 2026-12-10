@@ -13,4 +13,6 @@ publish = false
 wry = "0.58"
 gtk = "0.19"
 gdkx11 = "0.19"
+# The WebKit view under wry's, for its web-process-terminated signal (the version wry uses).
+webkit2gtk = { version = "3.1", features = ["v2_38"] }
 x11rb = { version = "0.14", default-features = false }

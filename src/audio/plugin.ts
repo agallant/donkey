@@ -41,7 +41,8 @@ export interface PluginInit {
 type FromPlugin =
   | ({ t: 'init' } & PluginInit)
   | { t: 'params'; changes: [number, number][] }
-  | ({ t: 'stats' } & Omit<WorkletStats, 't'>);
+  | ({ t: 'stats' } & Omit<WorkletStats, 't'>)
+  | { t: 'embed'; ok: boolean; on: boolean };
 
 type ToPlugin =
   | Exclude<ToWorklet, { t: 'tuning' } | { t: 'patch' }>
@@ -156,7 +157,9 @@ export function setPluginWindow(on: boolean): void {
 export const pluginEvents: {
   onParams: ((changes: [number, number][]) => void) | null;
   onStats: ((s: WorkletStats) => void) | null;
-} = { onParams: null, onStats: null };
+  /** Linux: whether the DAW's window can show the interface, or shows it, has changed. */
+  onEmbed: (() => void) | null;
+} = { onParams: null, onStats: null, onEmbed: null };
 
 /**
  * Connects to the plugin: resolves with what the plugin holds, once it answers. When the host later
@@ -174,6 +177,13 @@ export function connectPlugin(): Promise<PluginInit> {
         } else location.reload();
       } else if (m.t === 'params') pluginEvents.onParams?.(m.changes);
       else if (m.t === 'stats') pluginEvents.onStats?.({ ...m, t: 'stats' });
+      else if (m.t === 'embed') {
+        const info = win.__DONKEY_PLUGIN__;
+        if (info && (info.embed?.ok !== m.ok || info.embed?.on !== m.on)) {
+          info.embed = { ok: m.ok, on: m.on };
+          pluginEvents.onEmbed?.();
+        }
+      }
     };
     win.__donkeyReceive = receive;
     if (!win.ipc) openSocket(receive);

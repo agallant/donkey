@@ -30,6 +30,11 @@ struct Page {
     host: Mutex<Option<Arc<dyn GuiContext>>>,
     /// Does the user want the interface in the host's window (where it works)?
     embedded: AtomicBool,
+    /// The host kept its window's size when asked to fit the interface: it shows there when the
+    /// window opens next (the host asks for the size then).
+    refused: AtomicBool,
+    /// What the page was last told about the window (whether it works here, whether it's on).
+    told: Mutex<Option<(bool, bool)>>,
 }
 
 impl Page {
@@ -48,15 +53,22 @@ impl Page {
             return;
         }
         embed::choose(on);
+        self.refused.store(false, Ordering::Release);
         self.embedded.store(on, Ordering::Release);
-        self.resize();
+        if !self.resize() && on {
+            // The interface would be cut off: the panel stays, and says to open the window again.
+            self.embedded.store(false, Ordering::Release);
+            self.refused.store(true, Ordering::Release);
+        }
     }
 
-    /// Asks the host to fit its window to the panel or the interface.
-    fn resize(&self) {
-        if let Some(h) = self.host() {
-            h.request_resize();
-        }
+    /// Asks the host to fit its window to the panel or the interface. Did it?
+    fn resize(&self) -> bool {
+        self.host().is_some_and(|h| h.request_resize())
+    }
+
+    fn embed_status(&self) -> (bool, bool) {
+        (embed::checked() == Some(true), self.embedded.load(Ordering::Acquire))
     }
 }
 
@@ -65,6 +77,12 @@ impl Page {
 #[serde(tag = "t", rename_all = "camelCase")]
 enum ToEditor {
     Embed { on: bool },
+}
+
+/// Any message's kind.
+#[derive(serde::Deserialize)]
+struct Kind {
+    t: String,
 }
 
 impl Handler for Page {
@@ -78,11 +96,23 @@ impl Handler for Page {
             return Vec::new();
         }
         let Some(host) = self.host() else { return Vec::new() };
-        self.bridge.handle(text, &(&*self.bridge.params, &*host))
+        let mut out = self.bridge.handle(text, &(&*self.bridge.params, &*host));
+        // The page hears when that changes (the check finishing after it loaded, a switch made in
+        // the panel), with its next message.
+        let ready = serde_json::from_str::<Kind>(text).is_ok_and(|k| k.t == "ready");
+        let now = self.embed_status();
+        if let Ok(mut told) = self.told.lock() {
+            if ready || *told != Some(now) {
+                *told = Some(now);
+                out.push(serde_json::json!({ "t": "embed", "ok": now.0, "on": now.1 }).to_string());
+            }
+        }
+        out
     }
 
     fn info(&self) -> String {
-        serde_json::json!({ "embed": { "ok": embed::checked() == Some(true), "on": self.embedded.load(Ordering::Acquire) } }).to_string()
+        let (ok, on) = self.embed_status();
+        serde_json::json!({ "embed": { "ok": ok, "on": on } }).to_string()
     }
 
     fn closed(&self, replaced: bool) {
@@ -102,14 +132,21 @@ impl Handler for Page {
 pub struct BrowserEditor {
     page: Arc<Page>,
     server: Arc<Mutex<Option<Server>>>,
-    /// The check whether the window helper works here, while it runs.
+    /// The check whether the window helper works here, while it runs, and what stops it.
     check: Mutex<Option<JoinHandle<()>>>,
+    check_stop: Arc<AtomicBool>,
 }
 
 impl BrowserEditor {
     pub fn new(bridge: Arc<Bridge>) -> Self {
-        let page = Page { bridge, host: Mutex::new(None), embedded: AtomicBool::new(embed::chosen()) };
-        Self { page: Arc::new(page), server: Arc::default(), check: Mutex::new(None) }
+        let page = Page {
+            bridge,
+            host: Mutex::new(None),
+            embedded: AtomicBool::new(embed::chosen()),
+            refused: AtomicBool::new(false),
+            told: Mutex::new(None),
+        };
+        Self { page: Arc::new(page), server: Arc::default(), check: Mutex::new(None), check_stop: Arc::default() }
     }
 }
 
@@ -120,6 +157,7 @@ impl Drop for BrowserEditor {
         if let Ok(mut s) = self.server.lock() {
             s.take();
         }
+        self.check_stop.store(true, Ordering::Release);
         if let Some(t) = self.check.lock().ok().and_then(|mut c| c.take()) {
             let _ = t.join();
         }
@@ -180,6 +218,11 @@ impl Drop for Open {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        // Asked for the interface in the window, which the host wouldn't resize: it opens with
+        // the interface's size next time.
+        if self.page.refused.swap(false, Ordering::AcqRel) {
+            self.page.embedded.store(true, Ordering::Release);
+        }
         // The page is told, lets go of its notes (Handler::closed) and waits for the window.
         let host = self.page.host.lock().ok().and_then(|mut h| h.take());
         if let Some(host) = host {
@@ -202,9 +245,8 @@ impl Editor for BrowserEditor {
                 if embed::checked().is_none() {
                     if let Ok(mut c) = self.check.lock() {
                         if c.is_none() {
-                            *c = std::thread::Builder::new().name("donkey-embed-check".into()).spawn(|| {
-                                let _ = embed::available();
-                            }).ok();
+                            let cancel = self.check_stop.clone();
+                            *c = std::thread::Builder::new().name("donkey-embed-check".into()).spawn(move || embed::check(&cancel)).ok();
                         }
                     }
                 }
@@ -248,7 +290,13 @@ fn show(parent: u32, page: &Arc<Page>, server: &Mutex<Option<Server>>, stop: &At
     let mut first = true;
     while !stop.load(Ordering::Acquire) {
         // Waits for the check the first time (it takes a moment): what the window shows depends on it.
-        if page.embedded.load(Ordering::Acquire) && embed::available() {
+        while page.embedded.load(Ordering::Acquire) && embed::checked().is_none() && !stop.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        if page.embedded.load(Ordering::Acquire) && embed::checked() == Some(true) {
             page.resize();
             let Some(url) = serve(page, server) else { return };
             let Some(mut helper) = embed::Helper::start(parent, EMBEDDED_SIZE, &url) else {
@@ -280,8 +328,9 @@ fn show(parent: u32, page: &Arc<Page>, server: &Mutex<Option<Server>>, stop: &At
             let reopen = || open(page, server, false);
             let offer = || embed::checked() == Some(true);
             let embed_here = || page.set_embedded(true);
+            let refused = || page.refused.load(Ordering::Acquire);
             let done = || stop.load(Ordering::Acquire) || page.embedded.load(Ordering::Acquire);
-            if let Err(e) = panel::run(parent, &done, &connected, &reopen, &offer, &embed_here) {
+            if let Err(e) = panel::run(parent, &done, &connected, &reopen, &offer, &embed_here, &refused) {
                 nih_error!("Could not show the panel: {e}");
                 return;
             }
@@ -323,6 +372,7 @@ mod panel {
         reopen: &dyn Fn(),
         offer: &dyn Fn() -> bool,
         embed_here: &dyn Fn(),
+        refused: &dyn Fn() -> bool,
     ) -> Result<(), Box<dyn Error>> {
         let (conn, _) = RustConnection::connect(None)?;
         let win = conn.generate_id()?;
@@ -356,29 +406,35 @@ mod panel {
             }
             Ok(())
         };
-        let draw = |is_open: bool, here: bool| -> Result<(), Box<dyn Error>> {
+        let draw = |is_open: bool, here: bool, refused: bool| -> Result<(), Box<dyn Error>> {
             conn.clear_area(false, win, 0, 0, 0, 0)?;
             if have_font {
                 conn.change_gc(gc, &ChangeGCAux::new().foreground(TEXT).background(BG))?;
                 conn.image_text8(win, gc, 24, 36, b"Donkey's interface opens in your browser.")?;
                 conn.change_gc(gc, &ChangeGCAux::new().foreground(DIM).background(BG))?;
-                let state: &[u8] = if is_open { b"It's open in a browser tab now." } else { b"It isn't open now." };
+                let state: &[u8] = if refused {
+                    b"Close this window and open it again for it."
+                } else if is_open {
+                    b"It's open in a browser tab now."
+                } else {
+                    b"It isn't open now."
+                };
                 conn.image_text8(win, gc, 24, 66, state)?;
             }
             button(BUTTON, ACCENT, ON_ACCENT, if is_open { b"Open it again" } else { b"Open Donkey" })?;
-            if here {
+            if here && !refused {
                 button(HERE, RAISED, TEXT, b"Show it in this window")?;
             }
             conn.flush()?;
             Ok(())
         };
 
-        let mut shown: Option<(bool, bool)> = None;
+        let mut shown: Option<(bool, bool, bool)> = None;
         let mut pressed: Option<(i16, i16, u16, u16)> = None;
         let mut ticks = 0u32;
         while !done() {
             let mut redraw = false;
-            let here = offer();
+            let here = offer() && !refused();
             while let Some(event) = conn.poll_for_event()? {
                 match event {
                     Event::Expose(e) if e.count == 0 => redraw = true,
@@ -399,9 +455,9 @@ mod panel {
             // Whether a page is connected, a few times a second.
             ticks = ticks.wrapping_add(1);
             if redraw || ticks.is_multiple_of(10) {
-                let now = (connected(), here);
+                let now = (connected(), here, refused());
                 if redraw || shown != Some(now) {
-                    draw(now.0, now.1)?;
+                    draw(now.0, now.1, now.2)?;
                     shown = Some(now);
                 }
             }

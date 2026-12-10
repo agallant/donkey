@@ -280,6 +280,23 @@ describe('plugin bridge over a WebSocket (Linux: the app in the browser)', () =>
     expect(reloads).toBe(1);
   });
 
+  it('hears when the DAW window can show the interface, once the plugin has checked', async () => {
+    const { connectPlugin, pluginEvents, pluginInfo } = await import('../src/audio/plugin');
+    fake.__DONKEY_PLUGIN__ = { version: 'test', ws: true, embed: { ok: false, on: false } } as never;
+    let told = 0;
+    pluginEvents.onEmbed = () => told++;
+    void connectPlugin();
+    const ws = FakeSocket.last!;
+    ws.open();
+    ws.onmessage!({ data: JSON.stringify(init()) });
+    ws.onmessage!({ data: JSON.stringify({ t: 'embed', ok: false, on: false }) });
+    expect(told).toBe(0);
+    ws.onmessage!({ data: JSON.stringify({ t: 'embed', ok: true, on: false }) });
+    expect(told).toBe(1);
+    expect(pluginInfo()?.embed).toEqual({ ok: true, on: false });
+    pluginEvents.onEmbed = null;
+  });
+
   it('steps aside for a newer tab', async () => {
     const { connectPlugin, goneMessage, REPLACED } = await import('../src/audio/plugin');
     void connectPlugin();

@@ -8,6 +8,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -40,12 +41,18 @@ pub fn choose(embedded: bool) {
     let _ = std::fs::write(f, if embedded { "embedded\n" } else { "browser\n" });
 }
 
-/// The helper as a program on disk: written next to the user's other caches once per version.
+/// The helper's contents, as a name (FNV-1a): a rebuilt helper never runs as the one cached.
+fn digest(bytes: &[u8]) -> u64 {
+    static DIGEST: OnceLock<u64> = OnceLock::new();
+    *DIGEST.get_or_init(|| bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)))
+}
+
+/// The helper as a program on disk: written next to the user's other caches once per build.
 fn program() -> Option<PathBuf> {
     let bytes = helper::WEBVIEW?;
     let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".cache")))?;
     let dir = base.join("donkey");
-    let path = dir.join(format!("donkey-webview-{}-{}", env!("CARGO_PKG_VERSION"), bytes.len()));
+    let path = dir.join(format!("donkey-webview-{}-{:016x}", env!("CARGO_PKG_VERSION"), digest(bytes)));
     if std::fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64) {
         return Some(path);
     }
@@ -77,29 +84,39 @@ fn command(path: &PathBuf) -> Command {
 
 static AVAILABLE: OnceLock<bool> = OnceLock::new();
 
-/// Can the interface be shown in the host's window here? (Checked once, the first time.)
-pub fn available() -> bool {
-    *AVAILABLE.get_or_init(|| {
-        if std::env::var_os("DISPLAY").is_none() {
-            return false;
+/// Finds out whether the interface can be shown in the host's window here, once per process
+/// (checked() then says). Stops early, finding out nothing, once `cancel` is set.
+pub fn check(cancel: &AtomicBool) {
+    if AVAILABLE.get().is_none() {
+        if let Some(ok) = run_check(cancel) {
+            let _ = AVAILABLE.set(ok);
         }
-        let Some(path) = program() else { return false };
-        let Ok(mut child) = command(&path).arg("--check").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
-            return false;
-        };
-        let start = Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return status.success(),
-                Ok(None) if start.elapsed() < CHECK_TIME => std::thread::sleep(Duration::from_millis(50)),
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return false;
-                }
+    }
+}
+
+fn run_check(cancel: &AtomicBool) -> Option<bool> {
+    if std::env::var_os("DISPLAY").is_none() {
+        return Some(false);
+    }
+    let Some(path) = program() else { return Some(false) };
+    let Ok(mut child) = command(&path).arg("--check").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+        return Some(false);
+    };
+    let start = Instant::now();
+    loop {
+        let result = match child.try_wait() {
+            Ok(Some(status)) => return Some(status.success()),
+            _ if cancel.load(Ordering::Acquire) => None,
+            Ok(None) if start.elapsed() < CHECK_TIME => {
+                std::thread::sleep(Duration::from_millis(30));
+                continue;
             }
-        }
-    })
+            _ => Some(false),
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        return result;
+    }
 }
 
 /// Whether the check has finished, and how.

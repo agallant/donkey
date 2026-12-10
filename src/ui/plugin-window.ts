@@ -1,8 +1,25 @@
 // Linux plugin: where the interface shows, the DAW's own window or the browser. Offered only
 // where the plugin has checked that its window helper runs (plugin/donkey/src/embed.rs).
 
-import { pluginInfo, setPluginWindow } from '../audio/plugin';
+import { pluginEvents, pluginInfo, setPluginWindow } from '../audio/plugin';
 import { h } from './dom';
+
+/**
+ * Where the section goes in the About sheet, in the Linux plugin: it appears once the plugin has
+ * checked that its window works (which can finish after the page has loaded), and follows a
+ * switch made in the DAW's window.
+ */
+export function pluginWindowSlot(info = pluginInfo()): HTMLElement | null {
+  if (!info?.embed) return null;
+  const slot = h('div', { class: 'plugin-window-slot' });
+  const fill = (): void => {
+    const panel = pluginWindowPanel();
+    slot.replaceChildren(...(panel ? [panel] : []));
+  };
+  fill();
+  pluginEvents.onEmbed = fill;
+  return slot;
+}
 
 /** The About sheet's section for it, or null where there's no choice to make. */
 export function pluginWindowPanel(info = pluginInfo()): HTMLElement | null {

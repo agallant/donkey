@@ -4,7 +4,8 @@ use gtk::prelude::*;
 use std::io::Read;
 use std::rc::Rc;
 use wry::dpi::{LogicalPosition, LogicalSize};
-use wry::{Rect, WebContext, WebViewBuilder, WebViewBuilderExtUnix};
+use webkit2gtk::WebViewExt;
+use wry::{Rect, WebContext, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
 use x11rb::rust_connection::RustConnection;
@@ -106,6 +107,9 @@ fn show(parent: u32, w: u32, h: u32, url: &str) -> i32 {
         glib::ControlFlow::Continue
     });
     window.connect_destroy(|_| gtk::main_quit());
+    // WebKit's own process gone (crashed, or killed for memory): the window would stay blank, so
+    // the helper goes too, and the plugin shows the interface in the browser instead.
+    webview.webview().connect_web_process_terminated(|_, _| gtk::main_quit());
     gtk::main();
     drop(webview);
     OK
