@@ -23,6 +23,7 @@ import {
   sanitize,
   syncBeats,
   toNorm,
+  STEP_LANES,
 } from './params';
 import { PATTERN_NAMES, type PatternData, patternData } from './patterns';
 import { BLOCK, type NoteSource, type Voice, VoiceScratch } from './voice';
@@ -62,6 +63,8 @@ export class Synth implements AllocHost {
    */
   private keyExpr = new Map<number, Partial<Record<'bend' | 'pressure' | 'slide', number>>>();
   private arp: Arp;
+  /** Lane values for the voice about to start: the shared arp's step's, else 0. */
+  private nextLane = new Float32Array(STEP_LANES);
   private arpSettings: ArpSettings = {
     mode: 0,
     beats: 0.25,
@@ -82,7 +85,13 @@ export class Synth implements AllocHost {
   };
   // The arp ends only the notes it started, on the channel they came from.
   private arpOut: ArpOutput = {
-    on: (n, v, ch = 0, key = n) => this.play(n, v, 'arp', ch, key),
+    on: (n, v, ch = 0, key = n) => {
+      // The notes a step starts carry its lane values (Step A / Step B in the mod matrix).
+      const ps = this.arp.playing;
+      if (ps >= 0 && ps < ARP_STEPS) for (let k = 0; k < STEP_LANES; k++) this.nextLane[k] = this.params[P.arp.step[ps].lane[k]];
+      this.play(n, v, 'arp', ch, key);
+      this.nextLane.fill(0);
+    },
     off: (n, ch = 0) => this.stop(n, ch, 'arp'),
     adopt: (n, ch, key) => this.alloc.adopt(n, ch, 'arp', key),
   };
@@ -365,6 +374,8 @@ export class Synth implements AllocHost {
     v.exprBend = e.bend;
     v.exprPressure = e.pressure;
     v.exprSlide = e.slide;
+    v.lane[0] = this.nextLane[0];
+    v.lane[1] = this.nextLane[1];
     const k = this.keyExpr.get(channel * 128 + key);
     if (k?.bend !== undefined) v.exprBend = k.bend;
     if (k?.pressure !== undefined) v.exprPressure = k.pressure;

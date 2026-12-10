@@ -37,6 +37,7 @@ pub fn prime(ctx: &Ctx, v: &mut Voice, channel: i32, key: i32) {
     v.expr_bend = e[0];
     v.expr_pressure = e[1];
     v.expr_slide = e[2];
+    v.lane = ctx.next_lane;
     let k = channel * 128 + key;
     if (0..ctx.key_expr.len() as i32).contains(&k) {
         let [b, p, s] = ctx.key_expr[k as usize];
