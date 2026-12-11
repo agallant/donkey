@@ -1074,6 +1074,9 @@ a.btn {
 
 .sheet-head h2 {
   flex: 1;
+  /* A long preset name wraps instead of pushing Done off a narrow screen. */
+  min-width: 0;
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: 18px;
 }
@@ -1440,4 +1443,48 @@ a.btn {
   max-width: 32em;
   font-size: 1.1rem;
   line-height: 1.5;
+}
+
+/* Linux plugin: holds the window choice, which can appear after the sheet is built. */
+.plugin-window-slot {
+  display: contents;
+}
+
+/* ---- Share sound ---------------------------------------------------------------------------- */
+.share-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.share-qr-box {
+  align-self: center;
+  width: min(280px, 72vw, 40dvh);
+}
+
+.share-qr {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+
+.share-link {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+}
+
+.shared-toast {
+  width: max-content;
+  max-width: calc(100vw - 32px);
+}
+
+.shared-toast > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.shared-toast .btn {
+  flex: none;
 }

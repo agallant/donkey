@@ -23,5 +23,8 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "uqr": "0.1.3"
   }
 }

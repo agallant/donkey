@@ -7,6 +7,8 @@ import { Library } from './presets/library';
 import type { Patch } from './presets/patch';
 import { INIT } from './presets/factory';
 import { PresetBrowser } from './ui/browser';
+import { ShareSheet, shareBase } from './ui/share';
+import { soundInHash, unpackSound } from './presets/share';
 import { PatternDialog } from './ui/patterns';
 import { RandomizerDialog } from './ui/randomizer';
 import { knob } from './ui/controls';
@@ -14,6 +16,7 @@ import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
 import { loadGuardSetting, performancePanel } from './ui/performance';
 import { downloadPanel } from './ui/download';
+import { pluginWindowSlot } from './ui/plugin-window';
 import { type TuningSetting, loadTuningSetting, tuningPanel, tuningPitches } from './ui/tuning';
 import { learnBar, learnPanel } from './ui/learnbar';
 import { MidiLearn } from './ui/midilearn';
@@ -265,6 +268,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
 
   // ---- Presets ------------------------------------------------------------------------------
   const loadPatch = (p: Patch) => store.load(p);
+  const share = new ShareSheet(() => store.snapshot(), shareBase(plugin, location, import.meta.env.BASE_URL));
   // Only presets picked in the browser (or imported) count as "recent"; stepping with ‹ › doesn't.
   const browser: PresetBrowser = new PresetBrowser(
     store,
@@ -274,6 +278,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
       browser.favourites.touch(p.name);
     },
     () => randomizer.open(),
+    () => void share.open(),
   );
   const randomizer = new RandomizerDialog(store);
   // A long press suppresses the click that follows it; if that click never arrives, don't let the flag outlive the dialog.
@@ -598,7 +603,58 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
 
   const releaseKeys = computerKeyboard(sink, () => keyboard.octave, setOctave, (n, on) => keyboard.light(n, on));
 
-  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog, learnBar(midiLearn, root));
+  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog, share.dialog, learnBar(midiLearn, root));
+
+  // ---- A shared sound: a link with #sound=… opens it -----------------------------------------
+  // Not inside the plugin, whose page has no address of its own to follow a link to.
+  if (!plugin) {
+    let sharedToast: HTMLElement | null = null;
+    // The sound a toast's Save refers to: once another sound takes its place (a preset, Undo), the
+    // toast goes, so Save can't keep something it didn't name.
+    let sharedName: string | null = null;
+    store.onHistory(() => {
+      if (sharedName !== null && store.name !== sharedName) {
+        sharedName = null;
+        sharedToast?.remove();
+      }
+    });
+    // Each link opened counts up: a slower one finishing late mustn't load over (or report over) a newer one.
+    let request = 0;
+    const tell = (text: string, opened: boolean) => {
+      sharedToast?.remove();
+      const t: HTMLElement = h(
+        'div',
+        { class: 'toast shared-toast', role: 'status' },
+        h('span', {}, text),
+        opened && h('button', { type: 'button', class: 'btn btn-primary', onclick: () => { t.remove(); browser.open(); } }, 'Save…'),
+        h('button', { type: 'button', class: 'btn', 'aria-label': 'Dismiss', onclick: () => t.remove() }, '✕'),
+      );
+      sharedToast = t;
+      document.body.append(t);
+    };
+    const openShared = async () => {
+      const packed = soundInHash(location.hash);
+      if (!packed) return;
+      const mine = ++request;
+      // The link has done its job: take it out of the address, so a reload (or adding the app to
+      // the home screen from here) doesn't load the sound over later edits.
+      history.replaceState(history.state, '', location.pathname + location.search);
+      try {
+        const p = await unpackSound(packed);
+        if (mine !== request) return;
+        sharedName = null;
+        store.load(p);
+        sharedName = store.name;
+        tell(`Opened the shared sound “${p.name}”. Undo (↶) brings yours back.`, true);
+      } catch (err) {
+        if (mine !== request) return;
+        sharedName = null;
+        tell(err instanceof Error ? err.message : 'Could not open that sound.', false);
+      }
+    };
+    void openShared();
+    window.addEventListener('hashchange', () => void openShared());
+  }
   const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
   select(start);
 
@@ -676,6 +732,7 @@ function buildAbout(
       tuningPanel(setTuning, initial.tuning),
       h('h3', { class: 'sheet-sub' }, 'Performance'),
       performancePanel(setGuard, initial.guard),
+      pluginWindowSlot(),
       downloadPanel(),
       h('h3', { class: 'sheet-sub web-only' }, 'Install & offline'),
       h('p', { class: 'web-only' }, 'Add Donkey to your home screen (Share → Add to Home Screen on iPhone and iPad; Install app in Chrome). It then works offline. Your presets live on this device: use Export in the preset browser to back them up.'),

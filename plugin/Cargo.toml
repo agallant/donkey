@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["dsp", "donkey"]
+members = ["dsp", "donkey", "webview"]
+# The Linux window helper needs WebKitGTK's development files: built only when asked for (-p donkey-webview).
+default-members = ["dsp", "donkey"]
 
 [workspace.package]
 version = "0.1.0"
