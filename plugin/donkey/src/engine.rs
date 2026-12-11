@@ -7,12 +7,12 @@
 //! exact frame, so notes and controller changes stay sample-accurate.
 
 use donkey_dsp::fx::{reverb_ir, Convolver, FxChain, ReverbRequest, QUANTUM};
-use donkey_dsp::generated::{src, CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, OSC_COUNT, P, PARAMS, PARAM_COUNT, TABLE_SLOTS};
+use donkey_dsp::generated::{src, CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, MOD_SLOTS, OSC_COUNT, P, PARAMS, PARAM_COUNT, TABLE_SLOTS};
 use donkey_dsp::guard::LoadGuard;
 use donkey_dsp::params::{index_of, sanitize, to_norm};
 use donkey_dsp::rng::Rng;
 use donkey_dsp::synth::Synth;
-use donkey_dsp::voice::BLOCK;
+use donkey_dsp::voice::{slot_values, BLOCK};
 use donkey_dsp::wavetables::{build_additive, build_table, build_user, sine_table, AdditiveSpec};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
@@ -267,6 +267,8 @@ pub struct Stats {
     pub cap: AtomicU32,
     /// f32 bits: Env 1-4 then LFO 1-4 of the most recently started voice.
     pub mods: [AtomicU32; 8],
+    /// f32 bits: what each mod-matrix slot adds right now, for the most recently started voice.
+    pub slots: [AtomicU32; MOD_SLOTS],
     /// Bumped on every update.
     pub seq: AtomicU32,
 }
@@ -931,6 +933,11 @@ impl Engine {
             let lfo = newest.map_or(0.0, |v| v.src[src::LFO1 + i]);
             s.mods[i].store(env.to_bits(), Ordering::Relaxed);
             s.mods[4 + i].store(lfo.to_bits(), Ordering::Relaxed);
+        }
+        let mut slots = [0.0; MOD_SLOTS];
+        slot_values(self.synth.params(), newest.map(|v| &v.src), &mut slots);
+        for (a, v) in s.slots.iter().zip(slots) {
+            a.store(v.to_bits(), Ordering::Relaxed);
         }
         s.seq.fetch_add(1, Ordering::Release);
     }

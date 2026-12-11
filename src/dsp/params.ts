@@ -238,6 +238,9 @@ export const SOURCES = [
   // Expressive MIDI: per-note slide (CC 74) and a mappable controller (a ribbon, say).
   'Slide',
   'Aux',
+  // The step sequencer's two modulation lanes: each step sets a value the notes it plays carry.
+  'Step A',
+  'Step B',
 ] as const;
 export const SRC = {
   none: 0,
@@ -259,7 +262,11 @@ export const SRC = {
   macro1: 22,
   slide: 26,
   aux: 27,
+  stepA: 28,
+  stepB: 29,
 } as const;
+/** The step sequencer's modulation lanes (sources Step A and Step B). */
+export const STEP_LANES = 2;
 export const MACRO_COUNT = 4;
 
 export type DestKind = 'none' | 'pitch' | 'oscPitch' | 'param' | 'lfoRate' | 'envSpeed';
@@ -463,6 +470,9 @@ function buildParams(): ParamDef[] {
     out.push(p(`arp.s${s}.prob`, 'Chance', 'lin', 0, 1, 1));
     out.push(p(`arp.s${s}.rat`, 'Repeats', 'int', 1, 4, 1));
     out.push(bool(`arp.s${s}.tie`, 'Tie', false));
+    // Modulation lanes: a value per step, which notes the step plays carry as Step A / Step B.
+    out.push(p(`arp.s${s}.la`, 'Lane A', 'lin', -1, 1, 0, { bipolar: true }));
+    out.push(p(`arp.s${s}.lb`, 'Lane B', 'lin', -1, 1, 0, { bipolar: true }));
   }
 
   // Pattern chain: switch between patterns at the start of each pass through the pattern.

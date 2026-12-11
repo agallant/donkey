@@ -28,6 +28,8 @@ import {
   WARP,
   fromNorm,
   syncBeats,
+  MOD_SLOTS,
+  STEP_LANES,
 } from './params';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE, levelFor } from './wavetables';
 import { Grains, grainGain, type GrainBlock } from './grains';
@@ -74,6 +76,23 @@ export function keyPitch(host: VoiceHost, note: number): number {
 
 /** Where a note came from: played directly, the shared arp, or one part's own arp (`part0`..). */
 export type NoteSource = 'direct' | 'arp' | `part${number}`;
+
+/**
+ * What each mod-matrix slot adds to its destination for a voice whose sources are `src` (the
+ * voice's latest control block), into `out` (one per slot; all 0 for no voice). The same sum the
+ * voice makes, so the interface can show where modulation has moved a knob.
+ */
+export function slotValues(p: ArrayLike<number>, src: ArrayLike<number> | null, out: number[]): void {
+  for (let s = 0; s < MOD_SLOTS; s++) {
+    const slot = P.mod[s];
+    if (!src || !p[slot.src] || !p[slot.amt]) {
+      out[s] = 0;
+      continue;
+    }
+    const via = p[slot.via];
+    out[s] = src[p[slot.src]] * p[slot.amt] * (via > 0 ? src[via] : 1);
+  }
+}
 
 export class VoiceScratch {
   f1L = new Float32Array(BLOCK);
@@ -146,6 +165,8 @@ export class Voice {
   exprBend = 0;
   exprPressure = 0;
   exprSlide = 0;
+  /** The step sequencer's lane values this note carries (Step A, Step B): set when it starts. */
+  readonly lane = new Float32Array(STEP_LANES);
   /** Which voice group it belongs to: -1 the poly pool, 0..3 a part's own mono lane, 4 the patch's mono voice. */
   group = -1;
   /** Per-oscillator state of the part Tone filter (a one-pole low-pass), left and right. */
@@ -309,6 +330,8 @@ export class Voice {
     src[SRC.pressure] = Math.max(host.pressure, this.exprPressure);
     src[SRC.slide] = this.exprSlide;
     src[SRC.aux] = host.aux;
+    src[SRC.stepA] = this.lane[0];
+    src[SRC.stepB] = this.lane[1];
     src[SRC.x1] = host.xy[0];
     src[SRC.y1] = host.xy[1];
     src[SRC.x2] = host.xy[2];

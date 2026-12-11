@@ -121,6 +121,7 @@ export const P = {
       prob: pi(`arp.s${s}.prob`),
       rat: pi(`arp.s${s}.rat`),
       tie: pi(`arp.s${s}.tie`),
+      lane: [pi(`arp.s${s}.la`), pi(`arp.s${s}.lb`)],
     })),
   },
 };

@@ -6,7 +6,7 @@ use crate::filter::Filter;
 use crate::grains::{grain_gain, grain_seed, GrainBlock, Grains};
 use crate::generated::{
     src, CLASSIC_INDEX, CUSTOM_TABLE, D, ENV_COUNT, FILTER_COUNT, FIRST_ADDITIVE, FIRST_USER, FM_MAX_INDEX, FM_RATIOS, LFO_COUNT,
-    MACRO_COUNT, MAX_UNISON, MOD_SLOTS, NDEST, NSRC, OSC_COUNT, P, PARAMS, PART_COUNT, PITCH_MOD_RANGE,
+    MACRO_COUNT, MAX_UNISON, MOD_SLOTS, NDEST, NSRC, OSC_COUNT, P, PARAMS, PART_COUNT, PITCH_MOD_RANGE, STEP_LANES,
 };
 use crate::js::round;
 use crate::lfo::Lfo;
@@ -90,6 +90,22 @@ impl Default for Scratch {
 }
 
 /// What voices read from the synth that owns them (the TypeScript VoiceHost and AllocHost).
+/// What each mod-matrix slot adds to its destination for a voice whose sources are `src` (all 0
+/// for no voice): the same sum the voice makes, so the interface can show where modulation has
+/// moved a knob. Mirrors `slotValues` in src/dsp/voice.ts.
+pub fn slot_values(p: &[f32], src: Option<&[f32; NSRC]>, out: &mut [f32; MOD_SLOTS]) {
+    for (s, o) in out.iter_mut().enumerate() {
+        let sl = &P.mods[s];
+        *o = match src {
+            Some(src) if p[sl.src] != 0.0 && p[sl.amt] != 0.0 => {
+                let via = p[sl.via] as usize;
+                src[p[sl.src] as usize] * p[sl.amt] * if via > 0 { src[via] } else { 1.0 }
+            }
+            _ => 0.0,
+        };
+    }
+}
+
 pub struct Ctx {
     pub sr: f64,
     pub params: Vec<f32>,
@@ -117,6 +133,10 @@ pub struct Ctx {
     pub key_expr: Vec<[f64; 3]>,
     pub noise_modulated: bool,
     pub rng: Rng,
+    /// The shared arp's step playing now (-1 before the first), whose lane values its notes carry.
+    pub lane_step: i32,
+    /// Lane values (Step A, Step B) for the voice about to start: the shared arp's step's, else 0.
+    pub next_lane: [f32; STEP_LANES],
 }
 
 impl Ctx {
@@ -162,6 +182,8 @@ pub struct Voice {
     pub expr_bend: f64,
     pub expr_pressure: f64,
     pub expr_slide: f64,
+    /// The step sequencer's lane values this note carries (Step A, Step B): set when it starts.
+    pub lane: [f32; STEP_LANES],
     /// -1 the poly pool, 0..3 a part's own mono lane, 4 the patch's mono voice.
     pub group: i32,
     tone_l: [f32; OSC_COUNT],
@@ -236,6 +258,7 @@ impl Voice {
             expr_bend: 0.0,
             expr_pressure: 0.0,
             expr_slide: 0.0,
+            lane: [0.0; STEP_LANES],
             group: -1,
             tone_l: [0.0; OSC_COUNT],
             tone_r: [0.0; OSC_COUNT],
@@ -417,6 +440,8 @@ impl Voice {
         s[src::PRESSURE] = pressure.max(self.expr_pressure) as f32;
         s[src::SLIDE] = self.expr_slide as f32;
         s[src::AUX] = *aux as f32;
+        s[src::STEP_A] = self.lane[0];
+        s[src::STEP_B] = self.lane[1];
         s[src::X1] = xy[0];
         s[src::Y1] = xy[1];
         s[src::X2] = xy[2];
