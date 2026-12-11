@@ -609,6 +609,17 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
   // Not inside the plugin, whose page has no address of its own to follow a link to.
   if (!plugin) {
     let sharedToast: HTMLElement | null = null;
+    // The sound a toast's Save refers to: once another sound takes its place (a preset, Undo), the
+    // toast goes, so Save can't keep something it didn't name.
+    let sharedName: string | null = null;
+    store.onHistory(() => {
+      if (sharedName !== null && store.name !== sharedName) {
+        sharedName = null;
+        sharedToast?.remove();
+      }
+    });
+    // Each link opened counts up: a slower one finishing late mustn't load over (or report over) a newer one.
+    let request = 0;
     const tell = (text: string, opened: boolean) => {
       sharedToast?.remove();
       const t: HTMLElement = h(
@@ -624,14 +635,20 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     const openShared = async () => {
       const packed = soundInHash(location.hash);
       if (!packed) return;
+      const mine = ++request;
       // The link has done its job: take it out of the address, so a reload (or adding the app to
       // the home screen from here) doesn't load the sound over later edits.
       history.replaceState(history.state, '', location.pathname + location.search);
       try {
         const p = await unpackSound(packed);
+        if (mine !== request) return;
+        sharedName = null;
         store.load(p);
+        sharedName = store.name;
         tell(`Opened the shared sound “${p.name}”. Undo (↶) brings yours back.`, true);
       } catch (err) {
+        if (mine !== request) return;
+        sharedName = null;
         tell(err instanceof Error ? err.message : 'Could not open that sound.', false);
       }
     };

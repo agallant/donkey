@@ -1052,6 +1052,9 @@ a.btn {
 
 .sheet-head h2 {
   flex: 1;
+  /* A long preset name wraps instead of pushing Done off a narrow screen. */
+  min-width: 0;
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: 18px;
 }
@@ -1453,6 +1456,11 @@ a.btn {
 .shared-toast {
   width: max-content;
   max-width: calc(100vw - 32px);
+}
+
+.shared-toast > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .shared-toast .btn {

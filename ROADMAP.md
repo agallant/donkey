@@ -4,7 +4,9 @@ What's planned next for Donkey, in order. Each item lands as its own pull reques
 updated as they merge.
 
 1. **Share a sound as a link or QR code.** *(This PR.)* The preset travels inside the link, so
-   whoever opens it hears the sound straight away, on any device, with no server involved.
+   opening it loads the sound, ready to play from the keys or pads, with no server involved.
+   Links are compressed where the browser can do it; a browser that can't decompress (older
+   Safari, before 16.4) says so, and a link made there is plain and opens anywhere.
 2. **Per-step parameter changes in the sequencer.** Each step can set its own filter cutoff,
    wavetable position or a mod amount, so a pattern moves the sound as well as the pitch.
 3. **Live visuals.** An oscilloscope and spectrum of what's playing, and knobs that show their
