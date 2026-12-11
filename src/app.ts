@@ -9,6 +9,7 @@ import { INIT } from './presets/factory';
 import { PresetBrowser } from './ui/browser';
 import { PatternDialog } from './ui/patterns';
 import { RandomizerDialog } from './ui/randomizer';
+import { Tour } from './ui/tour';
 import { knob } from './ui/controls';
 import { Scope, setResponseSampleRate } from './ui/displays';
 import { h } from './ui/dom';
@@ -35,6 +36,8 @@ interface UiPrefs {
   tab?: string;
   octave?: number;
   keysHidden?: boolean;
+  /** The first-run tour has been shown (finished or skipped). */
+  toured?: boolean;
 }
 const PREFS_KEY = 'donkey.v1.ui';
 
@@ -602,6 +605,18 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
   const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
   select(start);
 
+  // A quick look around on the first visit; the menu starts it again.
+  const tour = new Tour(root, () => {
+    prefs.toured = true;
+    savePrefs();
+  });
+  root.append(tour.el);
+  aboutDialog.addEventListener('tour', () => {
+    aboutDialog.close();
+    tour.start();
+  });
+  if (!prefs.toured) tour.start();
+
   // Stop sound and save battery when the app is hidden; resume on return. (The plugin keeps
   // playing what the host sends with its window closed.)
   document.addEventListener('visibilitychange', () => {
@@ -657,6 +672,7 @@ function buildAbout(
       'div',
       { class: 'sheet-body prose' },
       h('p', {}, 'A polyphonic wavetable synthesizer: four morphing oscillators with unison and warp, two multimode filters, four envelopes, four LFOs, a 16-slot modulation matrix, XY pads, an arpeggiator and an effects rack.'),
+      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: () => dialog.dispatchEvent(new Event('tour')) }, 'Take the tour')),
       h('h3', { class: 'sheet-sub' }, 'MIDI'),
       h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary web-only', onclick: () => void connectMidi(sink, light, showMidi, () => midiSettings, (cc, v) => learn.handle(cc, v)) }, 'Connect MIDI'), h('button', { type: 'button', class: 'btn', onclick: panic }, 'All notes off')),
       midiStatus,

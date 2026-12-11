@@ -1321,6 +1321,58 @@ a.btn {
   }
 }
 
+/* First-run tour: a ring around what the card points at, the rest dimmed; nothing is blocked. */
+.tour {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: none;
+}
+.tour[hidden],
+.tour-ring[hidden] {
+  display: none;
+}
+.tour-ring {
+  position: fixed;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.6);
+  transition: all 0.2s ease;
+}
+.tour-card {
+  position: fixed;
+  pointer-events: auto;
+  width: min(340px, calc(100vw - 24px - var(--safe-l) - var(--safe-r)));
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 16px 12px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  transition: top 0.2s ease, left 0.2s ease;
+}
+.tour-title {
+  margin: 0 0 6px;
+  font-size: 1.05rem;
+}
+.tour-card p {
+  margin: 0 0 12px;
+  line-height: 1.4;
+}
+.tour-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tour-count {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin-right: auto;
+}
+.tour-foot .btn {
+  min-height: 44px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
