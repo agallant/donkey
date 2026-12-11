@@ -29,6 +29,7 @@ import {
   fromNorm,
   syncBeats,
   MOD_SLOTS,
+  STEP_LANES,
 } from './params';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE, levelFor } from './wavetables';
 
@@ -157,6 +158,8 @@ export class Voice {
   exprBend = 0;
   exprPressure = 0;
   exprSlide = 0;
+  /** The step sequencer's lane values this note carries (Step A, Step B): set when it starts. */
+  readonly lane = new Float32Array(STEP_LANES);
   /** Which voice group it belongs to: -1 the poly pool, 0..3 a part's own mono lane, 4 the patch's mono voice. */
   group = -1;
   /** Per-oscillator state of the part Tone filter (a one-pole low-pass), left and right. */
@@ -318,6 +321,8 @@ export class Voice {
     src[SRC.pressure] = Math.max(host.pressure, this.exprPressure);
     src[SRC.slide] = this.exprSlide;
     src[SRC.aux] = host.aux;
+    src[SRC.stepA] = this.lane[0];
+    src[SRC.stepB] = this.lane[1];
     src[SRC.x1] = host.xy[0];
     src[SRC.y1] = host.xy[1];
     src[SRC.x2] = host.xy[2];

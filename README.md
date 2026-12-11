@@ -28,7 +28,7 @@ the app's About screen)
   and a vowel Formant filter, with drive, key tracking and a dedicated envelope amount.
 - **4 DAHDSR envelopes** with curve and velocity, **4 LFOs** (7 shapes, tempo sync, delay,
   fade-in, retrigger or free-running).
-- **16-slot modulation matrix**: 27 sources (envelopes, LFOs, velocity, key, mod wheel, pitch
+- **16-slot modulation matrix**: 29 sources (envelopes, LFOs, velocity, key, mod wheel, pitch
   bend, pressure, slide, aux, two XY pads, four macro knobs, per-note random, alternate, gate…) to 42
   targets, each slot with a second "scaled by" source. Knobs show a teal ring for how far the
   matrix can move them (an upper bound: routes that cancel each other out still widen it).
@@ -40,7 +40,9 @@ the app's About screen)
 - **Up to 16 voices**, poly / mono / legato with glide, analog-style drift, an **arpeggiator**
   (up, down, up-down, random, as played, chord; swing, gate, octaves, latch) and a **step
   sequencer** (Seq mode plays the key you hold, transposed per step): up to 32 steps, each with
-  transpose, velocity, gate, chance to play, 1–4 repeats and ties; tap tempo. 41 **factory
+  transpose, velocity, gate, chance to play, 1–4 repeats and ties, plus two **modulation lanes**:
+  each step sets values (draw them across the steps) that reach the mod matrix as Step A and Step B,
+  to move a filter, a wavetable position, a level or pan from step to step; tap tempo. 41 **factory
   patterns** (basslines, riffs, arps, chord stabs, odd meters, Euclidean rhythms) apply to any
   sound, and a **pattern chain** plays up to eight of them in turn.
 - **Parts** (a closed section at the bottom of the Osc tab): put oscillators in Parts A–D to layer
@@ -51,7 +53,7 @@ the app's About screen)
   different parts playing different patterns.
 - **Effects**: distortion (5 types), chorus, phaser, tempo-synced ping-pong delay, reverb, 3-band
   EQ, compressor and an output limiter.
-- **115 factory presets** (and growing: packs of basses, leads, pads and keys, plucks and drums, and
+- **116 factory presets** (and growing: packs of basses, leads, pads and keys, plucks and drums, and
   a **Multis** section of multi-part ensemble patches, marked with a parts badge), tagged by character (Warm, Wide, Plucky…) with search, tag filters,
   favourites and a recent list, each trimmed to the same loudness (`npm run levels` re-trims after
   edits); presets can name their macros; user presets saved on the device, import/export as JSON, **share a sound as a link or QR code** (Presets → Share sound…: the sound

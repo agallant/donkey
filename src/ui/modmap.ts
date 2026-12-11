@@ -10,7 +10,7 @@ export interface ModRange {
   hi: number;
 }
 
-const BIPOLAR_ALWAYS = new Set<number>([SRC.key, SRC.bend, SRC.random, SRC.alternate]);
+const BIPOLAR_ALWAYS = new Set<number>([SRC.key, SRC.bend, SRC.random, SRC.alternate, SRC.stepA, SRC.stepB]);
 
 export class ModMap {
   private ranges = new Map<number, ModRange>();

@@ -806,9 +806,36 @@ a.btn {
   border-top: 2px solid var(--accent);
 }
 
-.step.rest .step-bar {
+.steps.drawing {
+  touch-action: none;
+}
+
+.step.lane .step-bar {
+  top: var(--lane-top);
+  bottom: var(--lane-bottom);
+  height: auto;
+  border-top: none;
+  background: var(--accent-2);
+  opacity: 0.55;
+}
+
+.step.lane::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  border-top: 1px solid var(--line);
+}
+
+.step.rest:not(.lane) .step-bar {
   background: none;
   border-top-color: var(--line);
+}
+
+/* A rest plays no note, so its lane value shows dimmed but still visible. */
+.step.rest.lane .step-bar {
+  opacity: 0.3;
 }
 
 .step.beyond {
