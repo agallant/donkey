@@ -28,11 +28,15 @@ export interface HeldNote {
   group: number;
   /** The key it plays for (see `Voice.key`). */
   key: number;
+  /** The step sequencer's lane values it started with (see `Voice.lane`), restored when the voice falls back to it. */
+  lane: number[];
 }
 
 export interface AllocHost extends VoiceHost {
   /** Gives a voice that just started (or moved to another key) its channel's and key's expression. */
   prime(v: Voice, channel: number, key: number): void;
+  /** Lane values (Step A, Step B) for a note starting now: the shared arp step's, else 0. */
+  readonly nextLane: Float32Array;
   /** A voice limit from overload protection (0 for none), applied on top of the patch's voice count. */
   readonly voiceCap: number;
 }
@@ -137,13 +141,14 @@ export class Allocator {
     voice.key = key;
     voice.group = POLY;
     this.host.prime(voice, channel, key);
+    voice.lane.set(this.host.nextLane);
   }
 
   private playMono(group: number, note: number, velocity: number, source: NoteSource, channel: number, mask: number, key: number): void {
     const p = this.host.params;
     const own = group === GLOBAL_MONO ? p[P.voiceMode] : p[P.part[group].voice] - 1;
     this.stack = this.stack.filter((h) => !(h.group === group && h.note === note && h.channel === channel && h.source === source));
-    this.stack.push({ note, velocity, partMask: mask, channel, source, group, key });
+    this.stack.push({ note, velocity, partMask: mask, channel, source, group, key, lane: Array.from(this.host.nextLane) });
     const v = this.groupVoice(group);
     const legato = own === 2 && v.active && v.gate && v.group === group;
     // One voice plays the key for every source: while the arp plays a key that is also held
@@ -158,6 +163,7 @@ export class Allocator {
     v.key = key;
     v.group = group;
     this.host.prime(v, channel, key);
+    v.lane.set(this.host.nextLane);
   }
 
   private steal(start: number, end: number): Voice {
@@ -231,20 +237,31 @@ export class Allocator {
     const same = (h: { source: NoteSource; note: number; channel: number }) => h.source === 'arp' && h.note === note && h.channel === channel;
     let velocity = -1;
     let key = note;
-    for (const h of this.stack) if (same(h)) [velocity, key] = [h.velocity, h.key];
-    for (const v of this.voices) if (v.gate && v.group === POLY && same(v)) [velocity, key] = [v.velocity, v.key];
+    let lane: ArrayLike<number> | undefined;
+    for (const h of this.stack) if (same(h)) [velocity, key, lane] = [h.velocity, h.key, h.lane];
+    for (const v of this.voices) if (v.gate && v.group === POLY && same(v)) [velocity, key, lane] = [v.velocity, v.key, v.lane];
     if (velocity < 0) return; // the arp isn't sounding this key
     if (group === POLY) {
       const v = this.voices.find((x) => x.gate && x.group === POLY && same(x) && this.sameSend(x.partMask, bit));
-      if (v) v.partMask |= bit;
-      else this.playPoly(note, velocity, 'arp', channel, bit, key);
-      return;
+      if (v) {
+        v.partMask |= bit;
+        return;
+      }
+    } else {
+      const entry = this.stack.find((h) => h.group === group && same(h));
+      if (entry) {
+        entry.partMask |= bit;
+        this.sync(group); // adds the part to the sounding voice
+        return;
+      }
     }
-    const entry = this.stack.find((h) => h.group === group && same(h));
-    if (entry) {
-      entry.partMask |= bit;
-      this.sync(group); // adds the part to the sounding voice
-    } else this.playMono(group, note, velocity, 'arp', channel, bit, key);
+    // A voice of its own for the part, with the lane values the arp's note started with.
+    const next = this.host.nextLane;
+    const was = Array.from(next);
+    if (lane) next.set(lane);
+    if (group === POLY) this.playPoly(note, velocity, 'arp', channel, bit, key);
+    else this.playMono(group, note, velocity, 'arp', channel, bit, key);
+    next.set(was);
   }
 
   /**
@@ -306,6 +323,8 @@ export class Allocator {
     // The voice plays for the top entry now: its source, and its key with that key's channel and
     // per-note expression (even on the same pitch, when another key's entry ended).
     v.source = top.source;
+    // ...and the lane values that entry started with.
+    v.lane.set(top.lane);
     if (moved || v.key !== top.key) {
       v.key = top.key;
       this.host.prime(v, top.channel, top.key);

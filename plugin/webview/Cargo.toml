@@ -1,0 +1,18 @@
+[package]
+name = "donkey-webview"
+description = "Donkey's interface in a WebKitGTK window placed in the host's window (Linux, opt-in)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Its own program, so the plugin never loads GTK into the host (GTK 3 in a GTK 2 host crashes, and
+# a host's own GTK main loop isn't ours to drive). Built only on Linux, and only on request
+# (it isn't a default member): it needs WebKitGTK 4.1's development files.
+[target.'cfg(target_os = "linux")'.dependencies]
+wry = "0.58"
+gtk = "0.19"
+gdkx11 = "0.19"
+# The WebKit view under wry's, for its web-process-terminated signal (the version wry uses).
+webkit2gtk = { version = "3.1", features = ["v2_38"] }
+x11rb = { version = "0.14", default-features = false }
