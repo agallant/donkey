@@ -39,7 +39,7 @@ the app's About screen)
   sequencer** (Seq mode plays the key you hold, transposed per step): up to 32 steps, each with
   transpose, velocity, gate, chance to play, 1–4 repeats and ties, plus two **modulation lanes**:
   each step sets values (draw them across the steps) that reach the mod matrix as Step A and Step B,
-  to move a filter, a wavetable or an effect from step to step; tap tempo. 41 **factory
+  to move a filter, a wavetable position, a level or pan from step to step; tap tempo. 41 **factory
   patterns** (basslines, riffs, arps, chord stabs, odd meters, Euclidean rhythms) apply to any
   sound, and a **pattern chain** plays up to eight of them in turn.
 - **Parts** (a closed section at the bottom of the Osc tab): put oscillators in Parts A–D to layer

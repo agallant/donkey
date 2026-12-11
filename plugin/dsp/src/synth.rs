@@ -739,6 +739,32 @@ mod tests {
         assert!(l.iter().chain(&r).all(|x| x.is_finite()));
     }
 
+    #[test]
+    fn a_note_keeps_its_lane_values_when_adopted_or_fallen_back_to() {
+        let lanes = |s: &Synth| s.alloc.voices.iter().find(|v| v.gate).map(|v| v.lane).unwrap();
+        // Mono: an arp note with a step's lanes, then a note played straight over it.
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.voice_mode, 1.0);
+        s.ctx.next_lane = [0.8, -0.5];
+        s.alloc.play(&mut s.ctx, 72, 1.0, Source::Arp, 0, 72, 1);
+        s.ctx.next_lane = [0.0; STEP_LANES];
+        assert_eq!(lanes(&s), [0.8, -0.5]);
+        s.alloc.play(&mut s.ctx, 60, 1.0, Source::Direct, 0, 60, 1);
+        assert_eq!(lanes(&s), [0.0, 0.0]);
+        // Letting go of it falls back to the arp note, with its lanes; a tie for another key keeps them.
+        s.alloc.stop(&mut s.ctx, 60, 0, Some(Source::Direct));
+        assert_eq!(lanes(&s), [0.8, -0.5]);
+        s.alloc.adopt(&mut s.ctx, 72, 0, Source::Arp, 60);
+        assert_eq!(lanes(&s), [0.8, -0.5]);
+        // Poly: adopting keeps them too.
+        let mut p = Synth::new(48_000.0, Rng::new(1));
+        p.ctx.next_lane = [0.3, 0.0];
+        p.alloc.play(&mut p.ctx, 72, 1.0, Source::Arp, 0, 72, 1);
+        p.ctx.next_lane = [0.0; STEP_LANES];
+        p.alloc.adopt(&mut p.ctx, 72, 0, Source::Arp, 60);
+        assert_eq!(lanes(&p), [0.3, 0.0]);
+    }
+
     fn sounding(s: &Synth) -> Vec<i32> {
         let mut v: Vec<i32> = s.alloc.voices.iter().filter(|v| v.active).map(|v| v.note).collect();
         v.sort();

@@ -116,7 +116,8 @@ export function stepsEditor(store: Store): HTMLElement {
     if (s !== selected) select(s);
   };
   grid.addEventListener('pointerdown', (e) => {
-    if (view === 'vel' || !e.isPrimary) return;
+    // One drawing gesture at a time (isPrimary is per pointer type: a touch and a mouse can both be primary).
+    if (view === 'vel' || !e.isPrimary || drawing !== -1) return;
     drawing = e.pointerId;
     grid.setPointerCapture(e.pointerId);
     store.beginDrag();
@@ -159,7 +160,7 @@ export function stepsEditor(store: Store): HTMLElement {
     h(
       'p',
       { class: 'hint' },
-      'Lanes A and B give each step a value of its own, from −100% to +100%: show a lane above and drag across the steps to draw it, or set it on the step. Notes a step plays carry its values as the sources Step A and Step B: route them in the Matrix to move a filter, a wavetable position, an effect or a mod amount from step to step.',
+      'Lanes A and B give each step a value of its own, from −100% to +100%: show a lane above and drag across the steps to draw it, or set it on the step. Notes a step plays carry its values as the sources Step A and Step B: route them in the Matrix to move a filter, a wavetable position, a level or pan, or (as Via) how much another route moves, from step to step.',
     ),
   );
 }

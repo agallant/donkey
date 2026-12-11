@@ -1,6 +1,6 @@
 //! Voice allocation (src/dsp/alloc.ts): which voice plays each note.
 
-use crate::generated::{MAX_VOICES, P, PART_COUNT};
+use crate::generated::{MAX_VOICES, P, PART_COUNT, STEP_LANES};
 use crate::lfo::Lfo;
 use crate::rng::Rng;
 use crate::voice::{key_pitch, Ctx, Source, Voice};
@@ -18,6 +18,8 @@ pub struct HeldNote {
     pub group: i32,
     /// The key it plays for (see `Voice::key`).
     pub key: i32,
+    /// The step sequencer's lane values it started with (see `Voice::lane`), restored when the voice falls back to it.
+    pub lane: [f32; STEP_LANES],
 }
 
 /// A key held directly (see `held_direct`).
@@ -37,7 +39,6 @@ pub fn prime(ctx: &Ctx, v: &mut Voice, channel: i32, key: i32) {
     v.expr_bend = e[0];
     v.expr_pressure = e[1];
     v.expr_slide = e[2];
-    v.lane = ctx.next_lane;
     let k = channel * 128 + key;
     if (0..ctx.key_expr.len() as i32).contains(&k) {
         let [b, p, s] = ctx.key_expr[k as usize];
@@ -175,13 +176,14 @@ impl Allocator {
         v.key = key;
         v.group = POLY;
         prime(ctx, v, channel, key);
+        v.lane = ctx.next_lane;
     }
 
     #[allow(clippy::too_many_arguments)]
     fn play_mono(&mut self, ctx: &mut Ctx, group: i32, note: i32, velocity: f64, source: Source, channel: i32, key: i32, mask: u32) {
         let own = if group == GLOBAL_MONO { ctx.p(P.voice_mode) } else { ctx.p(P.part[group as usize].voice) - 1.0 };
         self.stack.retain(|h| !(h.group == group && h.note == note && h.channel == channel && h.source == source));
-        self.stack.push(HeldNote { note, velocity, part_mask: mask, channel, source, group, key });
+        self.stack.push(HeldNote { note, velocity, part_mask: mask, channel, source, group, key, lane: ctx.next_lane });
         let vi = self.group_voice(ctx, group);
         let mut voice_mask = mask;
         for h in &self.stack {
@@ -201,6 +203,7 @@ impl Allocator {
         v.key = key;
         v.group = group;
         prime(ctx, v, channel, key);
+        v.lane = ctx.next_lane;
     }
 
     fn steal(&self, start: usize, end: usize) -> usize {
@@ -401,6 +404,8 @@ impl Allocator {
         // The voice plays for the top entry now: its source, and its key with that key's expression
         // (even on the same pitch, when another key's entry ended).
         v.source = top.source;
+        // ...and the lane values that entry started with.
+        v.lane = top.lane;
         if moved || v.key != top.key {
             v.key = top.key;
             prime(ctx, v, top.channel, top.key);

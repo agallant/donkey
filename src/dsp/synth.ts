@@ -64,7 +64,7 @@ export class Synth implements AllocHost {
   private keyExpr = new Map<number, Partial<Record<'bend' | 'pressure' | 'slide', number>>>();
   private arp: Arp;
   /** Lane values for the voice about to start: the shared arp's step's, else 0. */
-  private nextLane = new Float32Array(STEP_LANES);
+  readonly nextLane = new Float32Array(STEP_LANES);
   private arpSettings: ArpSettings = {
     mode: 0,
     beats: 0.25,
@@ -374,8 +374,6 @@ export class Synth implements AllocHost {
     v.exprBend = e.bend;
     v.exprPressure = e.pressure;
     v.exprSlide = e.slide;
-    v.lane[0] = this.nextLane[0];
-    v.lane[1] = this.nextLane[1];
     const k = this.keyExpr.get(channel * 128 + key);
     if (k?.bend !== undefined) v.exprBend = k.bend;
     if (k?.pressure !== undefined) v.exprPressure = k.pressure;
