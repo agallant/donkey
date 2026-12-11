@@ -61,7 +61,8 @@ the app's About screen)
   a **Multis** section of multi-part ensemble patches, marked with a parts badge), tagged by character (Warm, Wide, Plucky…) with search, tag filters,
   favourites and a recent list, each trimmed to the same loudness (`npm run levels` re-trims after
   edits); presets can name their macros; user presets saved on the device, import/export as JSON, **share a sound as a link or QR code** (Presets → Share sound…: the sound
-  travels inside the link, so whoever opens it hears it straight away), and a
+  travels inside the link, so whoever opens it hears it straight away; a Sample oscillator's recording
+  makes the link long, and one over about 3 seconds is too long for a link, so export that sound as a file), and a
   "surprise me" randomizer that stays musical: it can mutate the current sound by an amount you
   choose or roll a new one, limited to the oscillators, filters, envelopes, matrix, effects and/or the
   sequence (long-press the 🎲 for its settings).
