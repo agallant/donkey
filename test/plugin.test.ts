@@ -330,7 +330,9 @@ describe('saving files from the plugin', () => {
     fake.__DONKEY_PLUGIN__ = { version: 'test', ws: true } as never;
     delete fake.ipc;
     const { pluginSaves } = await import('../src/audio/plugin');
-    expect(pluginSaves()).toBe(false);
+    expect(pluginSaves('?k=abc')).toBe(false);
+    // The Linux window helper's page has no downloads either: the plugin saves the file.
+    expect(pluginSaves('?k=abc&in=window')).toBe(true);
   });
 });
 

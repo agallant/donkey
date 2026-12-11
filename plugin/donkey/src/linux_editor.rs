@@ -17,6 +17,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+/// Added to the page's address in the window helper: that page has no downloads, so it hands
+/// files to the plugin to save, as the macOS and Windows webviews do.
+const IN_WINDOW: &str = "in=window";
+
 /// The panel's size in the host's window.
 pub const SIZE: (u32, u32) = (440, 168);
 /// The window's size with the interface in it (as on macOS and Windows).
@@ -230,6 +234,7 @@ impl Drop for BrowserEditor {
 }
 
 /// Starts the server, if it isn't running; returns the page's address.
+
 fn serve(page: &Arc<Page>, server: &Mutex<Option<Server>>) -> Option<String> {
     let mut s = server.lock().ok()?;
     if s.is_none() {
@@ -363,7 +368,7 @@ fn show(parent: u32, page: &Arc<Page>, server: &Mutex<Option<Server>>, stop: &At
         }
         if page.embed_now() {
             let Some(url) = serve(page, server) else { return };
-            let Some(mut helper) = embed::Helper::start(parent, EMBEDDED_SIZE, &url) else {
+            let Some(mut helper) = embed::Helper::start(parent, EMBEDDED_SIZE, &format!("{url}&{IN_WINDOW}")) else {
                 nih_error!("Could not start the window helper: the interface opens in the browser.");
                 page.embedded.store(false, Ordering::Release);
                 continue;

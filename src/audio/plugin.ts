@@ -180,9 +180,11 @@ let saveId = 0;
  * True when a file has to be saved by the plugin: a webview (macOS, Windows) has no downloads of
  * its own. On Linux the page is in the user's browser, which downloads as usual.
  */
-export function pluginSaves(): boolean {
+export function pluginSaves(search: string = typeof location === 'undefined' ? '' : location.search): boolean {
   const info = pluginInfo();
-  return !!info && !info.ws;
+  // A browser tab downloads files itself; a webview (the plugin's window, including the Linux
+  // window helper, whose address says so) has no downloads.
+  return !!info && (!info.ws || new URLSearchParams(search).get('in') === 'window');
 }
 
 /** Has the plugin write a file into the Downloads folder; resolves with where it went. */
