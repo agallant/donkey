@@ -298,15 +298,15 @@ impl Allocator {
         let bit = 1u32 << q;
         let group = part_group(ctx, q);
         let same = |s: Source, n: i32, c: i32| s == Source::Arp && n == note && c == channel;
-        let (mut velocity, mut key) = (-1.0, note);
+        let (mut velocity, mut key, mut lane) = (-1.0, note, ctx.next_lane);
         for h in &self.stack {
             if same(h.source, h.note, h.channel) {
-                (velocity, key) = (h.velocity, h.key);
+                (velocity, key, lane) = (h.velocity, h.key, h.lane);
             }
         }
         for v in &self.voices {
             if v.gate && v.group == POLY && same(v.source, v.note, v.channel) {
-                (velocity, key) = (v.velocity, v.key);
+                (velocity, key, lane) = (v.velocity, v.key, v.lane);
             }
         }
         if velocity < 0.0 {
@@ -319,17 +319,21 @@ impl Allocator {
             });
             if let Some(i) = found {
                 self.voices[i].part_mask |= bit;
-            } else {
-                self.play_poly(ctx, note, velocity, Source::Arp, channel, key, bit);
+                return;
             }
-            return;
-        }
-        if let Some(e) = self.stack.iter_mut().find(|h| h.group == group && same(h.source, h.note, h.channel)) {
+        } else if let Some(e) = self.stack.iter_mut().find(|h| h.group == group && same(h.source, h.note, h.channel)) {
             e.part_mask |= bit;
             self.sync(ctx, group);
+            return;
+        }
+        // A voice of its own for the part, with the lane values the arp's note started with.
+        let was = std::mem::replace(&mut ctx.next_lane, lane);
+        if group == POLY {
+            self.play_poly(ctx, note, velocity, Source::Arp, channel, key, bit);
         } else {
             self.play_mono(ctx, group, note, velocity, Source::Arp, channel, key, bit);
         }
+        ctx.next_lane = was;
     }
 
     pub fn shrink(&mut self, ctx: &Ctx) {

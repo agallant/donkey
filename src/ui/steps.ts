@@ -105,20 +105,37 @@ export function stepsEditor(store: Store): HTMLElement {
 
   // In a lane view, dragging across the steps draws their values: top +100%, middle 0, bottom −100%.
   let drawing = -1;
+  // The lane a stroke draws is the one shown when it began, and the step it last wrote, so a fast
+  // stroke fills the steps it skipped between two pointer events.
+  let drawLane: 'la' | 'lb' = 'la';
+  let last = -1;
+  let lastValue = 0;
+  const write = (s: number, v: number) => {
+    // Near the middle snaps to zero, so a lane is easy to clear.
+    if (!cells[s].hidden) store.set(ids(s)[drawLane], Math.abs(v) < 0.06 ? 0 : Math.round(v * 100) / 100);
+  };
   const drawAt = (e: PointerEvent) => {
     const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('.step');
     const s = el ? cells.indexOf(el as HTMLButtonElement) : -1;
     if (s < 0 || cells[s].hidden) return;
     const r = cells[s].getBoundingClientRect();
     const v = Math.max(-1, Math.min(1, 1 - (2 * (e.clientY - r.top)) / r.height));
-    // Near the middle snaps to zero, so a lane is easy to clear.
-    store.set(ids(s)[view === 'lb' ? 'lb' : 'la'], Math.abs(v) < 0.06 ? 0 : Math.round(v * 100) / 100);
+    if (last >= 0 && Math.abs(s - last) > 1) {
+      const dir = Math.sign(s - last);
+      for (let i = last + dir; i !== s; i += dir) write(i, lastValue + ((v - lastValue) * (i - last)) / (s - last));
+    }
+    write(s, v);
+    last = s;
+    lastValue = v;
     if (s !== selected) select(s);
   };
   grid.addEventListener('pointerdown', (e) => {
-    // One drawing gesture at a time (isPrimary is per pointer type: a touch and a mouse can both be primary).
-    if (view === 'vel' || !e.isPrimary || drawing !== -1) return;
+    // One drawing gesture at a time (isPrimary is per pointer type: a touch and a mouse can both be
+    // primary), and only with the main button: a right-click opens the context menu, not a stroke.
+    if (view === 'vel' || !e.isPrimary || e.button !== 0 || drawing !== -1) return;
     drawing = e.pointerId;
+    drawLane = view === 'lb' ? 'lb' : 'la';
+    last = -1;
     grid.setPointerCapture(e.pointerId);
     store.beginDrag();
     drawAt(e);

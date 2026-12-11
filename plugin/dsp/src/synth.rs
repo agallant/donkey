@@ -765,6 +765,21 @@ mod tests {
         assert_eq!(lanes(&p), [0.3, 0.0]);
     }
 
+    #[test]
+    fn a_part_joining_an_arp_note_on_its_own_voice_gets_its_lanes() {
+        // Part B on another FX Send (a pool voice of its own), then on a mono lane of its own.
+        for (param, value) in [(P.part[1].fx, 0.0), (P.part[1].voice, 2.0)] {
+            let mut s = Synth::new(48_000.0, Rng::new(1));
+            s.set_param(param, value);
+            s.ctx.next_lane = [0.8, -0.5];
+            s.alloc.play(&mut s.ctx, 60, 1.0, Source::Arp, 0, 60, 1);
+            s.ctx.next_lane = [0.0; STEP_LANES];
+            s.alloc.join_shared(&mut s.ctx, 60, 0, 1);
+            let lanes: Vec<_> = s.alloc.voices.iter().filter(|v| v.gate).map(|v| v.lane).collect();
+            assert_eq!(lanes, [[0.8, -0.5]; 2]);
+        }
+    }
+
     fn sounding(s: &Synth) -> Vec<i32> {
         let mut v: Vec<i32> = s.alloc.voices.iter().filter(|v| v.active).map(|v| v.note).collect();
         v.sort();

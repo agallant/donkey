@@ -137,6 +137,21 @@ describe('Synth', () => {
     expect(Array.from(p.voices.find((x) => x.gate)!.lane).map((x) => Math.round(x * 100) / 100)).toEqual([0.3, 0]);
   });
 
+  it('gives a part joining an arp note on a voice of its own that note’s lane values', () => {
+    const round = (v: { lane: Float32Array }) => Array.from(v.lane).map((x) => Math.round(x * 100) / 100);
+    // Part B on another FX Send (a pool voice of its own), then on a mono lane of its own.
+    for (const extra of [{ 'part2.fx': 0 }, { 'part2.voice': 2 }] as Record<string, number>[]) {
+      const s = makeSynth(extra);
+      s.nextLane.set([0.8, -0.5]);
+      s.alloc.play(60, 1, 'arp', 0, 1, 60);
+      s.nextLane.fill(0);
+      s.alloc.joinShared(60, 0, 1);
+      const joined = s.voices.filter((v) => v.gate);
+      expect(joined.length).toBe(2);
+      for (const v of joined) expect(round(v)).toEqual([0.8, -0.5]);
+    }
+  });
+
   it('gives even very short arp gates a chance to sound', () => {
     const s = makeSynth({ 'arp.mode': 1, 'global.tempo': 240, 'arp.rate': 15, 'arp.gate': 0.05, 'arp.swing': 0.75 });
     s.noteOn(60, 1);

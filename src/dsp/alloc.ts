@@ -237,20 +237,31 @@ export class Allocator {
     const same = (h: { source: NoteSource; note: number; channel: number }) => h.source === 'arp' && h.note === note && h.channel === channel;
     let velocity = -1;
     let key = note;
-    for (const h of this.stack) if (same(h)) [velocity, key] = [h.velocity, h.key];
-    for (const v of this.voices) if (v.gate && v.group === POLY && same(v)) [velocity, key] = [v.velocity, v.key];
+    let lane: ArrayLike<number> | undefined;
+    for (const h of this.stack) if (same(h)) [velocity, key, lane] = [h.velocity, h.key, h.lane];
+    for (const v of this.voices) if (v.gate && v.group === POLY && same(v)) [velocity, key, lane] = [v.velocity, v.key, v.lane];
     if (velocity < 0) return; // the arp isn't sounding this key
     if (group === POLY) {
       const v = this.voices.find((x) => x.gate && x.group === POLY && same(x) && this.sameSend(x.partMask, bit));
-      if (v) v.partMask |= bit;
-      else this.playPoly(note, velocity, 'arp', channel, bit, key);
-      return;
+      if (v) {
+        v.partMask |= bit;
+        return;
+      }
+    } else {
+      const entry = this.stack.find((h) => h.group === group && same(h));
+      if (entry) {
+        entry.partMask |= bit;
+        this.sync(group); // adds the part to the sounding voice
+        return;
+      }
     }
-    const entry = this.stack.find((h) => h.group === group && same(h));
-    if (entry) {
-      entry.partMask |= bit;
-      this.sync(group); // adds the part to the sounding voice
-    } else this.playMono(group, note, velocity, 'arp', channel, bit, key);
+    // A voice of its own for the part, with the lane values the arp's note started with.
+    const next = this.host.nextLane;
+    const was = Array.from(next);
+    if (lane) next.set(lane);
+    if (group === POLY) this.playPoly(note, velocity, 'arp', channel, bit, key);
+    else this.playMono(group, note, velocity, 'arp', channel, bit, key);
+    next.set(was);
   }
 
   /**
