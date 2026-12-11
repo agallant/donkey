@@ -120,7 +120,9 @@ export function stepsEditor(store: Store): HTMLElement {
     if (s < 0 || cells[s].hidden) return;
     const r = cells[s].getBoundingClientRect();
     const v = Math.max(-1, Math.min(1, 1 - (2 * (e.clientY - r.top)) / r.height));
-    if (last >= 0 && Math.abs(s - last) > 1) {
+    // Only along a row: where the grid wraps (8 columns on a phone), a drag down to the next row
+    // never crosses the steps between the two indices.
+    if (last >= 0 && Math.abs(s - last) > 1 && Math.abs(cells[last].getBoundingClientRect().top - r.top) < r.height / 2) {
       const dir = Math.sign(s - last);
       for (let i = last + dir; i !== s; i += dir) write(i, lastValue + ((v - lastValue) * (i - last)) / (s - last));
     }
