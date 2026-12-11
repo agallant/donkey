@@ -51,6 +51,8 @@ const PREFS_KEY = 'donkey.v1.ui';
 export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null): void {
   const prefs: UiPrefs = storage.get<UiPrefs>(PREFS_KEY) ?? {};
   const savePrefs = () => storage.set(PREFS_KEY, prefs);
+  // Read before the shared-sound handler below takes the sound out of the address.
+  const openedFromLink = !pluginInit && soundInHash(location.hash) !== null;
   const pickScope = (m: 'wave' | 'spectrum') => {
     setScopeMode(m);
     prefs.scope = m;
@@ -701,7 +703,8 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     aboutDialog.close();
     tour.start();
   });
-  if (!prefs.toured) tour.start();
+  // Someone arriving through a shared link came to hear that sound: the tour waits for their next visit.
+  if (!prefs.toured && !openedFromLink) tour.start();
 
   // Stop sound and save battery when the app is hidden; resume on return. (The plugin keeps
   // playing what the host sends with its window closed.)
