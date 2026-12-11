@@ -105,31 +105,32 @@ export function stepsEditor(store: Store): HTMLElement {
 
   // In a lane view, dragging across the steps draws their values: top +100%, middle 0, bottom −100%.
   let drawing = -1;
-  // The lane a stroke draws is the one shown when it began, and the step it last wrote, so a fast
-  // stroke fills the steps it skipped between two pointer events.
+  // The lane a stroke draws is the one shown when it began. Between two pointer events the stroke
+  // is traced along the straight line it moved, so a fast stroke writes every step it crossed (across
+  // a row, a wrap or diagonally) and none it went around, outside the grid or between cells.
   let drawLane: 'la' | 'lb' = 'la';
-  let last = -1;
-  let lastValue = 0;
-  const write = (s: number, v: number) => {
-    // Near the middle snaps to zero, so a lane is easy to clear.
-    if (!cells[s].hidden) store.set(ids(s)[drawLane], Math.abs(v) < 0.06 ? 0 : Math.round(v * 100) / 100);
-  };
-  const drawAt = (e: PointerEvent) => {
-    const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('.step');
+  let lastX = NaN;
+  let lastY = NaN;
+  const drawPoint = (x: number, y: number) => {
+    const el = document.elementFromPoint(x, y)?.closest('.step');
     const s = el ? cells.indexOf(el as HTMLButtonElement) : -1;
     if (s < 0 || cells[s].hidden) return;
     const r = cells[s].getBoundingClientRect();
-    const v = Math.max(-1, Math.min(1, 1 - (2 * (e.clientY - r.top)) / r.height));
-    // Only along a row: where the grid wraps (8 columns on a phone), a drag down to the next row
-    // never crosses the steps between the two indices.
-    if (last >= 0 && Math.abs(s - last) > 1 && Math.abs(cells[last].getBoundingClientRect().top - r.top) < r.height / 2) {
-      const dir = Math.sign(s - last);
-      for (let i = last + dir; i !== s; i += dir) write(i, lastValue + ((v - lastValue) * (i - last)) / (s - last));
-    }
-    write(s, v);
-    last = s;
-    lastValue = v;
+    const v = Math.max(-1, Math.min(1, 1 - (2 * (y - r.top)) / r.height));
+    // Near the middle snaps to zero, so a lane is easy to clear.
+    store.set(ids(s)[drawLane], Math.abs(v) < 0.06 ? 0 : Math.round(v * 100) / 100);
     if (s !== selected) select(s);
+  };
+  const drawAt = (e: PointerEvent) => {
+    const [x, y] = [e.clientX, e.clientY];
+    if (Number.isFinite(lastX)) {
+      // A point every few pixels: finer than any cell, so none the line crosses is missed.
+      const n = Math.min(200, Math.ceil(Math.hypot(x - lastX, y - lastY) / 4));
+      for (let i = 1; i < n; i++) drawPoint(lastX + ((x - lastX) * i) / n, lastY + ((y - lastY) * i) / n);
+    }
+    drawPoint(x, y);
+    lastX = x;
+    lastY = y;
   };
   grid.addEventListener('pointerdown', (e) => {
     // One drawing gesture at a time (isPrimary is per pointer type: a touch and a mouse can both be
@@ -137,7 +138,7 @@ export function stepsEditor(store: Store): HTMLElement {
     if (view === 'vel' || !e.isPrimary || e.button !== 0 || drawing !== -1) return;
     drawing = e.pointerId;
     drawLane = view === 'lb' ? 'lb' : 'la';
-    last = -1;
+    lastX = lastY = NaN;
     grid.setPointerCapture(e.pointerId);
     store.beginDrag();
     drawAt(e);
