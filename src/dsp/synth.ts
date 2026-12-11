@@ -530,6 +530,17 @@ export class Synth implements AllocHost {
    * pattern; a fresh synth (or one that isn't playing) gives the same result as playing it.
    */
   recordArp(keys: readonly number[], seconds: number, velocity = 0.8): PlayedNote[] {
+    const run = this.recordArpSteps(keys, seconds, velocity);
+    let r = run.next();
+    while (!r.done) r = run.next();
+    return r.value;
+  }
+
+  /**
+   * `recordArp` in slices: yields how far through it is (0..1) every so often, so a long export can
+   * let the page draw between slices. Returns the notes.
+   */
+  *recordArpSteps(keys: readonly number[], seconds: number, velocity = 0.8): Generator<number, PlayedNote[], void> {
     const played: PlayedNote[] = [];
     const sounding = new Map<number, PlayedNote>();
     let t = 0;
@@ -557,7 +568,8 @@ export class Synth implements AllocHost {
     // Small steps keep the timing to a fraction of a MIDI tick.
     const step = 16;
     const total = Math.round(seconds * this.sr);
-    for (let at = 0; at < total; at += step) {
+    for (let at = 0, i = 0; at < total; at += step, i++) {
+      if (i > 0 && i % 1024 === 0) yield at / total;
       t = at / this.sr;
       this.fillArp();
       arp.process(Math.min(step, total - at), this.sr, this.arpSettings, out);

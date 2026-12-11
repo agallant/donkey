@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { PPQ, midiFile } from '../src/dsp/midifile';
 import { CHAIN_PATTERNS, DIVISIONS, defaultValues, pi } from '../src/dsp/params';
 import { patternData } from '../src/dsp/patterns';
-import { defaultBars, exportPattern, passBeats } from '../src/ui/midiexport';
+import { ArpMode } from '../src/dsp/arp';
+import { defaultBars, exportPattern, exportPatternSteps, passBeats } from '../src/ui/midiexport';
 import { seededRandom } from './helpers';
 
 /** Reads a format 0 file back: tempo, and notes as [note, velocity 1..127, start tick, end tick]. */
-function readMidi(b: Uint8Array): { tempo: number; ppq: number; notes: [number, number, number, number][] } {
+function readMidi(b: Uint8Array): { tempo: number; ppq: number; title: string; endTick: number; notes: [number, number, number, number][] } {
   const str = (at: number, n: number) => String.fromCharCode(...b.subarray(at, at + n));
   const u32 = (at: number) => ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0;
   expect(str(0, 4)).toBe('MThd');
@@ -20,6 +21,8 @@ function readMidi(b: Uint8Array): { tempo: number; ppq: number; notes: [number, 
   let at = 22;
   let tick = 0;
   let tempo = 0;
+  let title = '';
+  let endTick = -1;
   const open = new Map<number, [number, number]>();
   const notes: [number, number, number, number][] = [];
   const vlq = () => {
@@ -38,7 +41,11 @@ function readMidi(b: Uint8Array): { tempo: number; ppq: number; notes: [number, 
       const len = vlq();
       if (type === 0x51) tempo = 60_000_000 / ((b[at] << 16) | (b[at + 1] << 8) | b[at + 2]);
       at += len;
-      if (type === 0x2f) expect(at).toBe(end);
+      if (type === 0x03) title = new TextDecoder('utf-8', { fatal: true }).decode(b.subarray(at - len, at));
+      if (type === 0x2f) {
+        expect(at).toBe(end);
+        endTick = tick;
+      }
     } else if ((st & 0xf0) === 0x90) {
       open.set(b[at], [b[at + 1], tick]);
       at += 2;
@@ -51,7 +58,8 @@ function readMidi(b: Uint8Array): { tempo: number; ppq: number; notes: [number, 
     } else throw new Error(`unexpected status ${st}`);
   }
   expect(open.size).toBe(0);
-  return { tempo, ppq, notes: notes.sort((x, y) => x[2] - y[2] || x[0] - y[0]) };
+  expect(endTick).toBeGreaterThanOrEqual(0);
+  return { tempo, ppq, title, endTick, notes: notes.sort((x, y) => x[2] - y[2] || x[0] - y[0]) };
 }
 
 const patch = (over: Record<string, number>) => {
@@ -118,5 +126,53 @@ describe('MIDI export', () => {
     const pat = patternData(name)!;
     const chained = patch({ 'arp.steps': 16, 'arp.rate': sixteenth, 'arp.chain.on': 1, 'arp.chain.len': 2, 'arp.chain.s1.pat': 0, 'arp.chain.s1.rep': 2, 'arp.chain.s2.pat': 1, 'arp.chain.s2.rep': 1 });
     expect(passBeats(chained)).toBeCloseTo(2 * 4 + pat.steps * pat.beats);
+  });
+
+  it('cuts a long name at a character boundary, so the title stays valid UTF-8', () => {
+    const { title } = readMidi(midiFile([], 120, '界'.repeat(43))); // 129 bytes
+    expect(title).toBe('界'.repeat(42));
+    expect(readMidi(midiFile([], 120, 'Arp Machine')).title).toBe('Arp Machine');
+  });
+
+  it('ends the track at the length asked for, even when the pattern ends in rests', () => {
+    const seq = patch({ 'arp.mode': ArpMode.seq, 'global.tempo': 120, 'arp.steps': 16, 'arp.rate': DIVISIONS.findIndex((d) => d[0] === '1/16') });
+    for (let i = 2; i <= 16; i++) seq[pi(`arp.s${i}.on`)] = 0;
+    const one = readMidi(exportPattern(seq, [60], 1, 'sparse', seededRandom(1)));
+    expect(one.notes.length).toBeGreaterThan(0);
+    expect(one.endTick).toBe(4 * PPQ);
+    for (let i = 1; i <= 16; i++) seq[pi(`arp.s${i}.on`)] = 0;
+    const silent = readMidi(exportPattern(seq, [60], 2, 'silent', seededRandom(1)));
+    expect(silent.notes).toEqual([]);
+    expect(silent.endTick).toBe(8 * PPQ);
+    // A note that rings past the end still closes before the track does.
+    expect(readMidi(midiFile([{ note: 60, velocity: 1, start: 0, end: 3 }], 120, 'long', 0, 1)).endTick).toBe(6 * PPQ);
+  });
+
+  it('counts swing in the length of a pass with an odd number of steps', () => {
+    const whole = DIVISIONS.findIndex((d) => d[0] === '1/1');
+    const beats = DIVISIONS[whole][1];
+    // One step: the first is the long one of the swung pair.
+    expect(passBeats(patch({ 'arp.steps': 1, 'arp.rate': whole, 'arp.swing': 0.75 }))).toBeCloseTo(beats * 1.75);
+    expect(defaultBars(patch({ 'arp.steps': 1, 'arp.rate': whole, 'arp.swing': 0.75 }))).toBe(2);
+    expect(defaultBars(patch({ 'arp.steps': 1, 'arp.rate': whole, 'arp.swing': 0 }))).toBe(1);
+    // Three steps: long, short, long.
+    expect(passBeats(patch({ 'arp.steps': 3, 'arp.rate': whole, 'arp.swing': 0.5 }))).toBeCloseTo(beats * 3.5);
+  });
+
+  it('makes the same file in slices as in one go', () => {
+    const up = patch({ 'arp.mode': 1, 'arp.steps': 16 });
+    const run = exportPatternSteps(up, [60, 63, 67], 4, 'sliced', seededRandom(7));
+    let r = run.next();
+    let slices = 0;
+    let last = 0;
+    while (!r.done) {
+      expect(r.value).toBeGreaterThanOrEqual(last);
+      expect(r.value).toBeLessThan(1);
+      last = r.value;
+      slices++;
+      r = run.next();
+    }
+    expect(slices).toBeGreaterThan(1);
+    expect(Array.from(r.value)).toEqual(Array.from(exportPattern(up, [60, 63, 67], 4, 'sliced', seededRandom(7))));
   });
 });

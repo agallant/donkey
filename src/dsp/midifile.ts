@@ -22,11 +22,25 @@ function vlq(n: number): number[] {
 
 const text = (s: string) => Array.from(new TextEncoder().encode(s));
 
+/** `s` as UTF-8, cut to at most `max` bytes at a character boundary (a meta event's length is one byte here). */
+function textUpTo(s: string, max: number): number[] {
+  const enc = new TextEncoder();
+  const out: number[] = [];
+  for (const ch of s) {
+    const b = enc.encode(ch);
+    if (out.length + b.length > max) break;
+    out.push(...b);
+  }
+  return out;
+}
+
 /**
  * The notes as a format 0 MIDI file at `tempo` (beats per minute) in 4/4, on `channel` (0..15).
  * Times are rounded to the nearest tick; a note at least one tick long always keeps a tick.
+ * `length` (seconds) is where the track ends, so a DAW imports the whole span even when it ends in
+ * silence; the track never ends before its last note does.
  */
-export function midiFile(notes: readonly PlayedNote[], tempo: number, name = 'Donkey pattern', channel = 0): Uint8Array {
+export function midiFile(notes: readonly PlayedNote[], tempo: number, name = 'Donkey pattern', channel = 0, length = 0): Uint8Array {
   const ticksPerSecond = (PPQ * tempo) / 60;
   const ch = Math.max(0, Math.min(15, Math.floor(channel)));
   // Events as [tick, order, bytes]: at the same tick, note-offs go before note-ons, so a repeated
@@ -41,7 +55,7 @@ export function midiFile(notes: readonly PlayedNote[], tempo: number, name = 'Do
   }
   events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const usPerBeat = Math.round(60_000_000 / tempo);
-  const title = text(name).slice(0, 127);
+  const title = textUpTo(name, 127);
   const track: number[] = [
     // Track name, tempo and time signature (4/4, 24 clocks per click, 8 32nds per quarter).
     0, 0xff, 0x03, title.length, ...title,
@@ -53,7 +67,7 @@ export function midiFile(notes: readonly PlayedNote[], tempo: number, name = 'Do
     track.push(...vlq(tick - at), ...bytes);
     at = tick;
   }
-  track.push(0, 0xff, 0x2f, 0);
+  track.push(...vlq(Math.max(0, Math.round(length * ticksPerSecond) - at)), 0xff, 0x2f, 0);
   const u32 = (n: number) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
   const header = [...text('MThd'), ...u32(6), 0, 0, 0, 1, (PPQ >> 8) & 0xff, PPQ & 0xff];
   return Uint8Array.from([...header, ...text('MTrk'), ...u32(track.length), ...track]);
