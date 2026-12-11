@@ -28,18 +28,24 @@ the app's About screen)
   and a vowel Formant filter, with drive, key tracking and a dedicated envelope amount.
 - **4 DAHDSR envelopes** with curve and velocity, **4 LFOs** (7 shapes, tempo sync, delay,
   fade-in, retrigger or free-running).
-- **16-slot modulation matrix**: 27 sources (envelopes, LFOs, velocity, key, mod wheel, pitch
+- **16-slot modulation matrix**: 29 sources (envelopes, LFOs, velocity, key, mod wheel, pitch
   bend, pressure, slide, aux, two XY pads, four macro knobs, per-note random, alternate, gate…) to 42
   targets, each slot with a second "scaled by" source. Knobs show a teal ring for how far the
   matrix can move them (an upper bound: routes that cancel each other out still widen it).
+- **Live visuals**: the FX tab shows the output as a waveform or a spectrum (so does the small
+  display in the header on wider screens; tap it to switch), and while a note plays, every knob the
+  matrix moves shows a dot on its teal ring where the modulation has it right now.
 - **Filter response graph** showing both filters and their combination as routed, and
   **undo / redo** for every edit and preset change (↶ ↷, or Ctrl/⌘+Z and Ctrl/⌘+Shift+Z).
 - **Up to 16 voices**, poly / mono / legato with glide, analog-style drift, an **arpeggiator**
   (up, down, up-down, random, as played, chord; swing, gate, octaves, latch) and a **step
   sequencer** (Seq mode plays the key you hold, transposed per step): up to 32 steps, each with
-  transpose, velocity, gate, chance to play, 1–4 repeats and ties; tap tempo. 41 **factory
+  transpose, velocity, gate, chance to play, 1–4 repeats and ties, plus two **modulation lanes**:
+  each step sets values (draw them across the steps) that reach the mod matrix as Step A and Step B,
+  to move a filter, a wavetable position, a level or pan from step to step; tap tempo. 41 **factory
   patterns** (basslines, riffs, arps, chord stabs, odd meters, Euclidean rhythms) apply to any
   sound, and a **pattern chain** plays up to eight of them in turn.
+  **Export MIDI** (Pattern → MIDI…) saves what the arp or sequencer plays as a MIDI file for a DAW.
 - **Parts** (a closed section at the bottom of the Osc tab): put oscillators in Parts A–D to layer
   sounds or split the keyboard, each with level, pan, key range, MIDI channel, an optional own
   envelope, voice mode (poly, mono or legato per part), Tone, an **FX Send** (keep a bass dry
@@ -48,10 +54,11 @@ the app's About screen)
   different parts playing different patterns.
 - **Effects**: distortion (5 types), chorus, phaser, tempo-synced ping-pong delay, reverb, 3-band
   EQ, compressor and an output limiter.
-- **115 factory presets** (and growing: packs of basses, leads, pads and keys, plucks and drums, and
+- **116 factory presets** (and growing: packs of basses, leads, pads and keys, plucks and drums, and
   a **Multis** section of multi-part ensemble patches, marked with a parts badge), tagged by character (Warm, Wide, Plucky…) with search, tag filters,
   favourites and a recent list, each trimmed to the same loudness (`npm run levels` re-trims after
-  edits); presets can name their macros; user presets saved on the device, import/export as JSON, and a
+  edits); presets can name their macros; user presets saved on the device, import/export as JSON, **share a sound as a link or QR code** (Presets → Share sound…: the sound
+  travels inside the link, so whoever opens it hears it straight away), and a
   "surprise me" randomizer that stays musical: it can mutate the current sound by an amount you
   choose or roll a new one, limited to the oscillators, filters, envelopes, matrix, effects and/or the
   sequence (long-press the 🎲 for its settings).
@@ -101,7 +108,8 @@ Intel, macOS 11 or later with Safari 15.4 or later), Windows 10 or later, or Lin
   window needs the WebView2 Runtime, which up-to-date Windows includes.
 - **Linux:** VST3 and CLAP. The interface opens in your web browser: opening Donkey's window in
   the DAW opens a tab with the full app, which works while that window is open. The window keeps
-  a button to open the tab again.
+  a button to open the tab again and, where WebKitGTK 4.1 is installed, one to show the interface
+  in the window itself instead.
 
 Every setting is a host parameter you can automate, and patches load and save with the project.
 

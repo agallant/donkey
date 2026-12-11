@@ -28,6 +28,10 @@ pub trait Handler: Send + Sync + 'static {
     fn message(&self, text: &str) -> Vec<String>;
     /// The page has gone: closed (`replaced` false: no page now), or replaced by a newer one.
     fn closed(&self, replaced: bool);
+    /// What the page is told about the plugin before any of its code runs (a JSON object).
+    fn info(&self) -> String {
+        "{}".into()
+    }
 }
 
 /// The ports tried first, in order: the same one each time keeps the browser's storage (presets
@@ -198,8 +202,8 @@ fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &[u8]) {
 }
 
 /// The page, told it's inside the plugin before any of the app's code runs.
-fn index(body: &[u8]) -> Vec<u8> {
-    let script = format!("<script>window.__DONKEY_PLUGIN__={{version:{:?},ws:true}};</script>", env!("CARGO_PKG_VERSION"));
+fn index(body: &[u8], info: &str) -> Vec<u8> {
+    let script = format!("<script>window.__DONKEY_PLUGIN__=Object.assign({info},{{version:{:?},ws:true}});</script>", env!("CARGO_PKG_VERSION"));
     let text = String::from_utf8_lossy(body);
     match text.find("<head>") {
         Some(i) => format!("{}{}{}", &text[..i + 6], script, &text[i + 6..]).into_bytes(),
@@ -248,7 +252,7 @@ fn connection(mut stream: TcpStream, peer: SocketAddr, s: &Arc<Shared>) {
         return;
     }
     match ui_assets::find(path) {
-        Some((body, kind)) if path == "/" || path == "/index.html" => respond(&mut stream, "200 OK", kind, &index(body)),
+        Some((body, kind)) if path == "/" || path == "/index.html" => respond(&mut stream, "200 OK", kind, &index(body, &s.handler.info())),
         Some((body, kind)) => respond(&mut stream, "200 OK", kind, body),
         None => respond(&mut stream, "404 Not Found", "text/plain", b""),
     }
@@ -430,4 +434,5 @@ mod tests {
         assert!(open(&server, &token, &origin).is_ok());
     }
 }
+
 

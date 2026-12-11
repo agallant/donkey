@@ -402,8 +402,10 @@ export function matrixView(store: Store): HTMLElement {
   );
 }
 
-export function fxView(store: Store): HTMLElement {
+export function fxView(store: Store, output?: { canvas: HTMLElement; modes: HTMLElement }): HTMLElement {
   const wrap = h('div', { class: 'panels' });
+  // What comes out, after every effect (in the browser, which has the audio to look at).
+  if (output) wrap.append(panel('Output', { className: 'web-only', headerExtra: [output.modes] }, h('div', { class: 'panel-body' }, h('div', { class: 'output-view' }, output.canvas))));
   const fx = (title: string, key: string, ...rows: Node[]) => {
     const p = panel(title, { headerExtra: [toggle(store, `fx.${key}.on`, { group: title })] }, h('div', { class: 'panel-body' }, ...rows));
     store.watch(pi(`fx.${key}.on`), (v) => p.classList.toggle('is-off', v < 0.5));
@@ -439,7 +441,7 @@ export function fxView(store: Store): HTMLElement {
   return wrap;
 }
 
-export function playView(store: Store, xyPads: HTMLElement, openPatterns: () => void = () => undefined): HTMLElement {
+export function playView(store: Store, xyPads: HTMLElement, openPatterns: () => void = () => undefined, openMidi: () => void = () => undefined): HTMLElement {
   const wrap = h('div', { class: 'panels' });
   const g = 'Voice';
   wrap.append(
@@ -471,7 +473,7 @@ export function playView(store: Store, xyPads: HTMLElement, openPatterns: () => 
   wrap.append(
     panel(
       'Pattern',
-      { headerExtra: [h('button', { type: 'button', class: 'btn', onclick: openPatterns }, 'Patterns…')] },
+      { headerExtra: [h('button', { type: 'button', class: 'btn', onclick: openMidi }, 'MIDI…'), h('button', { type: 'button', class: 'btn', onclick: openPatterns }, 'Patterns…')] },
       stepsEditor(store),
     ),
   );

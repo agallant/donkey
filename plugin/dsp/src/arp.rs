@@ -67,6 +67,8 @@ pub trait ArpHost {
     fn adopt(&mut self, _note: i32, _channel: i32, _key: i32) {}
     /// A new pass through the pattern is about to start (`first` for the first after starting).
     fn on_cycle(&mut self, _first: bool, _s: &mut ArpSettings) {}
+    /// The pattern step whose notes start next (and their ratchet repeats).
+    fn step(&mut self, _ps: usize) {}
     fn rng(&mut self) -> &mut Rng;
 }
 
@@ -346,6 +348,7 @@ impl Arp {
     /// Plays the next pattern step. Returns whether it played anything.
     fn fire(&mut self, s: &ArpSettings, out: &mut dyn ArpHost) -> bool {
         let ps = self.pos % s.steps.max(1);
+        out.step(ps);
         self.pos = ps + 1;
         self.step += 1;
         let was_tied = self.tied;

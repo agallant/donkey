@@ -90,6 +90,68 @@ describe('Synth', () => {
     expect(onsets.length).toBe(Math.ceil(0.8 / 0.125));
   });
 
+  it('gives the notes each step plays that step’s lane values, ratchets included', () => {
+    const s = makeSynth({
+      'arp.mode': 7, 'global.tempo': 120, 'arp.rate': 12, 'arp.steps': 4,
+      'arp.s1.la': 0.5, 'arp.s1.lb': -1, 'arp.s2.la': -0.25, 'arp.s3.rat': 2, 'arp.s3.la': 1, 'arp.s4.on': 0, 'arp.s4.la': 0.9,
+    });
+    const seen: string[] = [];
+    let prev = '';
+    s.noteOn(60, 1);
+    render(s, 0.6, () => {
+      const v = s.voices.find((x) => x.gate);
+      const now = v ? `${v.lane[0]},${v.lane[1]}` : '';
+      if (now && now !== prev) seen.push(now);
+      prev = now;
+    });
+    // Step 3 ratchets: both repeats carry its value; step 4 is a rest, so its value never sounds.
+    expect(seen.slice(0, 5)).toEqual(['0.5,-1', '-0.25,0', '1,0', '1,0', '0.5,-1']);
+    // A note played straight (no arp) carries none.
+    const d = makeSynth({ 'arp.s1.la': 0.5 });
+    d.noteOn(60, 1);
+    render(d, 0.05);
+    expect(Array.from(d.voices.find((x) => x.gate)!.lane)).toEqual([0, 0]);
+  });
+
+  it('keeps a note’s lane values when it is adopted for another key or a mono voice falls back to it', () => {
+    const s = makeSynth({ 'voice.mode': 1 });
+    const lanes = () => Array.from(s.voices.find((x) => x.gate)!.lane).map((x) => Math.round(x * 100) / 100);
+    // An arp note with a step's lanes, then a note played straight over it on the mono voice.
+    s.nextLane.set([0.8, -0.5]);
+    s.alloc.play(72, 1, 'arp', 0, 1, 72);
+    s.nextLane.fill(0);
+    expect(lanes()).toEqual([0.8, -0.5]);
+    s.alloc.play(60, 1, 'direct', 0, 1, 60);
+    expect(lanes()).toEqual([0, 0]);
+    // Letting go of it falls back to the arp note, with its lanes.
+    s.alloc.stop(60, 0, 'direct');
+    expect(lanes()).toEqual([0.8, -0.5]);
+    // A tie that carries the note on for another key keeps them too (poly and mono).
+    s.alloc.adopt(72, 0, 'arp', 60);
+    expect(lanes()).toEqual([0.8, -0.5]);
+    const p = makeSynth({});
+    p.nextLane.set([0.3, 0]);
+    p.alloc.play(72, 1, 'arp', 0, 1, 72);
+    p.nextLane.fill(0);
+    p.alloc.adopt(72, 0, 'arp', 60);
+    expect(Array.from(p.voices.find((x) => x.gate)!.lane).map((x) => Math.round(x * 100) / 100)).toEqual([0.3, 0]);
+  });
+
+  it('gives a part joining an arp note on a voice of its own that note’s lane values', () => {
+    const round = (v: { lane: Float32Array }) => Array.from(v.lane).map((x) => Math.round(x * 100) / 100);
+    // Part B on another FX Send (a pool voice of its own), then on a mono lane of its own.
+    for (const extra of [{ 'part2.fx': 0 }, { 'part2.voice': 2 }] as Record<string, number>[]) {
+      const s = makeSynth(extra);
+      s.nextLane.set([0.8, -0.5]);
+      s.alloc.play(60, 1, 'arp', 0, 1, 60);
+      s.nextLane.fill(0);
+      s.alloc.joinShared(60, 0, 1);
+      const joined = s.voices.filter((v) => v.gate);
+      expect(joined.length).toBe(2);
+      for (const v of joined) expect(round(v)).toEqual([0.8, -0.5]);
+    }
+  });
+
   it('gives even very short arp gates a chance to sound', () => {
     const s = makeSynth({ 'arp.mode': 1, 'global.tempo': 240, 'arp.rate': 15, 'arp.gate': 0.05, 'arp.swing': 0.75 });
     s.noteOn(60, 1);

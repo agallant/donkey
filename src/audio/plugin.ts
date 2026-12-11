@@ -18,6 +18,19 @@ interface PluginInfo {
   version: string;
   /** In the user's browser (Linux): the page talks to the plugin over a WebSocket. */
   ws?: boolean;
+  /** Linux: the DAW's own window as the interface's place. */
+  embed?: PluginEmbed;
+}
+
+/**
+ * Linux: whether the interface can be shown in the DAW's own window here (`ok`: the plugin has
+ * checked that its window helper runs), whether the user has chosen that (`on`), and whether it
+ * waits for that window to be opened again (`reopen`: the DAW kept the window's size).
+ */
+export interface PluginEmbed {
+  ok: boolean;
+  on: boolean;
+  reopen?: boolean;
 }
 
 /** Everything the plugin keeps for the interface with a project. */
@@ -37,6 +50,7 @@ type FromPlugin =
   | ({ t: 'init' } & PluginInit)
   | { t: 'params'; changes: [number, number][] }
   | ({ t: 'stats' } & Omit<WorkletStats, 't'>)
+  | ({ t: 'embed' } & PluginEmbed)
   /** The answer to a `save`: where the file went, or why it couldn't be written. */
   | { t: 'saved'; id: number; path?: string; error?: string };
 
@@ -46,6 +60,7 @@ type ToPlugin =
   | { t: 'tuning'; pitches: number[] | null; setting: string | null }
   | { t: 'midi'; mpe: string; aux: number }
   | { t: 'ready' }
+  | { t: 'embed'; on: boolean }
   | { t: 'poll' }
   | { t: 'user'; o: number; data: string }
   | { t: 'ui'; data: string }
@@ -92,7 +107,7 @@ function send(m: ToPlugin): void {
 
 /** What the page says while it can't reach the plugin (null: it wasn't opened by the plugin). */
 export function goneMessage(code: number | null): string {
-  if (code === REPLACED) return 'Donkey is open in another tab now. You can close this one.';
+  if (code === REPLACED) return "Donkey's interface is open somewhere else now (another tab, or Donkey's window in your DAW). You can close this one.";
   if (code === null) return "This page wasn't opened by the plugin. Open Donkey's window in your DAW.";
   return "Donkey's window is closed in your DAW, or the plugin was removed. Open Donkey's window to carry on here: this page reconnects by itself.";
 }
@@ -144,11 +159,18 @@ function openSocket(receive: (m: FromPlugin) => void, again = false): void {
   };
 }
 
+/** Linux: shows the interface in the DAW's window (`on`) or in the browser from now on. */
+export function setPluginWindow(on: boolean): void {
+  send({ t: 'embed', on });
+}
+
 /** Where the plugin's news goes once the app is running. */
 export const pluginEvents: {
   onParams: ((changes: [number, number][]) => void) | null;
   onStats: ((s: WorkletStats) => void) | null;
-} = { onParams: null, onStats: null };
+  /** Linux: whether the DAW's window can show the interface, or shows it, has changed. */
+  onEmbed: (() => void) | null;
+} = { onParams: null, onStats: null, onEmbed: null };
 
 /** Saves waiting for the plugin's answer, by id. */
 const saving = new Map<number, { resolve: (path: string) => void; reject: (e: Error) => void }>();
@@ -197,6 +219,14 @@ export function connectPlugin(): Promise<PluginInit> {
         saving.delete(m.id);
         if (m.path) done?.resolve(m.path);
         else done?.reject(new Error(m.error || 'The file couldn’t be saved.'));
+      } else if (m.t === 'embed') {
+        // Sent when it changes, and in answer to a choice made here: the section shows how it
+        // went (the choice as the plugin has it, even when that's what it showed already).
+        const info = win.__DONKEY_PLUGIN__;
+        if (info) {
+          info.embed = { ok: m.ok, on: m.on, reopen: m.reopen === true };
+          pluginEvents.onEmbed?.();
+        }
       }
     };
     win.__donkeyReceive = receive;

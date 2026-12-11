@@ -5,7 +5,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { CLASSIC_INDEX, DEST_NAMES, OSC_COUNT, OSC_TYPE, PARAMS, SOURCES, additiveIndex, defaultValues, pi, userIndex } from '../src/dsp/params';
+import { CLASSIC_INDEX, DESTS, DEST_NAMES, OSC_COUNT, OSC_TYPE, PARAMS, SOURCES, SRC, additiveIndex, defaultValues, pi, userIndex } from '../src/dsp/params';
 import { encodeUserTable, decodeUserTable, USER_VALUES, USER_HARMONICS } from '../src/dsp/resynth';
 import { Synth } from '../src/dsp/synth';
 import { SCALES, tuningTable } from '../src/dsp/tuning';
@@ -55,6 +55,10 @@ interface Scenario {
 }
 
 const ms = (x: number) => Math.round((x / 1000) * SR / QUANTUM) * QUANTUM;
+
+/** The mod-matrix destination for filter 1's cutoff (looked up: destinations get added over time). */
+const cutoff = DESTS.findIndex((d) => d.param === 'f1.cutoff');
+if (cutoff < 0) throw new Error('No filter 1 cutoff destination');
 
 function values(overrides: Record<string, number> = {}, base?: ArrayLike<number>): number[] {
   const v = base ? Array.from(base) : Array.from(defaultValues());
@@ -161,7 +165,7 @@ add('voice stealing and cap', ms(500), values({ 'voice.count': 6 }), [
   { at: ms(350), t: 'cap', n: 0 },
   { at: ms(400), t: 'panic' },
 ]);
-add('MPE expression', ms(500), values({ 'mod1.src': 26, 'mod1.dst': 30, 'mod1.amt': 0.5, 'f1.cutoff': 500 }), [
+add('MPE expression', ms(500), values({ 'mod1.src': 26, 'mod1.dst': cutoff, 'mod1.amt': 0.5, 'f1.cutoff': 500 }), [
   { at: 0, t: 'expr', k: 0, ch: 2, v: 0.5, note: -1 },
   { at: 0, t: 'on', note: 60, vel: 0.8, ch: 2 },
   { at: 0, t: 'on', note: 67, vel: 0.8, ch: 3 },
@@ -172,7 +176,7 @@ add('MPE expression', ms(500), values({ 'mod1.src': 26, 'mod1.dst': 30, 'mod1.am
   { at: ms(300), t: 'off', note: 60, ch: 2 },
   { at: ms(300), t: 'off', note: 67, ch: 3 },
 ]);
-add('per-note expression on arpeggiated keys', ms(600), values({ 'arp.mode': 1, 'mod1.src': 26, 'mod1.dst': 30, 'mod1.amt': 0.5, 'f1.cutoff': 500 }), [
+add('per-note expression on arpeggiated keys', ms(600), values({ 'arp.mode': 1, 'mod1.src': 26, 'mod1.dst': cutoff, 'mod1.amt': 0.5, 'f1.cutoff': 500 }), [
   // Sent with the note-on, before the arp's first step makes a voice: the arp's voices take it.
   { at: 0, t: 'on', note: 60, vel: 0.8, ch: 2 },
   { at: 0, t: 'expr', k: 0, ch: 2, v: 0.5, note: 60 },
@@ -182,14 +186,14 @@ add('per-note expression on arpeggiated keys', ms(600), values({ 'arp.mode': 1, 
   { at: ms(400), t: 'off', note: 60, ch: 2 },
   { at: ms(400), t: 'off', note: 64, ch: 2 },
 ]);
-add('per-note expression on a latched arp key', ms(700), values({ 'arp.mode': 1, 'arp.latch': 1, 'mod1.src': 26, 'mod1.dst': 30, 'mod1.amt': 0.5, 'f1.cutoff': 500 }), [
+add('per-note expression on a latched arp key', ms(700), values({ 'arp.mode': 1, 'arp.latch': 1, 'mod1.src': 26, 'mod1.dst': cutoff, 'mod1.amt': 0.5, 'f1.cutoff': 500 }), [
   // Let go between steps: the latch keeps the key, and its later steps keep its bend and slide.
   { at: 0, t: 'on', note: 60, vel: 0.8, ch: 2 },
   { at: 0, t: 'expr', k: 0, ch: 2, v: 0.5, note: 60 },
   { at: 0, t: 'expr', k: 2, ch: 2, v: 0.7, note: 60 },
   { at: ms(90), t: 'off', note: 60, ch: 2 },
 ]);
-add('per-note expression follows transposed and tied arp notes', ms(700), values({ 'arp.mode': 1, 'arp.steps': 2, 'arp.s1.tr': 12, 'arp.s1.tie': 1, 'mod1.src': 26, 'mod1.dst': 30, 'mod1.amt': 0.5, 'f1.cutoff': 500 }), [
+add('per-note expression follows transposed and tied arp notes', ms(700), values({ 'arp.mode': 1, 'arp.steps': 2, 'arp.s1.tr': 12, 'arp.s1.tie': 1, 'mod1.src': 26, 'mod1.dst': cutoff, 'mod1.amt': 0.5, 'f1.cutoff': 500 }), [
   // Key 60's notes sound an octave up and take its bend; tied into a step of key 72, the note
   // follows key 72 from then on.
   { at: 0, t: 'on', note: 60, vel: 0.8, ch: 2 },
@@ -211,6 +215,11 @@ const steps: Record<string, number> = { 'arp.steps': 6, 'arp.s2.on': 0, 'arp.s3.
 for (let mode = 1; mode <= 7; mode++) {
   add(`arp mode ${mode}`, ms(900), values({ 'arp.mode': mode, 'arp.rate': 12, 'arp.octaves': 2, 'arp.swing': 0.2, 'global.tempo': 150, ...steps }), chord([48, 55, 60, 64], 0, ms(700)), undefined, 7 + mode);
 }
+// Step lanes: each step's values reach the notes it starts, ratchets and ties included, and the
+// part arps (which have no lanes) leave them at zero.
+const lanes: Record<string, number> = { 'arp.s1.la': 1, 'arp.s2.la': -0.5, 'arp.s3.la': 0.25, 'arp.s4.la': -1, 'arp.s5.la': 0.75, 'arp.s6.la': 0.1, 'arp.s1.lb': -1, 'arp.s3.lb': 0.6, 'arp.s4.lb': 1, 'arp.s6.lb': -0.3 };
+add('arp step lanes', ms(900), values({ 'arp.mode': 7, 'arp.rate': 12, 'global.tempo': 150, ...steps, ...lanes, 'mod1.src': SRC.stepA, 'mod1.dst': cutoff, 'mod1.amt': 0.6, 'mod2.src': SRC.stepB, 'mod2.dst': cutoff, 'mod2.amt': 0.3, 'mod2.via': SRC.velocity, 'f1.cutoff': 800 }), chord([48, 55], 0, ms(700)));
+add('arp step lanes with a part arp', ms(900), values({ 'arp.mode': 1, 'part1.arp': 1, 'osc2.on': 1, 'osc2.part': 1, ...lanes, 'mod1.src': SRC.stepA, 'mod1.dst': cutoff, 'mod1.amt': 0.6, 'f1.cutoff': 800 }), chord([48, 55, 60], 0, ms(700)));
 add('arp latch and chain', ms(1500), values({ 'arp.mode': 1, 'arp.latch': 1, 'arp.chain.on': 1, 'arp.chain.len': 3, 'arp.chain.s1.pat': 5, 'arp.chain.s2.pat': 20, 'arp.chain.s2.rep': 2, 'arp.chain.s3.pat': 0, 'global.tempo': 180 }), [
   ...chord([50, 57, 62], 0, ms(100)),
   { at: ms(800), t: 'param', id: 'arp.latch', v: 0 },

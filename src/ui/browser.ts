@@ -63,6 +63,7 @@ export class PresetBrowser {
     private library: Library,
     private load: (p: Patch) => void,
     private openRandomizer: () => void = () => undefined,
+    private openShare: () => void = () => undefined,
   ) {
     for (const c of CATEGORIES.slice(1)) this.catSelect.append(h('option', { value: c }, c));
     this.catSelect.value = 'User';
@@ -128,6 +129,18 @@ export class PresetBrowser {
             'button',
             { type: 'button', class: 'btn', onclick: () => this.exportFile(`${safeFile(this.store.name)}.donkey.json`, [this.store.snapshot()]) },
             'Export sound',
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn',
+              onclick: () => {
+                this.dialog.close();
+                this.openShare();
+              },
+            },
+            'Share sound…',
           ),
           h(
             'button',

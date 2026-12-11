@@ -259,15 +259,75 @@ export function envView(store: Store, env: number): HTMLElement {
 }
 
 /** Oscilloscope fed by the output analyser, triggered on a rising zero crossing. */
+export type ScopeMode = 'wave' | 'spectrum';
+const scopes = new Set<Scope>();
+let scopeMode: ScopeMode = 'wave';
+const modeHooks = new Set<(m: ScopeMode) => void>();
+
+/** What every scope shows: the waveform or the spectrum. */
+export function setScopeMode(m: ScopeMode): void {
+  scopeMode = m;
+  modeHooks.forEach((h) => h(m));
+}
+export function getScopeMode(): ScopeMode {
+  return scopeMode;
+}
+export function onScopeMode(h: (m: ScopeMode) => void): void {
+  modeHooks.add(h);
+  h(scopeMode);
+}
+
+/** Lowest and highest frequency and level the spectrum shows. */
+const SPEC_LO = 30;
+const SPEC_HI = 16000;
+const DB_LO = -100;
+const DB_HI = -10;
+
+/** Buttons that switch every scope between waveform and spectrum. */
+export function scopeModeButtons(onPick: (m: ScopeMode) => void = () => undefined): HTMLElement {
+  const modes = [
+    ['wave', 'Waveform'],
+    ['spectrum', 'Spectrum'],
+  ] as const;
+  const btns = modes.map(([m, label]) => {
+    const b = h('button', { type: 'button', class: 'btn chip', 'aria-pressed': 'false' }, label);
+    b.addEventListener('click', () => {
+      setScopeMode(m);
+      onPick(m);
+    });
+    return b;
+  });
+  onScopeMode((cur) => btns.forEach((b, i) => b.setAttribute('aria-pressed', String(modes[i][0] === cur))));
+  return h('div', { class: 'chips', role: 'group', 'aria-label': 'Output display' }, ...btns);
+}
+
+/** The output as a waveform or a spectrum (log frequency), drawn each frame while visible. */
 export class Scope {
   readonly el = h('canvas', { class: 'scope', 'aria-hidden': 'true' });
   private analyser: AnalyserNode | null = null;
   private buf: Float32Array<ArrayBuffer> = new Float32Array(2048);
+  private spec: Float32Array<ArrayBuffer> = new Float32Array(1024);
   private running = false;
+
+  constructor() {
+    scopes.add(this);
+  }
+
+  /** Attaches every scope made so far to the output (they share one analyser). */
+  static attachAll(analyser: AnalyserNode): void {
+    for (const s of scopes) s.attach(analyser);
+  }
+  static stopAll(): void {
+    for (const s of scopes) s.stop();
+  }
+  static startAll(): void {
+    for (const s of scopes) if (s.analyser) s.start();
+  }
 
   attach(analyser: AnalyserNode): void {
     this.analyser = analyser;
     this.buf = new Float32Array(analyser.fftSize);
+    this.spec = new Float32Array(analyser.frequencyBinCount);
     this.start();
   }
 
@@ -293,7 +353,13 @@ export class Scope {
     if (!ctx) return;
     const w = c.clientWidth;
     const hh = c.clientHeight;
-    this.analyser.getFloatTimeDomainData(this.buf);
+    ctx.clearRect(0, 0, w, hh);
+    if (scopeMode === 'spectrum') this.drawSpectrum(ctx, w, hh);
+    else this.drawWave(ctx, w, hh);
+  }
+
+  private drawWave(ctx: CanvasRenderingContext2D, w: number, hh: number): void {
+    this.analyser!.getFloatTimeDomainData(this.buf);
     const b = this.buf;
     let start = 0;
     for (let i = 1; i < b.length / 2; i++) {
@@ -303,7 +369,6 @@ export class Scope {
       }
     }
     const span = Math.min(b.length - start, 1024);
-    ctx.clearRect(0, 0, w, hh);
     ctx.strokeStyle = cssVar('--accent');
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -313,6 +378,34 @@ export class Scope {
       if (x === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
+    ctx.stroke();
+  }
+
+  private drawSpectrum(ctx: CanvasRenderingContext2D, w: number, hh: number): void {
+    const a = this.analyser!;
+    a.getFloatFrequencyData(this.spec);
+    const bins = this.spec.length;
+    const binHz = a.context.sampleRate / 2 / bins;
+    const span = Math.log(SPEC_HI / SPEC_LO);
+    const yOf = (db: number) => hh - Math.max(0, Math.min(1, (db - DB_LO) / (DB_HI - DB_LO))) * (hh - 1);
+    ctx.beginPath();
+    ctx.moveTo(0, hh);
+    // One point per pixel column: the loudest bin in the column's frequency range.
+    for (let x = 0; x < w; x++) {
+      const f0 = SPEC_LO * Math.exp((x / w) * span);
+      const f1 = SPEC_LO * Math.exp(((x + 1) / w) * span);
+      const i0 = Math.max(1, Math.floor(f0 / binHz));
+      const i1 = Math.min(bins - 1, Math.max(i0, Math.floor(f1 / binHz)));
+      let db = -Infinity;
+      for (let i = i0; i <= i1; i++) if (this.spec[i] > db) db = this.spec[i];
+      ctx.lineTo(x, yOf(Number.isFinite(db) ? db : DB_LO));
+    }
+    ctx.lineTo(w, hh);
+    ctx.closePath();
+    ctx.fillStyle = cssVar('--accent-dim');
+    ctx.fill();
+    ctx.strokeStyle = cssVar('--accent');
+    ctx.lineWidth = 1.2;
     ctx.stroke();
   }
 }

@@ -310,14 +310,37 @@ input {
   flex: none;
 }
 
+.output-view {
+  height: clamp(96px, 22dvh, 180px);
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
 .scope {
   display: block;
   width: 100%;
   height: 100%;
 }
 
+/* The switch covers the whole display; the readings over it let taps through. */
+.scope-toggle {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  overflow: hidden;
+}
+
 .voices,
 .load {
+  pointer-events: none;
   position: absolute;
   right: 4px;
   top: 2px;
@@ -555,6 +578,12 @@ a.btn {
   stroke-linecap: round;
 }
 
+.knob-live {
+  fill: var(--text);
+  stroke: var(--accent-2);
+  stroke-width: 1;
+}
+
 .knob-pointer {
   stroke: var(--text);
   stroke-width: 2.5;
@@ -788,9 +817,36 @@ a.btn {
   border-top: 2px solid var(--accent);
 }
 
-.step.rest .step-bar {
+.steps.drawing {
+  touch-action: none;
+}
+
+.step.lane .step-bar {
+  top: var(--lane-top);
+  bottom: var(--lane-bottom);
+  height: auto;
+  border-top: none;
+  background: var(--accent-2);
+  opacity: 0.55;
+}
+
+.step.lane::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  border-top: 1px solid var(--line);
+}
+
+.step.rest:not(.lane) .step-bar {
   background: none;
   border-top-color: var(--line);
+}
+
+/* A rest plays no note, so its lane value shows dimmed but still visible. */
+.step.rest.lane .step-bar {
+  opacity: 0.3;
 }
 
 .step.beyond {
@@ -1052,6 +1108,9 @@ a.btn {
 
 .sheet-head h2 {
   flex: 1;
+  /* A long preset name wraps instead of pushing Done off a narrow screen. */
+  min-width: 0;
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: 18px;
 }
@@ -1418,4 +1477,57 @@ a.btn {
   max-width: 32em;
   font-size: 1.1rem;
   line-height: 1.5;
+}
+
+/* ---- Export MIDI ---------------------------------------------------------------------------- */
+.midi-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  align-items: start;
+  gap: 12px;
+  margin: 12px 0;
+}
+
+/* Linux plugin: holds the window choice, which can appear after the sheet is built. */
+.plugin-window-slot {
+  display: contents;
+}
+
+/* ---- Share sound ---------------------------------------------------------------------------- */
+.share-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.share-qr-box {
+  align-self: center;
+  width: min(280px, 72vw, 40dvh);
+}
+
+.share-qr {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+
+.share-link {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+}
+
+.shared-toast {
+  width: max-content;
+  max-width: calc(100vw - 32px);
+}
+
+.shared-toast > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.shared-toast .btn {
+  flex: none;
 }

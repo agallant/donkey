@@ -1,7 +1,8 @@
 // The AudioWorklet processor: hosts the Synth on the audio thread and feeds it messages.
 
 import { LoadGuard } from '../dsp/guard';
-import { SRC } from '../dsp/params';
+import { MOD_SLOTS, SRC } from '../dsp/params';
+import { slotValues } from '../dsp/voice';
 import { Synth } from '../dsp/synth';
 import type { ToWorklet, WorkletStats } from './messages';
 
@@ -24,7 +25,7 @@ const clock: () => number = fineClock ? () => performance.now() : () => Date.now
 class DonkeyProcessor extends Base {
   private synth = new Synth(sampleRate);
   private quanta = 0;
-  private stats: WorkletStats = { t: 'stats', voices: 0, mods: [0, 0, 0, 0, 0, 0, 0, 0], load: 0, cap: 0 };
+  private stats: WorkletStats = { t: 'stats', voices: 0, mods: [0, 0, 0, 0, 0, 0, 0, 0], slots: new Array<number>(MOD_SLOTS).fill(0), load: 0, cap: 0 };
   private guard = new LoadGuard(!fineClock);
   /** Milliseconds spent rendering, and samples rendered, since the last stats message. */
   private busy = 0;
@@ -126,6 +127,7 @@ class DonkeyProcessor extends Base {
       this.stats.mods[i] = newest ? newest.src[SRC.env1 + i] : 0;
       this.stats.mods[4 + i] = newest ? newest.src[SRC.lfo1 + i] : 0;
     }
+    slotValues(s.params, newest?.src ?? null, this.stats.slots!);
     this.port.postMessage(this.stats);
   }
 }

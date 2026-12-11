@@ -7,13 +7,17 @@ import { Library } from './presets/library';
 import type { Patch } from './presets/patch';
 import { INIT } from './presets/factory';
 import { PresetBrowser } from './ui/browser';
+import { ShareSheet, shareBase } from './ui/share';
+import { soundInHash, unpackSound } from './presets/share';
 import { PatternDialog } from './ui/patterns';
+import { MidiExportSheet } from './ui/midiexport';
 import { RandomizerDialog } from './ui/randomizer';
 import { knob } from './ui/controls';
-import { Scope, setResponseSampleRate } from './ui/displays';
+import { Scope, getScopeMode, scopeModeButtons, setResponseSampleRate, setScopeMode } from './ui/displays';
 import { h } from './ui/dom';
 import { loadGuardSetting, performancePanel } from './ui/performance';
 import { downloadPanel } from './ui/download';
+import { pluginWindowSlot } from './ui/plugin-window';
 import { type TuningSetting, loadTuningSetting, tuningPanel, tuningPitches } from './ui/tuning';
 import { learnBar, learnPanel } from './ui/learnbar';
 import { MidiLearn } from './ui/midilearn';
@@ -24,7 +28,7 @@ import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from '
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
 import { ExpressionMirror, type MidiSettings, loadMidiSettings, midiSettingsPanel } from './ui/midi';
 import { storage } from './ui/storage';
-import { ModMap, setModMap } from './ui/modmap';
+import { ModMap, modMap, setModMap } from './ui/modmap';
 import { Store } from './ui/store';
 import { filterView, fxView, matrixView, modView, oscView, playView } from './ui/views';
 
@@ -33,6 +37,8 @@ const PERF: Readonly<{ bend: number; wheel: number; pressure: number; aux: numbe
 
 interface UiPrefs {
   tab?: string;
+  /** What the scopes show. */
+  scope?: 'wave' | 'spectrum';
   octave?: number;
   keysHidden?: boolean;
 }
@@ -42,11 +48,18 @@ const PREFS_KEY = 'donkey.v1.ui';
 export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null): void {
   const prefs: UiPrefs = storage.get<UiPrefs>(PREFS_KEY) ?? {};
   const savePrefs = () => storage.set(PREFS_KEY, prefs);
+  const pickScope = (m: 'wave' | 'spectrum') => {
+    setScopeMode(m);
+    prefs.scope = m;
+    savePrefs();
+  };
   const store = new Store();
   setModMap(new ModMap(store));
   const compute = new Compute();
   const library = new Library();
   const scope = new Scope();
+  const bigScope = new Scope();
+  if (prefs.scope === 'spectrum') setScopeMode('spectrum');
 
   // ---- Audio engine, started on the first gesture --------------------------------------------
   // Inside the native plugin, the plugin makes the sound and the host owns the parameters.
@@ -160,13 +173,13 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
         }
         for (const fn of queue.splice(0)) fn(e);
         if (sentSustain !== perf.sustain) e.sustain(perf.sustain);
-        if (e.analyser) scope.attach(e.analyser);
+        if (e.analyser) Scope.attachAll(e.analyser);
         setResponseSampleRate(e.sampleRate);
         if (!plugin && document.hidden) {
           // Hidden while starting up: don't keep playing in the background (the plugin plays on,
           // and its synth carries the host's notes too).
           e.panic();
-          scope.stop();
+          Scope.stopAll();
           void e.suspend();
         }
         e.onStats = (s) => {
@@ -179,6 +192,8 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
           loadMini.setAttribute('aria-label', s.cap > 0 ? `Synth load, voices limited to ${s.cap}` : 'Synth load');
           loadMini.classList.toggle('limited', s.cap > 0);
           meters.update(s.mods);
+          // Knobs the matrix moves show where it has them, while a note plays.
+          modMap()?.setLive(s.voices > 0 && s.slots ? s.slots : null);
         };
         const showState = () => {
           statusEl.textContent = e.running ? '' : 'Tap to resume sound';
@@ -265,6 +280,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
 
   // ---- Presets ------------------------------------------------------------------------------
   const loadPatch = (p: Patch) => store.load(p);
+  const share = new ShareSheet(() => store.snapshot(), shareBase(plugin, location, import.meta.env.BASE_URL));
   // Only presets picked in the browser (or imported) count as "recent"; stepping with ‹ › doesn't.
   const browser: PresetBrowser = new PresetBrowser(
     store,
@@ -274,6 +290,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
       browser.favourites.touch(p.name);
     },
     () => randomizer.open(),
+    () => void share.open(),
   );
   const randomizer = new RandomizerDialog(store);
   // A long press suppresses the click that follows it; if that click never arrives, don't let the flag outlive the dialog.
@@ -281,6 +298,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     diceHeld = false;
   });
   const patterns = new PatternDialog(store);
+  const midiExport = new MidiExportSheet(store);
   const nameEl = h('span', { class: 'preset-name-text' });
   const catEl = h('span', { class: 'preset-cat' });
   const renderName = () => {
@@ -395,7 +413,24 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
       },
       '🎲',
     ),
-    h('div', { class: 'scope-wrap' }, scope.el, voicesEl, loadEl),
+    // The readings sit beside the switch, not inside it, so they keep their own accessible names.
+    h(
+      'div',
+      { class: 'scope-wrap' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'scope-toggle',
+          title: 'Waveform or spectrum',
+          'aria-label': 'Output display: tap to switch between waveform and spectrum',
+          onclick: () => pickScope(getScopeMode() === 'wave' ? 'spectrum' : 'wave'),
+        },
+        scope.el,
+      ),
+      voicesEl,
+      loadEl,
+    ),
     knob(store, 'master.volume', { label: 'Vol', small: true }),
     h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Menu and help', onclick: () => aboutDialog.showModal() }, '☰'),
   );
@@ -430,8 +465,8 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     ['filter', 'Filter', () => filterView(store)],
     ['mod', 'Mod', () => mod.el],
     ['matrix', 'Matrix', () => matrixView(store)],
-    ['fx', 'FX', () => fxView(store)],
-    ['play', 'Play', () => playView(store, xy, () => patterns.open())],
+    ['fx', 'FX', () => fxView(store, { canvas: bigScope.el, modes: scopeModeButtons(pickScope) })],
+    ['play', 'Play', () => playView(store, xy, () => patterns.open(), () => midiExport.open())],
   ];
   const tablist = h('nav', { class: 'tabs', role: 'tablist', 'aria-label': 'Sections' });
   const pages = h('main', { class: 'pages' });
@@ -598,7 +633,58 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
 
   const releaseKeys = computerKeyboard(sink, () => keyboard.octave, setOctave, (n, on) => keyboard.light(n, on));
 
-  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog, learnBar(midiLearn, root));
+  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog, share.dialog, midiExport.dialog, learnBar(midiLearn, root));
+
+  // ---- A shared sound: a link with #sound=… opens it -----------------------------------------
+  // Not inside the plugin, whose page has no address of its own to follow a link to.
+  if (!plugin) {
+    let sharedToast: HTMLElement | null = null;
+    // The sound a toast's Save refers to: once another sound takes its place (a preset, Undo), the
+    // toast goes, so Save can't keep something it didn't name.
+    let sharedName: string | null = null;
+    store.onHistory(() => {
+      if (sharedName !== null && store.name !== sharedName) {
+        sharedName = null;
+        sharedToast?.remove();
+      }
+    });
+    // Each link opened counts up: a slower one finishing late mustn't load over (or report over) a newer one.
+    let request = 0;
+    const tell = (text: string, opened: boolean) => {
+      sharedToast?.remove();
+      const t: HTMLElement = h(
+        'div',
+        { class: 'toast shared-toast', role: 'status' },
+        h('span', {}, text),
+        opened && h('button', { type: 'button', class: 'btn btn-primary', onclick: () => { t.remove(); browser.open(); } }, 'Save…'),
+        h('button', { type: 'button', class: 'btn', 'aria-label': 'Dismiss', onclick: () => t.remove() }, '✕'),
+      );
+      sharedToast = t;
+      document.body.append(t);
+    };
+    const openShared = async () => {
+      const packed = soundInHash(location.hash);
+      if (!packed) return;
+      const mine = ++request;
+      // The link has done its job: take it out of the address, so a reload (or adding the app to
+      // the home screen from here) doesn't load the sound over later edits.
+      history.replaceState(history.state, '', location.pathname + location.search);
+      try {
+        const p = await unpackSound(packed);
+        if (mine !== request) return;
+        sharedName = null;
+        store.load(p);
+        sharedName = store.name;
+        tell(`Opened the shared sound “${p.name}”. Undo (↶) brings yours back.`, true);
+      } catch (err) {
+        if (mine !== request) return;
+        sharedName = null;
+        tell(err instanceof Error ? err.message : 'Could not open that sound.', false);
+      }
+    };
+    void openShared();
+    window.addEventListener('hashchange', () => void openShared());
+  }
   const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
   select(start);
 
@@ -609,13 +695,14 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     if (document.hidden) {
       keyboard.releaseAll();
       releaseKeys();
-      scope.stop();
+      Scope.stopAll();
+      modMap()?.setLive(null);
       if (engine) {
         engine.panic();
         void engine.suspend();
       }
     } else if (engine) {
-      scope.start();
+      Scope.startAll();
       void engine.resume().catch(() => undefined);
     }
   });
@@ -676,6 +763,7 @@ function buildAbout(
       tuningPanel(setTuning, initial.tuning),
       h('h3', { class: 'sheet-sub' }, 'Performance'),
       performancePanel(setGuard, initial.guard),
+      pluginWindowSlot(),
       downloadPanel(),
       h('h3', { class: 'sheet-sub web-only' }, 'Install & offline'),
       h('p', { class: 'web-only' }, 'Add Donkey to your home screen (Share → Add to Home Screen on iPhone and iPad; Install app in Chrome). It then works offline. Your presets live on this device: use Export in the preset browser to back them up.'),
