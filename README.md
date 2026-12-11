@@ -21,7 +21,11 @@ the app's About screen)
   Pulse Width, Harmonic Sweep, Formant, Organ, Sync Sweep, Fold, Phase Dist, Odd / Even,
   Partials, Digital, Comb Saw, Grit, Brass), up to 8-voice unison with detune and stereo spread,
   and warp modes: Bend, Squeeze, Sync, Quantize, FM and ring modulation from the previous
-  oscillator. Plus a noise source with colour. **Custom tables**: a Table oscillator can be made
+  oscillator. **Sample** plays a sound you load or record (up to 4 s) as a cloud of short grains:
+  Position picks where in the sound they come from (a mod-matrix target), Scan moves along it by
+  itself, Spray scatters the grains, Grain Size and Density shape the cloud, and the keys set the
+  pitch (middle C plays the sound as recorded). The sound is saved with the preset.
+  Plus a noise source with colour. **Custom tables**: a Table oscillator can be made
   from any sound (load a file, or record a few seconds from the mic): one cycle at 16 points through
   it, pitch-tracked and phase-aligned, which Position sweeps through. It's saved inside the preset.
 - **2 filters**, serial or parallel: LP 12/24 (ladder), BP, HP 12/24, Notch, Peak, Comb ±

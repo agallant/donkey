@@ -3,6 +3,7 @@
 
 use crate::envelope::{EnvParams, Envelope};
 use crate::filter::Filter;
+use crate::grains::{grain_gain, grain_seed, GrainBlock, Grains};
 use crate::generated::{
     src, CLASSIC_INDEX, CUSTOM_TABLE, D, ENV_COUNT, FILTER_COUNT, FIRST_ADDITIVE, FIRST_USER, FM_MAX_INDEX, FM_RATIOS, LFO_COUNT,
     MACRO_COUNT, MAX_UNISON, MOD_SLOTS, NDEST, NSRC, OSC_COUNT, P, PARAMS, PART_COUNT, PITCH_MOD_RANGE,
@@ -30,6 +31,7 @@ fn cutoff_octaves() -> f64 {
 const OSC_TYPE_BASIC: f64 = 0.0;
 const OSC_TYPE_FM: f64 = 2.0;
 const OSC_TYPE_ADDITIVE: f64 = 3.0;
+const OSC_TYPE_SAMPLE: f64 = 4.0;
 const SHAPE_SAW: f64 = 2.0;
 const SHAPE_SQUARE: f64 = 3.0;
 mod warp {
@@ -64,6 +66,7 @@ pub struct Scratch {
     pub un_l: [f32; MAX_UNISON],
     pub un_r: [f32; MAX_UNISON],
     pub un_inc: [f64; MAX_UNISON],
+    pub grain: [f32; BLOCK],
 }
 
 impl Default for Scratch {
@@ -81,6 +84,7 @@ impl Default for Scratch {
             un_l: [0.0; MAX_UNISON],
             un_r: [0.0; MAX_UNISON],
             un_inc: [0.0; MAX_UNISON],
+            grain: [0.0; BLOCK],
         }
     }
 }
@@ -92,6 +96,8 @@ pub struct Ctx {
     /// Knob positions (0..1) of every parameter.
     pub norm: Vec<f32>,
     pub tables: Vec<Arc<[f32]>>,
+    /// Each oscillator's recorded sound for the Sample type.
+    pub samples: [Option<Arc<[f32]>>; OSC_COUNT],
     pub mod_wheel: f64,
     pub bend: f64,
     pub pressure: f64,
@@ -148,6 +154,7 @@ pub struct Voice {
     pub phases: [[f64; MAX_UNISON]; OSC_COUNT],
     mod_phases: [[f64; MAX_UNISON]; OSC_COUNT],
     mod_last: [[f64; MAX_UNISON]; OSC_COUNT],
+    grains: [Grains; OSC_COUNT],
     pub src: [f32; NSRC],
     pub modv: [f32; NDEST],
     pub part_mask: u32,
@@ -221,6 +228,7 @@ impl Voice {
             phases: [[0.0; MAX_UNISON]; OSC_COUNT],
             mod_phases: [[0.0; MAX_UNISON]; OSC_COUNT],
             mod_last: [[0.0; MAX_UNISON]; OSC_COUNT],
+            grains: Default::default(),
             src: [0.0; NSRC],
             modv: [0.0; NDEST],
             part_mask: 1,
@@ -286,6 +294,7 @@ impl Voice {
                     self.mod_last[o][u] = 0.0;
                 }
             }
+            self.grains[o].reset(grain_seed(order, note, o));
         }
     }
 
@@ -347,7 +356,7 @@ impl Voice {
         n: usize,
         mut dry: Option<(&mut [f32], &mut [f32])>,
     ) {
-        let Ctx { sr, params, norm, tables, mod_wheel, bend, pressure, aux, xy, free_lfo, slots, slot_count, scratch: sc, rng, .. } = ctx;
+        let Ctx { sr, params, norm, tables, samples, mod_wheel, bend, pressure, aux, xy, free_lfo, slots, slot_count, scratch: sc, rng, .. } = ctx;
         let sr = *sr;
         let p = |i: usize| params[i] as f64;
         let nm = |i: usize| norm[i] as f64;
@@ -466,6 +475,7 @@ impl Voice {
             let basic = typ == OSC_TYPE_BASIC;
             let fm = typ == OSC_TYPE_FM;
             let additive = typ == OSC_TYPE_ADDITIVE;
+            let sample = typ == OSC_TYPE_SAMPLE;
             let shape = p(op.shape);
             let pulse = basic && shape == SHAPE_SQUARE;
             let slot = if basic || fm {
@@ -498,7 +508,8 @@ impl Voice {
             let warp_mode = params[op.warp_mode] as i32;
             let gain = clamp01(nm(op.level) + md(dm.level, &modv)) * part_gain;
             let pan = clamp11(p(op.pan) + md(dm.pan, &modv) * 2.0 + p(pp.pan));
-            let uni = params[op.unison] as usize;
+            // A Sample oscillator has no unison: its grains already make a cloud.
+            let uni = if sample { 1 } else { params[op.unison] as usize };
             let detune = clamp01(nm(op.detune) + md(dm.detune, &modv));
             let spread = p(op.spread);
             let ug = gain / (uni as f64).sqrt();
@@ -542,7 +553,25 @@ impl Voice {
             o_r[..n].fill(0.0);
             mono[..n].fill(0.0);
             let tab = |i: usize| table[i] as f64;
-            for u in 0..uni {
+            if let Some(sdata) = samples[o].as_deref().filter(|_| sample) {
+                let gb = GrainBlock { position: pos, size: p(op.grain), density: p(op.density), spray: p(op.spray), scan: p(op.scan), freq };
+                let buf = &mut sc.grain;
+                buf[..n].fill(0.0);
+                self.grains[o].render(buf, n, sdata, sr, &gb);
+                let gg = grain_gain(gb.density);
+                let gl = sc.un_l[0] as f64;
+                let gr = sc.un_r[0] as f64;
+                for i in 0..n {
+                    let mut v = buf[i] as f64 * gg;
+                    if ring != 0.0 {
+                        v += (v * prev[i] as f64 - v) * ring;
+                    }
+                    acc(&mut mono[i], v);
+                    acc(&mut o_l[i], v * gl);
+                    acc(&mut o_r[i], v * gr);
+                }
+            }
+            for u in 0..(if sample { 0 } else { uni }) {
                 let mut phase = self.phases[o][u];
                 let uinc = sc.un_inc[u];
                 let gl = sc.un_l[u] as f64;

@@ -37,8 +37,8 @@ export const CHAIN_PATTERNS = ['Current', ...PATTERN_NAMES] as const;
 export const ARP_DEFAULT_STEPS = 16;
 
 /** How an oscillator makes its sound. Table is the default so older patches are unchanged. */
-export const OSC_TYPES = ['Basic', 'Table', 'FM', 'Additive'] as const;
-export const OSC_TYPE = { basic: 0, table: 1, fm: 2, additive: 3 } as const;
+export const OSC_TYPES = ['Basic', 'Table', 'FM', 'Additive', 'Sample'] as const;
+export const OSC_TYPE = { basic: 0, table: 1, fm: 2, additive: 3, sample: 4 } as const;
 /** Harmonics an additive oscillator can shape, in each of its two snapshots (A and B). */
 export const HARMONICS = 16;
 /** Spectra for the shape chips (index 0 = fundamental). */
@@ -356,6 +356,11 @@ function buildParams(): ParamDef[] {
     out.push(p(`${k}.addOdd`, 'Even ↔ Odd', 'lin', -1, 1, 0, { bipolar: true }));
     out.push(choice(`${k}.table`, 'Wavetable', TABLE_CHOICES, 0));
     out.push(p(`${k}.pos`, 'Position', 'lin', 0, 1, 0.5));
+    // Sample: grains of a recorded sound (grains.ts). Position is where in the sound they start.
+    out.push(p(`${k}.grain`, 'Grain Size', 'pow', 0.01, 0.5, 0.08, { power: 2, unit: 's' }));
+    out.push(p(`${k}.density`, 'Density', 'lin', 1, 8, 3));
+    out.push(p(`${k}.spray`, 'Spray', 'lin', 0, 1, 0.05));
+    out.push(p(`${k}.scan`, 'Scan', 'lin', -1, 1, 0, { bipolar: true }));
     out.push(choice(`${k}.warpMode`, 'Warp Mode', WARP_MODES, 0));
     out.push(p(`${k}.warp`, 'Warp', 'lin', 0, 1, 0));
     out.push(p(`${k}.octave`, 'Octave', 'int', -3, 3, 0, { bipolar: true }));

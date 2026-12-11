@@ -426,7 +426,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     h('p', { class: 'hint' }, 'Route X 1, Y 1, X 2 and Y 2 to anything in the Matrix tab.'),
   );
   const tabs: [string, string, () => HTMLElement][] = [
-    ['osc', 'Osc', () => oscView(store, compute, (o) => soundTables.open(o))],
+    ['osc', 'Osc', () => oscView(store, compute, (o, kind) => soundTables.open(o, kind))],
     ['filter', 'Filter', () => filterView(store)],
     ['mod', 'Mod', () => mod.el],
     ['matrix', 'Matrix', () => matrixView(store)],

@@ -1,5 +1,6 @@
 // The patch being edited: values, change notifications and auto-save to localStorage.
 
+import { isSample } from '../dsp/grains';
 import { CUSTOM_TABLE, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, defaultValues, pi, sanitize } from '../dsp/params';
 import { INIT } from '../presets/factory';
 import { type Patch, cleanMacros, cleanTags, patchTables, patchToValues, valuesToPatchValues } from '../presets/patch';
@@ -165,8 +166,8 @@ export class Store {
   }
 
   /**
-   * Gives oscillator `osc` (0-based) a custom wavetable and switches it to that table, at the start
-   * of the sound: one undoable edit.
+   * Gives oscillator `osc` (0-based) its own sound and switches it to that, at the start of the
+   * sound: a custom wavetable (Table type, Custom table) or a recording (Sample type). One undoable edit.
    */
   setUserTable(osc: number, data: string): void {
     this.checkpoint(false);
@@ -175,11 +176,16 @@ export class Store {
     this.userTables = this.userTables.slice();
     this.userTables[osc] = data;
     const k = `osc${osc + 1}`;
-    const changes: [number, number][] = [
-      [pi(`${k}.type`), OSC_TYPE.table],
-      [pi(`${k}.table`), CUSTOM_TABLE],
-      [pi(`${k}.pos`), 0],
-    ];
+    const changes: [number, number][] = isSample(data)
+      ? [
+          [pi(`${k}.type`), OSC_TYPE.sample],
+          [pi(`${k}.pos`), 0],
+        ]
+      : [
+          [pi(`${k}.type`), OSC_TYPE.table],
+          [pi(`${k}.table`), CUSTOM_TABLE],
+          [pi(`${k}.pos`), 0],
+        ];
     this.dirty = true;
     this.tableHooks.forEach((h) => h(osc));
     for (const [i, v] of changes) {
@@ -323,11 +329,14 @@ export class Store {
     const patch: Patch = { name, category, values: valuesToPatchValues(this.values) };
     if (tags.length) patch.tags = tags.slice();
     if (this.macroNames.some(Boolean)) patch.macros = this.macroNames.slice();
-    // Only custom tables in use are kept: one an oscillator moved away from isn't saved with it.
+    // Only sounds in use are kept: one an oscillator moved away from isn't saved with it.
     const tables: Record<string, string> = {};
     for (let o = 0; o < OSC_COUNT; o++) {
       const k = `osc${o + 1}`;
-      if (this.userTables[o] && this.get(`${k}.type`) === OSC_TYPE.table && this.get(`${k}.table`) === CUSTOM_TABLE) tables[k] = this.userTables[o];
+      const t = this.userTables[o];
+      const type = this.get(`${k}.type`);
+      const used = isSample(t) ? type === OSC_TYPE.sample : type === OSC_TYPE.table && this.get(`${k}.table`) === CUSTOM_TABLE;
+      if (t && used) tables[k] = t;
     }
     if (Object.keys(tables).length) patch.tables = tables;
     return patch;

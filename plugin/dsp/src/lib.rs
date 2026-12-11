@@ -33,6 +33,7 @@ pub mod voice;
 pub mod alloc;
 pub mod synth;
 pub mod arp;
+pub mod grains;
 pub mod guard;
 pub mod wavetables;
 

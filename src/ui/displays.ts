@@ -4,6 +4,7 @@ import { Envelope, type EnvParams } from '../dsp/envelope';
 import { BASIC_SHAPES, CLASSIC_INDEX, CUSTOM_TABLE, FM_MAX_INDEX, FM_RATIOS, HARMONICS, OSC_TYPE, SHAPE, WARP, paramDef, pi, tableCaption, toNorm } from '../dsp/params';
 import { combine, filterResponse, magnitude } from '../dsp/response';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE, additiveAmps, additiveSpec } from '../dsp/wavetables';
+import { MAX_SAMPLE_LENGTH, SAMPLE_RATE, decodeSample, isSample } from '../dsp/grains';
 import type { Compute } from '../audio/engine';
 import { cssVar, fitCanvas, h } from './dom';
 import type { Store } from './store';
@@ -51,7 +52,22 @@ function warpPhase(mode: number, warp: number, p: number): number {
 /** Stacked view of a wavetable's frames with the current (warped) frame highlighted. */
 export function waveView(store: Store, compute: Compute, osc: number): HTMLElement {
   const k = `osc${osc}`;
-  const ids = ['table', 'pos', 'warp', 'warpMode', 'on', 'type', 'shape', 'pw', 'fmRatio', 'fmIndex', 'fmFeedback'].map((p) => pi(`${k}.${p}`));
+  const ids = ['table', 'pos', 'warp', 'warpMode', 'on', 'type', 'shape', 'pw', 'fmRatio', 'fmIndex', 'fmFeedback', 'grain', 'spray'].map((p) => pi(`${k}.${p}`));
+  // The last recording drawn, decoded once.
+  let shown: { s: string; peaks: Float32Array } | null = null;
+  const peaksOf = (s: string): Float32Array | null => {
+    if (shown?.s === s) return shown.peaks;
+    const x = decodeSample(s);
+    if (!x) return null;
+    // Loudest sample in each of 400 slices: enough for any width the view gets.
+    const peaks = new Float32Array(400);
+    for (let i = 0; i < x.length; i++) {
+      const j = Math.floor((i / x.length) * peaks.length);
+      peaks[j] = Math.max(peaks[j], Math.abs(x[i]));
+    }
+    shown = { s, peaks };
+    return peaks;
+  };
   const canvas = h('canvas', { class: 'wave-view', 'aria-hidden': 'true' });
   const POINTS = 160;
   const redraw = drawer(canvas, (ctx, w, hh) => {
@@ -59,9 +75,33 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
     const basic = store.values[ids[5]] === OSC_TYPE.basic;
     const isFm = store.values[ids[5]] === OSC_TYPE.fm;
     const isAdd = store.values[ids[5]] === OSC_TYPE.additive;
+    if (store.values[ids[5]] === OSC_TYPE.sample) {
+      // The whole recording, with the stretch grains start from (Position, widened by Spray) and one grain's length.
+      const s = store.userTables[osc - 1];
+      const peaks = isSample(s) ? peaksOf(s) : null;
+      if (!peaks) return;
+      const mid = hh / 2;
+      const len = (s.length - 3) * 0.375; // samples in the recording (base64 of 16-bit)
+      const pos = store.values[ids[1]];
+      const spray = store.values[ids[12]] * 0.25;
+      const grainW = Math.min(1, (store.values[ids[11]] * SAMPLE_RATE) / Math.max(1, Math.min(len, MAX_SAMPLE_LENGTH)));
+      const x0 = 2;
+      const pw = w - 4;
+      ctx.fillStyle = cssVar('--wave-back');
+      ctx.fillRect(x0 + Math.max(0, pos - spray) * pw, 0, Math.max(2, (Math.min(1, pos + spray) - Math.max(0, pos - spray)) * pw), hh);
+      ctx.fillStyle = store.values[ids[4]] > 0.5 ? cssVar('--accent') : cssVar('--muted');
+      for (let c = 0; c < pw; c++) {
+        const y = peaks[Math.floor((c / pw) * peaks.length)] * mid * 0.85;
+        ctx.fillRect(x0 + c, mid - y, 1, Math.max(1, y * 2));
+      }
+      ctx.fillStyle = cssVar('--text');
+      ctx.fillRect(x0 + pos * pw, 2, Math.max(2, grainW * pw), 4);
+      ctx.fillRect(x0 + pos * pw - 1, 0, 2, hh);
+      return;
+    }
     const tableIndex = basic || isFm ? CLASSIC_INDEX : store.values[ids[0]];
     const custom = !basic && !isFm && !isAdd && tableIndex === CUSTOM_TABLE;
-    const userData = store.userTables[osc - 1];
+    const userData = isSample(store.userTables[osc - 1]) ? '' : store.userTables[osc - 1];
     const data = custom ? (userData ? compute.peekUser(userData) : undefined) : compute.peekTable(tableIndex);
     const on = store.values[ids[4]] > 0.5;
     if (isAdd) {
@@ -200,14 +240,19 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
       const shape = store.values[ids[6]];
       caption.textContent =
         shape === SHAPE.square ? `Square ${Math.round((0.05 + 0.9 * store.values[ids[7]]) * 100)}%` : BASIC_SHAPES[shape];
+    } else if (store.values[ids[5]] === OSC_TYPE.sample) {
+      const s = store.userTables[osc - 1];
+      caption.textContent = !isSample(s)
+        ? 'No sound yet: tap Sound… to load or record one'
+        : `Grains from ${Math.round(store.values[ids[1]] * 100)}% · ${Math.round(store.values[ids[11]] * 1000)} ms`;
     } else if (store.values[ids[0]] === CUSTOM_TABLE) {
       const pos = store.values[ids[1]];
-      caption.textContent = !store.userTables[osc - 1] ? 'No sound yet: load or record one' : pos < 0.035 ? 'Start of the sound' : pos > 0.965 ? 'End of the sound' : `Through the sound ${Math.round(pos * 100)}%`;
+      caption.textContent = !store.userTables[osc - 1] || isSample(store.userTables[osc - 1]) ? 'No sound yet: load or record one' : pos < 0.035 ? 'Start of the sound' : pos > 0.965 ? 'End of the sound' : `Through the sound ${Math.round(pos * 100)}%`;
     } else {
       caption.textContent = tableCaption(store.values[ids[0]], store.values[ids[1]]);
     }
   };
-  for (const i of [0, 1, 5, 6, 7, 8, 9]) store.watch(ids[i], setCaption);
+  for (const i of [0, 1, 5, 6, 7, 8, 9, 11]) store.watch(ids[i], setCaption);
   return h('div', { class: 'wave-wrap' }, canvas, caption);
 }
 

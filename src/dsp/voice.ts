@@ -30,6 +30,7 @@ import {
   syncBeats,
 } from './params';
 import { FRAMES, FRAME_STRIDE, TABLE_SIZE, levelFor } from './wavetables';
+import { Grains, grainGain, type GrainBlock } from './grains';
 
 const INV_TWO_PI = 1 / (2 * Math.PI);
 export const BLOCK = 32;
@@ -48,6 +49,8 @@ export interface VoiceHost {
   /** Knob positions (0..1) of every parameter, kept in step with params. */
   readonly norm: Float32Array;
   readonly tables: Float32Array[];
+  /** Each oscillator's recorded sound for the Sample type (null when it has none). */
+  readonly samples: (Float32Array | null)[];
   readonly modWheel: number;
   readonly bend: number;
   readonly pressure: number;
@@ -85,6 +88,7 @@ export class VoiceScratch {
   unL = new Float32Array(MAX_UNISON);
   unR = new Float32Array(MAX_UNISON);
   unInc = new Float64Array(MAX_UNISON);
+  grain = new Float32Array(BLOCK);
 }
 
 /** Clears the first n samples (a plain loop beats TypedArray.fill at these sizes). */
@@ -122,6 +126,9 @@ export class Voice {
   /** FM modulator phase and last output (for feedback), per oscillator and unison voice. */
   private readonly modPhases = Array.from({ length: OSC_COUNT }, () => new Float64Array(MAX_UNISON));
   private readonly modLast = Array.from({ length: OSC_COUNT }, () => new Float64Array(MAX_UNISON));
+  /** Sample oscillators' grains, one set per oscillator. */
+  private readonly grains = Array.from({ length: OSC_COUNT }, () => new Grains());
+  private readonly grainBlock: GrainBlock = { position: 0, size: 0, density: 1, spray: 0, scan: 0, freq: 0 };
   readonly src = new Float32Array(NSRC);
   readonly mod = new Float32Array(NDEST);
   private rnd: () => number;
@@ -193,6 +200,8 @@ export class Voice {
           this.modLast[o][u] = 0;
         }
       }
+      // A different spray for every note, the same on every run (the plugin matches it).
+      this.grains[o].reset(Math.imul(order | 0, 0x9e3779b1) ^ Math.imul(note + 1, 0x85ebca6b) ^ (o + 1));
     }
   }
 
@@ -357,6 +366,7 @@ export class Voice {
       const basic = type === OSC_TYPE.basic;
       const fm = type === OSC_TYPE.fm;
       const additive = type === OSC_TYPE.additive;
+      const sample = type === OSC_TYPE.sample;
       const shape = p[op.shape];
       // Basic: sine / triangle / saw are frames of one shared table; a square is two saws apart.
       const pulse = basic && shape === SHAPE.square;
@@ -379,7 +389,8 @@ export class Voice {
       gain = (gain < 0 ? 0 : gain > 1 ? 1 : gain) * partGain;
       let pan = p[op.pan] + mod[dm.pan] * 2 + p[pp.pan];
       pan = pan < -1 ? -1 : pan > 1 ? 1 : pan;
-      const uni = p[op.unison];
+      // A Sample oscillator has no unison: its grains already make a cloud.
+      const uni = sample ? 1 : p[op.unison];
       let detune = norm[op.detune] + mod[dm.detune];
       detune = detune < 0 ? 0 : detune > 1 ? 1 : detune;
       const spread = p[op.spread];
@@ -429,7 +440,30 @@ export class Voice {
       const fmFeedbackWanted = p[op.fmFeedback] * Math.PI;
       const mph = this.modPhases[o];
       const mlast = this.modLast[o];
-      for (let u = 0; u < uni; u++) {
+      const sdata = sample ? host.samples[o] : null;
+      if (sdata) {
+        const gb = this.grainBlock;
+        gb.position = pos;
+        gb.size = p[op.grain];
+        gb.density = p[op.density];
+        gb.spray = p[op.spray];
+        gb.scan = p[op.scan];
+        gb.freq = freq;
+        const buf = sc.grain;
+        zero(buf, n);
+        this.grains[o].render(buf, n, sdata, sr, gb);
+        const gg = grainGain(gb.density);
+        const gl = sc.unL[0];
+        const gr = sc.unR[0];
+        for (let i = 0; i < n; i++) {
+          let v = buf[i] * gg;
+          if (ring !== 0) v += (v * prev[i] - v) * ring;
+          mono[i] += v;
+          oL[i] += v * gl;
+          oR[i] += v * gr;
+        }
+      }
+      for (let u = 0; u < (sample ? 0 : uni); u++) {
         let phase = ph[u];
         const uinc = sc.unInc[u];
         const gl = sc.unL[u];

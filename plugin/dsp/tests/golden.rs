@@ -8,6 +8,7 @@
 
 use donkey_dsp::generated::{CLASSIC_INDEX, FIRST_ADDITIVE, FIRST_USER, OSC_COUNT, P};
 use donkey_dsp::params::index_of;
+use donkey_dsp::grains::decode_sample;
 use donkey_dsp::resynth::{decode_user_table, USER_HARMONICS};
 use donkey_dsp::rng::Rng;
 use donkey_dsp::synth::Synth;
@@ -139,6 +140,7 @@ fn load_tables(s: &mut Synth, t: &Tables, user: &[String]) {
         if let Some(spectra) = user.get(o).and_then(|u| decode_user_table(u)) {
             s.set_table(FIRST_USER + o, build_user(&spectra, USER_HARMONICS).into());
         }
+        s.set_sample(o, user.get(o).and_then(|u| decode_sample(u)).map(Into::into));
     }
 }
 

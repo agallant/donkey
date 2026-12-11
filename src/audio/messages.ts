@@ -4,6 +4,8 @@ export type ToWorklet =
   | { t: 'param'; i: number; v: number }
   | { t: 'patch'; values: Float32Array }
   | { t: 'table'; i: number; data: Float32Array }
+  /** Oscillator `o`'s recorded sound for the Sample type (null for none). */
+  | { t: 'sample'; o: number; data: Float32Array | null }
   | { t: 'on'; note: number; vel: number; ch?: number }
   | { t: 'off'; note: number; ch?: number }
   | { t: 'bend'; v: number }
