@@ -48,6 +48,8 @@ pub struct Grains {
     timer: f64,
     scanned: f64,
     seed: u32,
+    /// The sound the grains are reading (where it is, and its length).
+    src: (usize, usize),
 }
 
 impl Default for Grains {
@@ -61,6 +63,7 @@ impl Default for Grains {
             timer: 0.0,
             scanned: 0.0,
             seed: 1,
+            src: (0, 0),
         }
     }
 }
@@ -96,8 +99,14 @@ impl Grains {
     pub fn render(&mut self, out: &mut [f32], n: usize, data: &[f32], sr: f64, b: &GrainBlock) {
         let l = data.len();
         let lf = l as f64;
+        // A new sound (shorter, say) silences the grains: their places don't fit it.
+        let src = (data.as_ptr() as usize, l);
+        if src != self.src {
+            self.on = [false; MAX_GRAINS];
+            self.src = src;
+        }
         let root_hz = 440.0 * 2f64.powf((SAMPLE_ROOT - 69.0) / 12.0);
-        let rate = ((b.freq / root_hz) * (SAMPLE_RATE / sr)).min(8.0);
+        let rate = (b.freq / root_hz) * (SAMPLE_RATE / sr);
         let len = (b.size * sr).floor().max(16.0);
         let interval = len / b.density;
         let scan_step = (b.scan * SAMPLE_RATE) / sr / lf;
@@ -133,8 +142,12 @@ impl Grains {
                 let s0 = data[j] as f64;
                 v += (s0 + (data[j1] as f64 - s0) * (p - j as f64)) * w * w;
                 let mut q = p + self.inc[g];
+                // High notes step more than once around a short sound per sample.
                 if q >= lf {
-                    q -= lf;
+                    q -= lf * (q / lf).floor();
+                }
+                if q >= lf {
+                    q = 0.0;
                 }
                 self.at[g] = q;
                 self.age[g] += 1.0;
@@ -192,5 +205,22 @@ mod tests {
         }
         assert!(out.iter().all(|x| x.is_finite() && x.abs() < 10.0));
         assert!(out[2400..].iter().any(|x| x.abs() > 0.1), "grains keep coming");
+    }
+
+    #[test]
+    fn a_shorter_sound_mid_note_silences_the_old_grains() {
+        let long: Vec<f32> = (0..96000).map(|i| ((i as f64) * 0.05).sin() as f32).collect();
+        let short: Vec<f32> = (0..2400).map(|i| ((i as f64) * 0.05).sin() as f32).collect();
+        let mut g = Grains::default();
+        g.reset(grain_seed(1, 60, 0));
+        let b = GrainBlock { position: 0.95, size: 0.3, density: 4.0, spray: 0.0, scan: 0.0, freq: 261.63 };
+        let mut out = vec![0.0f32; 128];
+        for _ in 0..20 {
+            g.render(&mut out, 128, &long, 48000.0, &b);
+        }
+        for _ in 0..40 {
+            g.render(&mut out, 128, &short, 48000.0, &b);
+            assert!(out.iter().all(|x| x.is_finite()));
+        }
     }
 }

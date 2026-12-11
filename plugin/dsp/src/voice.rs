@@ -587,10 +587,8 @@ impl Voice {
                 let gl = sc.un_l[0] as f64;
                 let gr = sc.un_r[0] as f64;
                 for i in 0..n {
-                    let mut v = buf[i] as f64 * gg;
-                    if ring != 0.0 {
-                        v += (v * prev[i] as f64 - v) * ring;
-                    }
+                    // Warp (Ring included) is hidden for a Sample oscillator, so it never applies here.
+                    let v = buf[i] as f64 * gg;
                     acc(&mut mono[i], v);
                     acc(&mut o_l[i], v * gl);
                     acc(&mut o_r[i], v * gr);

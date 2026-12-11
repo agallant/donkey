@@ -120,6 +120,8 @@ export class Grains {
   /** How far Scan has moved the start point, 0..1. */
   private scanned = 0;
   private seed = 1;
+  /** The sound the grains are reading: a new one (shorter, say) silences them, as their places don't fit it. */
+  private src: Float32Array | null = null;
 
   /** Silences every grain and starts again (a new note). `seed` makes each note's spray its own. */
   reset(seed: number): void {
@@ -143,7 +145,11 @@ export class Grains {
   /** Adds `n` samples of grains (unscaled) to `out`. */
   render(out: Float32Array, n: number, data: Float32Array, sr: number, b: GrainBlock): void {
     const L = data.length;
-    const rate = Math.min(8, (b.freq / ROOT_HZ) * (SAMPLE_RATE / sr));
+    if (data !== this.src) {
+      this.on.fill(0);
+      this.src = data;
+    }
+    const rate = (b.freq / ROOT_HZ) * (SAMPLE_RATE / sr);
     const len = Math.max(16, Math.floor(b.size * sr));
     const interval = len / b.density;
     const scanStep = (b.scan * SAMPLE_RATE) / sr / L;
@@ -178,7 +184,9 @@ export class Grains {
         const s0 = data[j];
         v += (s0 + (data[j1] - s0) * (p - j)) * w * w;
         let q = p + this.inc[g];
-        if (q >= L) q -= L;
+        // High notes step more than once around a short sound per sample.
+        if (q >= L) q -= L * Math.floor(q / L);
+        if (q >= L) q = 0;
         this.at[g] = q;
         this.age[g] += 1;
         if (this.age[g] >= this.len[g]) this.on[g] = 0;

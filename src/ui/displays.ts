@@ -82,20 +82,29 @@ export function waveView(store: Store, compute: Compute, osc: number): HTMLEleme
       if (!peaks) return;
       const mid = hh / 2;
       const len = (s.length - 3) * 0.375; // samples in the recording (base64 of 16-bit)
-      const pos = store.values[ids[1]];
+      // Where grains start, as playback has it: Position 100% is the beginning again.
+      const pos = store.values[ids[1]] % 1;
       const spray = store.values[ids[12]] * 0.25;
       const grainW = Math.min(1, (store.values[ids[11]] * SAMPLE_RATE) / Math.max(1, Math.min(len, MAX_SAMPLE_LENGTH)));
       const x0 = 2;
       const pw = w - 4;
+      // A stretch of the recording from `a` for `span` (0..1 of it), wrapping round to the start as playback does.
+      const stretch = (a: number, span: number, y: number, height: number) => {
+        if (span >= 1) return ctx.fillRect(x0, y, pw, height);
+        const from = a - Math.floor(a);
+        const first = Math.min(span, 1 - from);
+        ctx.fillRect(x0 + from * pw, y, Math.max(2, first * pw), height);
+        if (span > first) ctx.fillRect(x0, y, Math.max(2, (span - first) * pw), height);
+      };
       ctx.fillStyle = cssVar('--wave-back');
-      ctx.fillRect(x0 + Math.max(0, pos - spray) * pw, 0, Math.max(2, (Math.min(1, pos + spray) - Math.max(0, pos - spray)) * pw), hh);
+      stretch(pos - spray, spray * 2, 0, hh);
       ctx.fillStyle = store.values[ids[4]] > 0.5 ? cssVar('--accent') : cssVar('--muted');
       for (let c = 0; c < pw; c++) {
         const y = peaks[Math.floor((c / pw) * peaks.length)] * mid * 0.85;
         ctx.fillRect(x0 + c, mid - y, 1, Math.max(1, y * 2));
       }
       ctx.fillStyle = cssVar('--text');
-      ctx.fillRect(x0 + pos * pw, 2, Math.max(2, grainW * pw), 4);
+      stretch(pos, grainW, 2, 4);
       ctx.fillRect(x0 + pos * pw - 1, 0, 2, hh);
       return;
     }

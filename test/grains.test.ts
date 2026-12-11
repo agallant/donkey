@@ -101,4 +101,48 @@ describe('sample oscillator', () => {
       for (let o = 1; o <= 4; o++) expect(v[pi(`osc${o}.type`)]).not.toBe(OSC_TYPE.sample);
     }
   });
+
+  it('silences grains reading a sound that was swapped for a shorter one mid-note', () => {
+    const s = makeSynth({ 'osc1.type': OSC_TYPE.sample, 'osc1.pos': 0.9, 'osc1.grain': 0.3 });
+    s.setSample(0, decodeSample(encodeSample(tone(SAMPLE_RATE * 4)))!);
+    expect(peak(render(s, [60], 0.2))).toBeGreaterThan(0.01);
+    s.setSample(0, decodeSample(encodeSample(tone(Math.round(SAMPLE_RATE * 0.1))))!);
+    const L = new Float32Array(128);
+    const R = new Float32Array(128);
+    for (let k = 0; k < 40; k++) {
+      s.process(L, R, 128);
+      expect(L.every(Number.isFinite)).toBe(true);
+    }
+  });
+
+  it('keeps following the keys an octave apart however high it plays', () => {
+    const params = { 'osc1.type': OSC_TYPE.sample, 'osc1.octave': 3, 'osc1.semi': 12, 'osc1.grain': 0.2, 'osc1.density': 2 };
+    const snd = decodeSample(encodeSample(tone(SAMPLE_RATE, 110)))!;
+    const crossings = (x: Float32Array) => x.subarray(9600).reduce((c, v, i, a) => c + (i > 0 && (a[i - 1] < 0) !== (v < 0) ? 1 : 0), 0);
+    const play = (note: number) => {
+      const s = makeSynth(params);
+      s.setSample(0, snd);
+      return crossings(render(s, [note], 0.5));
+    };
+    const ratio = play(72) / play(60);
+    expect(ratio).toBeGreaterThan(1.8);
+    expect(ratio).toBeLessThan(2.2);
+  });
+
+  it('ignores a hidden Ring warp, which would silence it with osc 4 off', () => {
+    const s = makeSynth({ 'osc1.type': OSC_TYPE.sample, 'osc1.warpMode': 6, 'osc1.warp': 1, 'osc4.on': 0 });
+    s.setSample(0, decodeSample(encodeSample(tone(SAMPLE_RATE, 220)))!);
+    expect(peak(render(s, [60], 0.4))).toBeGreaterThan(0.03);
+  });
+
+  it('leaves the hidden Warp of a Sample oscillator alone when mutating', () => {
+    const rnd = seededRandom(9);
+    const v: Float32Array = makeSynth({ 'osc1.type': OSC_TYPE.sample }).params.slice();
+    for (let k = 0; k < 100; k++) {
+      const m = randomize(v, { mode: 'mutate', amount: 1, sections: ['osc'] }, rnd);
+      if (m[pi('osc1.type')] !== OSC_TYPE.sample) continue;
+      expect(m[pi('osc1.warp')]).toBe(v[pi('osc1.warp')]);
+      expect(m[pi('osc1.warpMode')]).toBe(v[pi('osc1.warpMode')]);
+    }
+  });
 });

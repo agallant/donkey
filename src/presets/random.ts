@@ -65,7 +65,7 @@ function relevantOsc(id: string, values: ArrayLike<number>): boolean {
   if (/^add/.test(name)) return type === OSC_TYPE.additive;
   if (/^(grain|density|spray|scan)$/.test(name)) return type === OSC_TYPE.sample;
   if (/^(table|pos)$/.test(name)) return type === OSC_TYPE.table || (name === 'pos' && (type === OSC_TYPE.additive || type === OSC_TYPE.sample));
-  if (/^warp/.test(name)) return type !== OSC_TYPE.fm;
+  if (/^warp/.test(name)) return type !== OSC_TYPE.fm && type !== OSC_TYPE.sample;
   return true;
 }
 

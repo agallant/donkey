@@ -479,8 +479,8 @@ export class Voice {
         const gl = sc.unL[0];
         const gr = sc.unR[0];
         for (let i = 0; i < n; i++) {
-          let v = buf[i] * gg;
-          if (ring !== 0) v += (v * prev[i] - v) * ring;
+          // Warp (Ring included) is hidden for a Sample oscillator, so it never applies here.
+          const v = buf[i] * gg;
           mono[i] += v;
           oL[i] += v * gl;
           oR[i] += v * gr;
