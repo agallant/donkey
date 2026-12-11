@@ -810,9 +810,14 @@ a.btn {
   border-top: 1px solid var(--line);
 }
 
-.step.rest .step-bar {
+.step.rest:not(.lane) .step-bar {
   background: none;
   border-top-color: var(--line);
+}
+
+/* A rest plays no note, so its lane value shows dimmed but still visible. */
+.step.rest.lane .step-bar {
+  opacity: 0.3;
 }
 
 .step.beyond {
