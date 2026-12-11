@@ -86,6 +86,22 @@ impl Default for Scratch {
 }
 
 /// What voices read from the synth that owns them (the TypeScript VoiceHost and AllocHost).
+/// What each mod-matrix slot adds to its destination for a voice whose sources are `src` (all 0
+/// for no voice): the same sum the voice makes, so the interface can show where modulation has
+/// moved a knob. Mirrors `slotValues` in src/dsp/voice.ts.
+pub fn slot_values(p: &[f32], src: Option<&[f32; NSRC]>, out: &mut [f32; MOD_SLOTS]) {
+    for (s, o) in out.iter_mut().enumerate() {
+        let sl = &P.mods[s];
+        *o = match src {
+            Some(src) if p[sl.src] != 0.0 && p[sl.amt] != 0.0 => {
+                let via = p[sl.via] as usize;
+                src[p[sl.src] as usize] * p[sl.amt] * if via > 0 { src[via] } else { 1.0 }
+            }
+            _ => 0.0,
+        };
+    }
+}
+
 pub struct Ctx {
     pub sr: f64,
     pub params: Vec<f32>,

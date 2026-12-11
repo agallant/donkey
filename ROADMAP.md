@@ -7,9 +7,9 @@ updated as they merge.
    opening it loads the sound, ready to play from the keys or pads, with no server involved.
    Links are compressed where the browser can do it; a browser that can't decompress (older
    Safari, before 16.4) says so, and a link made there is plain and opens anywhere.
-2. **Per-step parameter changes in the sequencer.** *(This PR.)* Each step can set its own filter cutoff,
+2. **Per-step parameter changes in the sequencer.** *(Done.)* Each step can set its own filter cutoff,
    wavetable position or a mod amount, so a pattern moves the sound as well as the pitch.
-3. **Live visuals.** An oscilloscope and spectrum of what's playing, and knobs that show their
+3. **Live visuals.** *(This PR.)* An oscilloscope and spectrum of what's playing, and knobs that show their
    modulation moving as you play, so the mod matrix is easier to follow.
 4. **Export a sequencer pattern as a MIDI file**, to drag a sequence written on the phone into a
    DAW.
