@@ -39,5 +39,19 @@ fn main() {
         code.push_str(&format!("    ({rel:?}, include_bytes!({:?})),\n", abs.to_string_lossy()));
     }
     code.push_str("];\n");
-    fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("assets.rs"), code).unwrap();
+    let out = Path::new(&env::var("OUT_DIR").unwrap()).to_path_buf();
+    fs::write(out.join("assets.rs"), code).unwrap();
+
+    // Linux: the window helper (plugin/webview, built first), carried for users who opt in to it.
+    println!("cargo:rerun-if-env-changed=DONKEY_WEBVIEW_BIN");
+    let helper = env::var_os("DONKEY_WEBVIEW_BIN").filter(|_| os == "linux").map(PathBuf::from).filter(|p| p.is_file());
+    let code = match helper {
+        Some(p) => {
+            println!("cargo:rerun-if-changed={}", p.display());
+            let abs = fs::canonicalize(&p).unwrap();
+            format!("pub static WEBVIEW: Option<&[u8]> = Some(include_bytes!({:?}));\n", abs.to_string_lossy())
+        }
+        None => "pub static WEBVIEW: Option<&[u8]> = None;\n".to_string(),
+    };
+    fs::write(out.join("webview.rs"), code).unwrap();
 }

@@ -280,6 +280,25 @@ describe('plugin bridge over a WebSocket (Linux: the app in the browser)', () =>
     expect(reloads).toBe(1);
   });
 
+  it('hears when the DAW window can show the interface, once the plugin has checked', async () => {
+    const { connectPlugin, pluginEvents, pluginInfo } = await import('../src/audio/plugin');
+    fake.__DONKEY_PLUGIN__ = { version: 'test', ws: true, embed: { ok: false, on: false } } as never;
+    let told = 0;
+    pluginEvents.onEmbed = () => told++;
+    void connectPlugin();
+    const ws = FakeSocket.last!;
+    ws.open();
+    ws.onmessage!({ data: JSON.stringify(init()) });
+    ws.onmessage!({ data: JSON.stringify({ t: 'embed', ok: true, on: false }) });
+    expect(told).toBe(1);
+    expect(pluginInfo()?.embed).toEqual({ ok: true, on: false, reopen: false });
+    // The answer to a choice made here, even one that changes nothing shown so far.
+    ws.onmessage!({ data: JSON.stringify({ t: 'embed', ok: true, on: true, reopen: true }) });
+    expect(told).toBe(2);
+    expect(pluginInfo()?.embed).toEqual({ ok: true, on: true, reopen: true });
+    pluginEvents.onEmbed = null;
+  });
+
   it('steps aside for a newer tab', async () => {
     const { connectPlugin, goneMessage, REPLACED } = await import('../src/audio/plugin');
     void connectPlugin();
@@ -287,5 +306,29 @@ describe('plugin bridge over a WebSocket (Linux: the app in the browser)', () =>
     FakeSocket.last!.onclose!({ code: REPLACED });
     expect(shown).toBe(goneMessage(REPLACED));
     expect(retry).toBeNull();
+  });
+});
+
+describe('plugin window choice (Linux)', () => {
+  it('is offered only where the window helper works, and sends the choice', async () => {
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => {
+        const el = { tag, value: '', children: [] as unknown[], listeners: {} as Record<string, () => void>, setAttribute() {}, append(...c: unknown[]) { el.children.push(...c); }, addEventListener(k: string, f: () => void) { el.listeners[k] = f; } };
+        return el;
+      },
+      createTextNode: (t: string) => t,
+    });
+    const { pluginWindowPanel } = await import('../src/ui/plugin-window');
+    expect(pluginWindowPanel(null)).toBeNull();
+    expect(pluginWindowPanel({ version: 't', ws: true, embed: { ok: false, on: false } })).toBeNull();
+    const panel = pluginWindowPanel({ version: 't', ws: true, embed: { ok: true, on: true } }) as unknown as { children: { tag: string; value: string; listeners: Record<string, () => void> }[] };
+    const sel = panel.children.find((c) => c.tag === 'select')!;
+    expect(sel.value).toBe('window');
+    sel.value = 'browser';
+    sel.listeners.change();
+    expect(sent).toContainEqual({ t: 'embed', on: false });
+    // The DAW kept its window's size: the section says what to do.
+    const waiting = pluginWindowPanel({ version: 't', ws: true, embed: { ok: true, on: true, reopen: true } }) as unknown as { children: { tag: string; children: unknown[] }[] };
+    expect(String(waiting.children.find((c) => c.tag === 'p')!.children[0])).toContain('open it again');
   });
 });

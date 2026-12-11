@@ -54,7 +54,8 @@ the app's About screen)
 - **115 factory presets** (and growing: packs of basses, leads, pads and keys, plucks and drums, and
   a **Multis** section of multi-part ensemble patches, marked with a parts badge), tagged by character (Warm, Wide, Plucky…) with search, tag filters,
   favourites and a recent list, each trimmed to the same loudness (`npm run levels` re-trims after
-  edits); presets can name their macros; user presets saved on the device, import/export as JSON, and a
+  edits); presets can name their macros; user presets saved on the device, import/export as JSON, **share a sound as a link or QR code** (Presets → Share sound…: the sound
+  travels inside the link, so whoever opens it hears it straight away), and a
   "surprise me" randomizer that stays musical: it can mutate the current sound by an amount you
   choose or roll a new one, limited to the oscillators, filters, envelopes, matrix, effects and/or the
   sequence (long-press the 🎲 for its settings).
@@ -104,7 +105,8 @@ Intel, macOS 11 or later with Safari 15.4 or later), Windows 10 or later, or Lin
   window needs the WebView2 Runtime, which up-to-date Windows includes.
 - **Linux:** VST3 and CLAP. The interface opens in your web browser: opening Donkey's window in
   the DAW opens a tab with the full app, which works while that window is open. The window keeps
-  a button to open the tab again.
+  a button to open the tab again and, where WebKitGTK 4.1 is installed, one to show the interface
+  in the window itself instead.
 
 Every setting is a host parameter you can automate, and patches load and save with the project.
 How it's built and how it plays: [plugin/README.md](plugin/README.md).
