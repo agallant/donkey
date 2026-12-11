@@ -40,6 +40,46 @@ enum FromPage {
     Xy { i: usize, v: f64 },
     Sustain { on: bool },
     Panic,
+    /// A file the page wants saved (a preset export): the webview has no downloads of its own.
+    Save { id: u64, name: String, text: String },
+}
+
+/// Where saved files go: the user's Downloads folder, or their home folder without one.
+fn downloads_dir() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+    let home = std::path::PathBuf::from(home);
+    let d = home.join("Downloads");
+    Some(if d.is_dir() { d } else { home })
+}
+
+/// The largest file the page may have written (a bank of presets with recorded sounds in it).
+const MAX_SAVE: usize = 64 << 20;
+
+/// Writes a preset file from the page into `dir`, under a safe version of `name` that doesn't
+/// replace an existing file. Returns where it went.
+pub fn save_file(dir: &std::path::Path, name: &str, text: &str) -> Result<std::path::PathBuf, String> {
+    if text.len() > MAX_SAVE {
+        return Err("That's too much to save in one file.".into());
+    }
+    // Only plain characters, always ending in .donkey.json: never a path, never another kind of file.
+    let stem: String = name.trim_end_matches(".donkey.json").chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ')).take(60).collect();
+    let stem = match stem.trim() {
+        "" => "donkey",
+        s => s,
+    };
+    for n in 1..1000 {
+        let file = if n == 1 { format!("{stem}.donkey.json") } else { format!("{stem} ({n}).donkey.json") };
+        let path = dir.join(file);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                use std::io::Write;
+                return f.write_all(text.as_bytes()).map(|_| path).map_err(|e| format!("The file couldn't be written: {e}"));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("The file couldn't be written: {e}")),
+        }
+    }
+    Err("There are too many files with that name already.".into())
 }
 
 /// Sets parameters the way the host should hear about it (a gesture per change), and reads the
@@ -408,6 +448,14 @@ impl Bridge {
         match msg {
             FromPage::Ready => return vec![self.init()],
             FromPage::Poll => return self.poll(),
+            FromPage::Save { id, name, text } => {
+                let saved = downloads_dir().ok_or_else(|| "There's no home folder to save into.".to_string()).and_then(|d| save_file(&d, &name, &text));
+                return vec![match saved {
+                    Ok(path) => json!({ "t": "saved", "id": id, "path": path.display().to_string() }),
+                    Err(error) => json!({ "t": "saved", "id": id, "error": error }),
+                }
+                .to_string()];
+            }
             FromPage::Param { i, v } => self.set_param(i, v, setter),
             FromPage::Patch { values } => {
                 if values.len() == PARAM_COUNT {
@@ -570,6 +618,24 @@ impl Bridge {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_saved_preset_file_gets_a_safe_name_and_never_replaces_one() {
+        let dir = std::env::temp_dir().join(format!("donkey-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = save_file(&dir, "My Pad.donkey.json", "{}").unwrap();
+        assert_eq!(a.file_name().unwrap(), "My Pad.donkey.json");
+        let b = save_file(&dir, "My Pad.donkey.json", "[]").unwrap();
+        assert_eq!(b.file_name().unwrap(), "My Pad (2).donkey.json");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "{}");
+        let c = save_file(&dir, "../../etc/passwd", "x").unwrap();
+        assert_eq!(c.parent().unwrap(), dir.as_path());
+        assert_eq!(c.file_name().unwrap(), "etcpasswd.donkey.json");
+        assert_eq!(save_file(&dir, "///", "x").unwrap().file_name().unwrap(), "donkey.donkey.json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use donkey_dsp::params::index_of;
     use std::cell::RefCell;

@@ -76,7 +76,9 @@ by itself when it opens again, without a second tab. The server runs until the p
 removed. Presets saved in that tab are kept by the browser for its address: usually
 `http://127.0.0.1:47800`, but another port when that one is taken (another instance's window is
 open, or another program uses it), and a tab on another port doesn't see them. Export moves them
-across.
+across. In the webview (macOS, Windows), which has no downloads, Export sends the file to the
+plugin (`save` message), which writes it to the user's Downloads folder under a safe name that
+never replaces an existing file, and answers with the path (`saved`).
 
 ## Keeping the port in step
 

@@ -289,3 +289,28 @@ describe('plugin bridge over a WebSocket (Linux: the app in the browser)', () =>
     expect(retry).toBeNull();
   });
 });
+
+describe('saving files from the plugin', () => {
+  it('asks the plugin to write the file (a webview has no downloads) and hears where it went', async () => {
+    fake.setTimeout = () => 0;
+    const { connectPlugin, pluginSave, pluginSaves } = await import('../src/audio/plugin');
+    void connectPlugin();
+    expect(pluginSaves()).toBe(true);
+    const ok = pluginSave('Pad.donkey.json', '{"x":1}');
+    const req = sent.find((m) => m.t === 'save')!;
+    expect(req).toMatchObject({ name: 'Pad.donkey.json', text: '{"x":1}' });
+    fake.__donkeyReceive!({ t: 'saved', id: req.id, path: '/home/me/Downloads/Pad.donkey.json' });
+    await expect(ok).resolves.toBe('/home/me/Downloads/Pad.donkey.json');
+    const bad = pluginSave('Pad.donkey.json', '{}');
+    const req2 = sent.filter((m) => m.t === 'save')[1];
+    fake.__donkeyReceive!({ t: 'saved', id: req2.id, error: 'Disk full' });
+    await expect(bad).rejects.toThrow('Disk full');
+  });
+
+  it('leaves saving to the browser on Linux, where the page is in a real browser tab', async () => {
+    fake.__DONKEY_PLUGIN__ = { version: 'test', ws: true } as never;
+    delete fake.ipc;
+    const { pluginSaves } = await import('../src/audio/plugin');
+    expect(pluginSaves()).toBe(false);
+  });
+});

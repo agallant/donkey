@@ -36,7 +36,9 @@ export interface PluginInit {
 type FromPlugin =
   | ({ t: 'init' } & PluginInit)
   | { t: 'params'; changes: [number, number][] }
-  | ({ t: 'stats' } & Omit<WorkletStats, 't'>);
+  | ({ t: 'stats' } & Omit<WorkletStats, 't'>)
+  /** The answer to a `save`: where the file went, or why it couldn't be written. */
+  | { t: 'saved'; id: number; path?: string; error?: string };
 
 type ToPlugin =
   | Exclude<ToWorklet, { t: 'tuning' } | { t: 'patch' }>
@@ -46,7 +48,8 @@ type ToPlugin =
   | { t: 'ready' }
   | { t: 'poll' }
   | { t: 'user'; o: number; data: string }
-  | { t: 'ui'; data: string };
+  | { t: 'ui'; data: string }
+  | { t: 'save'; id: number; name: string; text: string };
 
 interface PluginWindow {
   __DONKEY_PLUGIN__?: PluginInfo;
@@ -147,6 +150,32 @@ export const pluginEvents: {
   onStats: ((s: WorkletStats) => void) | null;
 } = { onParams: null, onStats: null };
 
+/** Saves waiting for the plugin's answer, by id. */
+const saving = new Map<number, { resolve: (path: string) => void; reject: (e: Error) => void }>();
+let saveId = 0;
+
+/**
+ * True when a file has to be saved by the plugin: a webview (macOS, Windows) has no downloads of
+ * its own. On Linux the page is in the user's browser, which downloads as usual.
+ */
+export function pluginSaves(): boolean {
+  const info = pluginInfo();
+  return !!info && !info.ws;
+}
+
+/** Has the plugin write a file into the Downloads folder; resolves with where it went. */
+export function pluginSave(name: string, text: string): Promise<string> {
+  const id = ++saveId;
+  return new Promise((resolve, reject) => {
+    saving.set(id, { resolve, reject });
+    send({ t: 'save', id, name, text });
+    // No answer (an older plugin, say): say so rather than wait for ever.
+    window.setTimeout(() => {
+      if (saving.delete(id)) reject(new Error('The plugin didn’t answer. Update it from the Download plugin button in the menu.'));
+    }, 10000);
+  });
+}
+
 /**
  * Connects to the plugin: resolves with what the plugin holds, once it answers. When the host later
  * loads other state into the plugin (opening a project, a preset of its own), the page starts over
@@ -163,6 +192,12 @@ export function connectPlugin(): Promise<PluginInit> {
         } else location.reload();
       } else if (m.t === 'params') pluginEvents.onParams?.(m.changes);
       else if (m.t === 'stats') pluginEvents.onStats?.({ ...m, t: 'stats' });
+      else if (m.t === 'saved') {
+        const done = saving.get(m.id);
+        saving.delete(m.id);
+        if (m.path) done?.resolve(m.path);
+        else done?.reject(new Error(m.error || 'The file couldn’t be saved.'));
+      }
     };
     win.__donkeyReceive = receive;
     if (!win.ipc) openSocket(receive);

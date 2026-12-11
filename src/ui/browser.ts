@@ -4,6 +4,7 @@ import { FACTORY } from '../presets/factory';
 import type { Library } from '../presets/library';
 import { Favourites, matchesSearch } from '../presets/favourites';
 import { CATEGORIES, MAX_TAGS, type Patch, TAGS, parseBank, partsUsed, toBankFile } from '../presets/patch';
+import { pluginSave, pluginSaves } from '../audio/plugin';
 import { h } from './dom';
 import type { Store } from './store';
 
@@ -17,6 +18,20 @@ export function download(name: string, text: string): void {
 }
 
 const safeFile = (s: string) => s.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'patch';
+
+/**
+ * Saves presets as a file: a download in a browser; inside the plugin's own window (which has no
+ * downloads), the plugin writes it to the Downloads folder. Returns what to tell the user, if anything.
+ */
+export async function savePresetFile(name: string, patches: Patch[]): Promise<string | null> {
+  const text = JSON.stringify(toBankFile(patches), null, 1);
+  if (!pluginSaves()) {
+    download(name, text);
+    return null;
+  }
+  const path = await pluginSave(name, text);
+  return `Saved to ${path}. Import it in the app (or another copy of the plugin) to use it there.`;
+}
 
 export class PresetBrowser {
   readonly dialog: HTMLDialogElement;
@@ -34,6 +49,14 @@ export class PresetBrowser {
   private saveTags = new Set<string>();
   private filterRow = h('div', { class: 'chips chips-scroll', role: 'group', 'aria-label': 'Filter presets' });
   private tagRow = h('details', { class: 'tagpick' });
+
+  /** Exports presets as a file and says how it went. */
+  private exportFile(name: string, patches: Patch[]): void {
+    savePresetFile(name, patches).then(
+      (msg) => msg && this.say(msg),
+      (err: unknown) => this.say(err instanceof Error ? err.message : 'The file couldn’t be saved.'),
+    );
+  }
 
   constructor(
     private store: Store,
@@ -103,7 +126,7 @@ export class PresetBrowser {
           h('button', { type: 'button', class: 'btn', onclick: () => fileInput.click() }, 'Import…'),
           h(
             'button',
-            { type: 'button', class: 'btn', onclick: () => download(`${safeFile(this.store.name)}.donkey.json`, JSON.stringify(toBankFile([this.store.snapshot()]), null, 1)) },
+            { type: 'button', class: 'btn', onclick: () => this.exportFile(`${safeFile(this.store.name)}.donkey.json`, [this.store.snapshot()]) },
             'Export sound',
           ),
           h(
@@ -113,7 +136,7 @@ export class PresetBrowser {
               class: 'btn',
               onclick: () => {
                 if (!this.library.all.length) this.say('No user presets yet: save one first.');
-                else download('donkey-presets.donkey.json', JSON.stringify(toBankFile([...this.library.all]), null, 1));
+                else this.exportFile('donkey-presets.donkey.json', [...this.library.all]);
               },
             },
             'Export my presets',
