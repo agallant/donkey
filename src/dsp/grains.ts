@@ -167,7 +167,8 @@ export class Grains {
           // Rounding can turn a tiny negative start into exactly 1: the same point as 0.
           if (start >= 1) start = 0;
           this.at[g] = start * L;
-          this.inc[g] = rate;
+          // The step, less whole trips round the sound: high notes step round it many times.
+          this.inc[g] = rate - L * Math.floor(rate / L);
           this.age[g] = 0;
           this.len[g] = len;
           this.on[g] = 1;
@@ -183,10 +184,10 @@ export class Grains {
         const j1 = j + 1 >= L ? 0 : j + 1;
         const s0 = data[j];
         v += (s0 + (data[j1] - s0) * (p - j)) * w * w;
+        // Both are in [0, L), so one wrap brings the sum back (and rounding can't take it below 0).
         let q = p + this.inc[g];
-        // High notes step more than once around a short sound per sample.
-        if (q >= L) q -= L * Math.floor(q / L);
-        if (q >= L) q = 0;
+        if (q >= L) q -= L;
+        if (q >= L || q < 0) q = 0;
         this.at[g] = q;
         this.age[g] += 1;
         if (this.age[g] >= this.len[g]) this.on[g] = 0;

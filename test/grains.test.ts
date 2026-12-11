@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_GRAINS, MAX_SAMPLE_LENGTH, SAMPLE_RATE, decodeSample, encodeSample, isSample, prepareSample } from '../src/dsp/grains';
+import { Grains, MAX_GRAINS, MAX_SAMPLE_LENGTH, SAMPLE_RATE, decodeSample, encodeSample, isSample, prepareSample } from '../src/dsp/grains';
 import { OSC_TYPE, pi } from '../src/dsp/params';
 import { INIT } from '../src/presets/factory';
 import { parseBank, toBankFile } from '../src/presets/patch';
@@ -143,6 +143,21 @@ describe('sample oscillator', () => {
       if (m[pi('osc1.type')] !== OSC_TYPE.sample) continue;
       expect(m[pi('osc1.warp')]).toBe(v[pi('osc1.warp')]);
       expect(m[pi('osc1.warpMode')]).toBe(v[pi('osc1.warpMode')]);
+    }
+  });
+
+  it('stays inside a tiny sound however far the pitch is pushed', () => {
+    const data = decodeSample(encodeSample(tone(65)))!;
+    // Steps of about 1e16 samples: where subtracting whole lengths after the step loses so much
+    // precision that the position came out negative (and read before the sound).
+    const rootHz = 440 * Math.pow(2, (60 - 69) / 12);
+    for (let e = 15.95; e < 16; e += 0.0005) {
+      const freq = 10 ** e * rootHz * (44100 / SAMPLE_RATE);
+      const g = new Grains();
+      g.reset(7);
+      const out = new Float32Array(256);
+      g.render(out, out.length, data, 44100, { position: 0, size: 0.02, density: 8, spray: 0, scan: 0, freq });
+      expect(out.every(Number.isFinite)).toBe(true);
     }
   });
 });

@@ -123,7 +123,8 @@ impl Grains {
                         start = 0.0;
                     }
                     self.at[g] = start * lf;
-                    self.inc[g] = rate;
+                    // The step, less whole trips round the sound: high notes step round it many times.
+                    self.inc[g] = rate - lf * (rate / lf).floor();
                     self.age[g] = 0.0;
                     self.len[g] = len;
                     self.on[g] = true;
@@ -141,12 +142,12 @@ impl Grains {
                 let j1 = if j + 1 >= l { 0 } else { j + 1 };
                 let s0 = data[j] as f64;
                 v += (s0 + (data[j1] as f64 - s0) * (p - j as f64)) * w * w;
+                // Both are in [0, l), so one wrap brings the sum back (and rounding can't take it below 0).
                 let mut q = p + self.inc[g];
-                // High notes step more than once around a short sound per sample.
                 if q >= lf {
-                    q -= lf * (q / lf).floor();
+                    q -= lf;
                 }
-                if q >= lf {
+                if q >= lf || q < 0.0 {
                     q = 0.0;
                 }
                 self.at[g] = q;
@@ -220,6 +221,22 @@ mod tests {
         }
         for _ in 0..40 {
             g.render(&mut out, 128, &short, 48000.0, &b);
+            assert!(out.iter().all(|x| x.is_finite()));
+        }
+    }
+
+    #[test]
+    fn a_huge_pitch_stays_inside_a_tiny_sound() {
+        let data: Vec<f32> = (0..65).map(|i| ((i as f64) * 0.3).sin() as f32).collect();
+        // Steps of about 1e16 samples, where subtracting whole lengths after the step lost precision.
+        let root_hz = 440.0 * 2f64.powf((SAMPLE_ROOT - 69.0) / 12.0);
+        for k in 0..100 {
+            let freq = 10f64.powf(15.95 + k as f64 * 0.0005) * root_hz * (44100.0 / SAMPLE_RATE);
+            let mut g = Grains::default();
+            g.reset(7);
+            let b = GrainBlock { position: 0.0, size: 0.02, density: 8.0, spray: 0.0, scan: 0.0, freq };
+            let mut out = vec![0.0f32; 256];
+            g.render(&mut out, 256, &data, 44100.0, &b);
             assert!(out.iter().all(|x| x.is_finite()));
         }
     }
