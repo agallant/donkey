@@ -111,26 +111,34 @@ export function stepsEditor(store: Store): HTMLElement {
   let drawLane: 'la' | 'lb' = 'la';
   let lastX = NaN;
   let lastY = NaN;
-  const drawPoint = (x: number, y: number) => {
+  // A stroke segment's hits: all read (hit cell and its rect) before any is written, so one
+  // pointermove forces at most one layout however many points it samples.
+  const hitStep: number[] = [];
+  const hitValue: number[] = [];
+  const hit = (x: number, y: number) => {
     const el = document.elementFromPoint(x, y)?.closest('.step');
     const s = el ? cells.indexOf(el as HTMLButtonElement) : -1;
     if (s < 0 || cells[s].hidden) return;
     const r = cells[s].getBoundingClientRect();
     const v = Math.max(-1, Math.min(1, 1 - (2 * (y - r.top)) / r.height));
     // Near the middle snaps to zero, so a lane is easy to clear.
-    store.set(ids(s)[drawLane], Math.abs(v) < 0.06 ? 0 : Math.round(v * 100) / 100);
-    if (s !== selected) select(s);
+    hitStep.push(s);
+    hitValue.push(Math.abs(v) < 0.06 ? 0 : Math.round(v * 100) / 100);
   };
   const drawAt = (e: PointerEvent) => {
     const [x, y] = [e.clientX, e.clientY];
+    hitStep.length = hitValue.length = 0;
     if (Number.isFinite(lastX)) {
       // A point every few pixels: finer than any cell, so none the line crosses is missed.
       const n = Math.min(200, Math.ceil(Math.hypot(x - lastX, y - lastY) / 4));
-      for (let i = 1; i < n; i++) drawPoint(lastX + ((x - lastX) * i) / n, lastY + ((y - lastY) * i) / n);
+      for (let i = 1; i < n; i++) hit(lastX + ((x - lastX) * i) / n, lastY + ((y - lastY) * i) / n);
     }
-    drawPoint(x, y);
+    hit(x, y);
     lastX = x;
     lastY = y;
+    for (let i = 0; i < hitStep.length; i++) store.set(ids(hitStep[i])[drawLane], hitValue[i]);
+    const s = hitStep[hitStep.length - 1];
+    if (s !== undefined && s !== selected) select(s);
   };
   grid.addEventListener('pointerdown', (e) => {
     // One drawing gesture at a time (isPrimary is per pointer type: a touch and a mouse can both be
