@@ -462,7 +462,7 @@ export function fxView(store: Store, output?: { canvas: HTMLElement; modes: HTML
   return wrap;
 }
 
-export function playView(store: Store, xyPads: HTMLElement, openPatterns: () => void = () => undefined): HTMLElement {
+export function playView(store: Store, xyPads: HTMLElement, openPatterns: () => void = () => undefined, openMidi: () => void = () => undefined): HTMLElement {
   const wrap = h('div', { class: 'panels' });
   const g = 'Voice';
   wrap.append(
@@ -494,7 +494,7 @@ export function playView(store: Store, xyPads: HTMLElement, openPatterns: () => 
   wrap.append(
     panel(
       'Pattern',
-      { headerExtra: [h('button', { type: 'button', class: 'btn', onclick: openPatterns }, 'Patterns…')] },
+      { headerExtra: [h('button', { type: 'button', class: 'btn', onclick: openMidi }, 'MIDI…'), h('button', { type: 'button', class: 'btn', onclick: openPatterns }, 'Patterns…')] },
       stepsEditor(store),
     ),
   );

@@ -1479,6 +1479,15 @@ a.btn {
   line-height: 1.5;
 }
 
+/* ---- Export MIDI ---------------------------------------------------------------------------- */
+.midi-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  align-items: start;
+  gap: 12px;
+  margin: 12px 0;
+}
+
 /* Linux plugin: holds the window choice, which can appear after the sheet is built. */
 .plugin-window-slot {
   display: contents;
