@@ -5,7 +5,7 @@ use crate::alloc::{prime, Allocator, Direct};
 use crate::arp::{mode as arp_mode, Arp, ArpHost, ArpSettings};
 use crate::generated::{
     ARP_STEPS, CHAIN_PATTERNS, DIVISION_BEATS, LFO_COUNT, MOD_SLOTS, OSC_COUNT, P, PARAMS, PARAM_COUNT, PART_COUNT, PATTERNS,
-    TABLE_SLOTS,
+    STEP_LANES, TABLE_SLOTS,
 };
 use crate::lfo::Lfo;
 use crate::params::{default_values, sanitize, sync_beats, to_norm};
@@ -154,7 +154,20 @@ struct Host<'a> {
 
 impl ArpHost for Host<'_> {
     fn on(&mut self, note: i32, velocity: f64, channel: i32, key: i32) {
+        // The notes a step of the shared arp starts carry its lane values (Step A / Step B).
+        let ps = self.ctx.lane_step;
+        if self.chain.is_some() && (0..ARP_STEPS as i32).contains(&ps) {
+            for k in 0..STEP_LANES {
+                self.ctx.next_lane[k] = self.ctx.params[P.arp.step[ps as usize].lane[k]];
+            }
+        }
         play(self.ctx, self.alloc, note, velocity, self.source, channel, key);
+        self.ctx.next_lane = [0.0; STEP_LANES];
+    }
+    fn step(&mut self, ps: usize) {
+        if self.chain.is_some() {
+            self.ctx.lane_step = ps as i32;
+        }
     }
     fn off(&mut self, note: i32, channel: i32) {
         self.alloc.stop(self.ctx, note, channel, Some(self.source));
@@ -228,6 +241,8 @@ impl Synth {
             chan_expr: [[0.0; 3]; 17],
             key_expr: vec![[f64::NAN; 3]; 17 * 128],
             noise_modulated: false,
+            lane_step: -1,
+            next_lane: [0.0; STEP_LANES],
             rng,
         };
         let alloc = Allocator::new(&mut ctx);
@@ -722,6 +737,71 @@ mod tests {
         let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
         s.process(&mut l, &mut r, BLOCK, None);
         assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn slot_values_match_what_the_voice_adds() {
+        use crate::generated::{src, MOD_SLOTS};
+        use crate::voice::slot_values;
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        let dst = crate::generated::D.filter[0].cutoff as f64;
+        s.set_param(P.mods[0].src, src::VELOCITY as f64);
+        s.set_param(P.mods[0].dst, dst);
+        s.set_param(P.mods[0].amt, 0.5);
+        s.set_param(P.mods[1].src, src::CONSTANT as f64);
+        s.set_param(P.mods[1].dst, dst);
+        s.set_param(P.mods[1].amt, -0.25);
+        s.set_param(P.mods[1].via, src::VELOCITY as f64);
+        s.note_on(60, 0.8, 0);
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        s.process(&mut l, &mut r, BLOCK, None);
+        let mut out = [1.0; MOD_SLOTS];
+        slot_values(s.params(), s.newest().map(|v| &v.src), &mut out);
+        assert!((out[0] - 0.4).abs() < 1e-6 && (out[1] + 0.2).abs() < 1e-6, "{out:?}");
+        assert!(out[2..].iter().all(|&x| x == 0.0));
+        slot_values(s.params(), None, &mut out);
+        assert!(out.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn a_note_keeps_its_lane_values_when_adopted_or_fallen_back_to() {
+        let lanes = |s: &Synth| s.alloc.voices.iter().find(|v| v.gate).map(|v| v.lane).unwrap();
+        // Mono: an arp note with a step's lanes, then a note played straight over it.
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.voice_mode, 1.0);
+        s.ctx.next_lane = [0.8, -0.5];
+        s.alloc.play(&mut s.ctx, 72, 1.0, Source::Arp, 0, 72, 1);
+        s.ctx.next_lane = [0.0; STEP_LANES];
+        assert_eq!(lanes(&s), [0.8, -0.5]);
+        s.alloc.play(&mut s.ctx, 60, 1.0, Source::Direct, 0, 60, 1);
+        assert_eq!(lanes(&s), [0.0, 0.0]);
+        // Letting go of it falls back to the arp note, with its lanes; a tie for another key keeps them.
+        s.alloc.stop(&mut s.ctx, 60, 0, Some(Source::Direct));
+        assert_eq!(lanes(&s), [0.8, -0.5]);
+        s.alloc.adopt(&mut s.ctx, 72, 0, Source::Arp, 60);
+        assert_eq!(lanes(&s), [0.8, -0.5]);
+        // Poly: adopting keeps them too.
+        let mut p = Synth::new(48_000.0, Rng::new(1));
+        p.ctx.next_lane = [0.3, 0.0];
+        p.alloc.play(&mut p.ctx, 72, 1.0, Source::Arp, 0, 72, 1);
+        p.ctx.next_lane = [0.0; STEP_LANES];
+        p.alloc.adopt(&mut p.ctx, 72, 0, Source::Arp, 60);
+        assert_eq!(lanes(&p), [0.3, 0.0]);
+    }
+
+    #[test]
+    fn a_part_joining_an_arp_note_on_its_own_voice_gets_its_lanes() {
+        // Part B on another FX Send (a pool voice of its own), then on a mono lane of its own.
+        for (param, value) in [(P.part[1].fx, 0.0), (P.part[1].voice, 2.0)] {
+            let mut s = Synth::new(48_000.0, Rng::new(1));
+            s.set_param(param, value);
+            s.ctx.next_lane = [0.8, -0.5];
+            s.alloc.play(&mut s.ctx, 60, 1.0, Source::Arp, 0, 60, 1);
+            s.ctx.next_lane = [0.0; STEP_LANES];
+            s.alloc.join_shared(&mut s.ctx, 60, 0, 1);
+            let lanes: Vec<_> = s.alloc.voices.iter().filter(|v| v.gate).map(|v| v.lane).collect();
+            assert_eq!(lanes, [[0.8, -0.5]; 2]);
+        }
     }
 
     fn sounding(s: &Synth) -> Vec<i32> {

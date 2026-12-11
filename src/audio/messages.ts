@@ -25,6 +25,11 @@ export interface WorkletStats {
   voices: number;
   /** Env 1-4 then LFO 1-4 of the most recently started voice. */
   mods: number[];
+  /**
+   * What each mod-matrix slot adds to its destination right now, for the most recently started
+   * voice (0 with no voice): the live position knobs show. Absent from older plugins.
+   */
+  slots?: number[];
   /** The synth's load: the share of real time it spends rendering (smoothed; 1 = no time to spare). */
   load: number;
   /** The voice limit overload protection imposes, or 0 for none. */
