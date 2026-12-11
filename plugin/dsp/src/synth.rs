@@ -740,6 +740,30 @@ mod tests {
     }
 
     #[test]
+    fn slot_values_match_what_the_voice_adds() {
+        use crate::generated::{src, MOD_SLOTS};
+        use crate::voice::slot_values;
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        let dst = crate::generated::D.filter[0].cutoff as f64;
+        s.set_param(P.mods[0].src, src::VELOCITY as f64);
+        s.set_param(P.mods[0].dst, dst);
+        s.set_param(P.mods[0].amt, 0.5);
+        s.set_param(P.mods[1].src, src::CONSTANT as f64);
+        s.set_param(P.mods[1].dst, dst);
+        s.set_param(P.mods[1].amt, -0.25);
+        s.set_param(P.mods[1].via, src::VELOCITY as f64);
+        s.note_on(60, 0.8, 0);
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        s.process(&mut l, &mut r, BLOCK, None);
+        let mut out = [1.0; MOD_SLOTS];
+        slot_values(s.params(), s.newest().map(|v| &v.src), &mut out);
+        assert!((out[0] - 0.4).abs() < 1e-6 && (out[1] + 0.2).abs() < 1e-6, "{out:?}");
+        assert!(out[2..].iter().all(|&x| x == 0.0));
+        slot_values(s.params(), None, &mut out);
+        assert!(out.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
     fn a_note_keeps_its_lane_values_when_adopted_or_fallen_back_to() {
         let lanes = |s: &Synth| s.alloc.voices.iter().find(|v| v.gate).map(|v| v.lane).unwrap();
         // Mono: an arp note with a step's lanes, then a note played straight over it.

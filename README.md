@@ -32,6 +32,9 @@ the app's About screen)
   bend, pressure, slide, aux, two XY pads, four macro knobs, per-note random, alternate, gate…) to 42
   targets, each slot with a second "scaled by" source. Knobs show a teal ring for how far the
   matrix can move them (an upper bound: routes that cancel each other out still widen it).
+- **Live visuals**: the FX tab shows the output as a waveform or a spectrum (so does the small
+  display in the header on wider screens; tap it to switch), and while a note plays, every knob the
+  matrix moves shows a dot on its teal ring where the modulation has it right now.
 - **Filter response graph** showing both filters and their combination as routed, and
   **undo / redo** for every edit and preset change (↶ ↷, or Ctrl/⌘+Z and Ctrl/⌘+Shift+Z).
 - **Up to 16 voices**, poly / mono / legato with glide, analog-style drift, an **arpeggiator**
