@@ -80,6 +80,8 @@ export class Arp {
   /** Notes held through the step boundary by a tie. */
   private tied = false;
   private running = false;
+  /** The pattern step whose notes are starting now (and their ratchet repeats): -1 before the first. */
+  playing = -1;
   private cache: Held[] | null = null;
   private cacheKey = '';
   constructor(private rnd: () => number = Math.random) {}
@@ -240,6 +242,7 @@ export class Arp {
   /** Plays the next pattern step. Returns whether it played anything (false for rests). */
   private fire(s: ArpSettings, out: ArpOutput): boolean {
     const ps = this.pos % Math.max(1, s.steps);
+    this.playing = ps;
     this.pos = ps + 1;
     this.step++;
     const wasTied = this.tied;

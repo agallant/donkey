@@ -25,6 +25,7 @@ import {
   HARMONICS,
   LFO_COUNT,
   MACRO_COUNT,
+  STEP_LANES,
   MAX_UNISON,
   MAX_VOICES,
   MOD_SLOTS,
@@ -125,6 +126,7 @@ pub const MAX_VOICES: usize = ${MAX_VOICES};
 pub const MAX_UNISON: usize = ${MAX_UNISON};
 pub const PART_COUNT: usize = ${PART_COUNT};
 pub const MACRO_COUNT: usize = ${MACRO_COUNT};
+pub const STEP_LANES: usize = ${STEP_LANES};
 pub const ARP_STEPS: usize = ${ARP_STEPS};
 pub const CHAIN_SLOTS: usize = ${CHAIN_SLOTS};
 pub const HARMONICS: usize = ${HARMONICS};
