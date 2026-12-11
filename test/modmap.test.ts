@@ -43,6 +43,38 @@ describe('ModMap', () => {
     expect(seen).toBeUndefined();
   });
 
+  it('leaves an LFO rate knob alone while that LFO is synced to the tempo', async () => {
+    const s = new Store();
+    for (let k = 1; k <= 16; k++) s.set(pi(`mod${k}.src`), 0);
+    const m = new ModMap(s);
+    let seen: { lo: number; hi: number } | undefined;
+    let live: number | undefined;
+    m.watch(pi('lfo2.rate'), (r) => (seen = r));
+    m.watchLive(pi('lfo2.rate'), (o) => (live = o));
+    s.set(pi('lfo2.mode'), 0);
+    s.set(pi('lfo2.sync'), 0);
+    s.set(pi('mod1.src'), SOURCES.indexOf('Mod Wheel'));
+    s.set(pi('mod1.dst'), DEST_NAMES.indexOf('LFO 2 Rate (retrig)'));
+    s.set(pi('mod1.amt'), 0.25);
+    await Promise.resolve();
+    const slots = new Array<number>(16).fill(0);
+    slots[0] = 0.1;
+    m.setLive(slots);
+    expect(seen?.hi).toBeCloseTo(0.25);
+    expect(live).toBeCloseTo(0.1);
+    // Synced, the tempo sets the base rate: the knob's own value isn't what's modulated.
+    s.set(pi('lfo2.sync'), 3);
+    await Promise.resolve();
+    m.setLive(slots);
+    expect(seen).toBeUndefined();
+    expect(live).toBeUndefined();
+    s.set(pi('lfo2.sync'), 0);
+    await Promise.resolve();
+    m.setLive(slots);
+    expect(seen?.hi).toBeCloseTo(0.25);
+    expect(live).toBeCloseTo(0.1);
+  });
+
   it('places the live dot where the slots that move a knob have it, and hides it with no note', async () => {
     const s = new Store();
     for (let k = 1; k <= 16; k++) s.set(pi(`mod${k}.src`), 0);

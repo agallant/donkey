@@ -1,7 +1,7 @@
 // Which parameters the matrix modulates, and how far: drives the teal rings on knobs. While a
 // note plays, also where the modulation has them right now (a dot on the ring).
 
-import { DESTS, LFO_COUNT, MOD_SLOTS, SRC, pi } from '../dsp/params';
+import { DESTS, LFO_COUNT, MOD_SLOTS, SRC, pi, syncBeats } from '../dsp/params';
 import type { Store } from './store';
 
 export interface ModRange {
@@ -25,7 +25,7 @@ export class ModMap {
   constructor(private store: Store) {
     const watched = [] as number[];
     for (let s = 1; s <= MOD_SLOTS; s++) for (const f of ['src', 'dst', 'amt', 'via']) watched.push(pi(`mod${s}.${f}`));
-    for (let l = 1; l <= LFO_COUNT; l++) watched.push(pi(`lfo${l}.polarity`), pi(`lfo${l}.mode`));
+    for (let l = 1; l <= LFO_COUNT; l++) watched.push(pi(`lfo${l}.polarity`), pi(`lfo${l}.mode`), pi(`lfo${l}.sync`));
     for (const i of watched) store.watch(i, () => this.schedule());
     this.recompute();
   }
@@ -55,7 +55,12 @@ export class ModMap {
    */
   private targetOf(dest: (typeof DESTS)[number]): number | null {
     if (dest.kind === 'param' && dest.param) return pi(dest.param);
-    if (dest.kind === 'lfoRate') return this.store.values[pi(`lfo${dest.index + 1}.mode`)] === 0 ? pi(`lfo${dest.index + 1}.rate`) : null;
+    if (dest.kind === 'lfoRate') {
+      // The Rate knob is the base only for a free-running LFO: synced, the tempo sets it.
+      const l = dest.index + 1;
+      const v = this.store.values;
+      return v[pi(`lfo${l}.mode`)] === 0 && syncBeats(v[pi(`lfo${l}.sync`)]) === 0 ? pi(`lfo${l}.rate`) : null;
+    }
     return null;
   }
 

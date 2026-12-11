@@ -302,10 +302,6 @@ input {
 
 .scope-wrap {
   position: relative;
-  padding: 0;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
   width: 132px;
   height: 40px;
   border-radius: 6px;
@@ -328,8 +324,23 @@ input {
   height: 100%;
 }
 
+/* The switch covers the whole display; the readings over it let taps through. */
+.scope-toggle {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  overflow: hidden;
+}
+
 .voices,
 .load {
+  pointer-events: none;
   position: absolute;
   right: 4px;
   top: 2px;

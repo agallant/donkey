@@ -411,16 +411,21 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
       },
       '🎲',
     ),
+    // The readings sit beside the switch, not inside it, so they keep their own accessible names.
     h(
-      'button',
-      {
-        type: 'button',
-        class: 'scope-wrap',
-        title: 'Waveform or spectrum',
-        'aria-label': 'Output display: tap to switch between waveform and spectrum',
-        onclick: () => pickScope(getScopeMode() === 'wave' ? 'spectrum' : 'wave'),
-      },
-      scope.el,
+      'div',
+      { class: 'scope-wrap' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'scope-toggle',
+          title: 'Waveform or spectrum',
+          'aria-label': 'Output display: tap to switch between waveform and spectrum',
+          onclick: () => pickScope(getScopeMode() === 'wave' ? 'spectrum' : 'wave'),
+        },
+        scope.el,
+      ),
       voicesEl,
       loadEl,
     ),
