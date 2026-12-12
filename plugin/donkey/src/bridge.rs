@@ -188,6 +188,8 @@ pub struct Bridge {
     /// Is the plugin active (between initialize and deactivate)? Only then can the host be
     /// counted on to be there for the drain.
     pub active: AtomicBool,
+    /// Answers to `save` messages, written off the UI thread, waiting for the page's next poll.
+    saved: Arc<Mutex<Vec<String>>>,
 }
 
 fn mpe_mode(s: &str) -> MpeMode {
@@ -237,6 +239,7 @@ impl Bridge {
             drain: Mutex::new(None),
             drain_stop: Arc::new(AtomicBool::new(false)),
             active: AtomicBool::new(false),
+            saved: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -460,14 +463,7 @@ impl Bridge {
         match msg {
             FromPage::Ready => return vec![self.init()],
             FromPage::Poll => return self.poll(),
-            FromPage::Save { id, name, text } => {
-                let saved = downloads_dir().ok_or_else(|| "There's no home folder to save into.".to_string()).and_then(|d| save_file(&d, &name, &text));
-                return vec![match saved {
-                    Ok(path) => json!({ "t": "saved", "id": id, "path": path.display().to_string() }),
-                    Err(error) => json!({ "t": "saved", "id": id, "error": error }),
-                }
-                .to_string()];
-            }
+            FromPage::Save { id, name, text } => self.save_later(downloads_dir(), id, name, text),
             FromPage::Param { i, v } => self.set_param(i, v, setter),
             FromPage::Patch { values } => {
                 if values.len() == PARAM_COUNT {
@@ -592,11 +588,33 @@ impl Bridge {
         json!({ "t": "init", "sampleRate": sr, "values": values, "ui": extra.ui, "tables": tables, "settings": settings }).to_string()
     }
 
-    fn poll(&self) -> Vec<String> {
-        if self.params.extra_seq.load(Ordering::Acquire) != self.extra_seen.load(Ordering::Acquire) {
-            return vec![self.init()];
+    /// Writes a file the page sent on a thread of its own (a slow disk mustn't hold up the host's
+    /// window, whose thread this is); the answer goes to the page with its next poll.
+    fn save_later(&self, dir: Option<std::path::PathBuf>, id: u64, name: String, text: String) {
+        let saved = self.saved.clone();
+        let write = move || {
+            let result = dir.ok_or_else(|| "There's no home folder to save into.".to_string()).and_then(|d| save_file(&d, &name, &text));
+            let reply = match result {
+                Ok(path) => json!({ "t": "saved", "id": id, "path": path.display().to_string() }),
+                Err(error) => json!({ "t": "saved", "id": id, "error": error }),
+            };
+            if let Ok(mut s) = saved.lock() {
+                s.push(reply.to_string());
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("donkey-save".into()).spawn(write) {
+            if let Ok(mut s) = self.saved.lock() {
+                s.push(json!({ "t": "saved", "id": id, "error": format!("The file couldn't be written: {e}") }).to_string());
+            }
         }
-        let mut out = Vec::new();
+    }
+
+    fn poll(&self) -> Vec<String> {
+        let mut out = self.saved.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
+        if self.params.extra_seq.load(Ordering::Acquire) != self.extra_seen.load(Ordering::Acquire) {
+            out.push(self.init());
+            return out;
+        }
         if self.any_pending.swap(false, Ordering::AcqRel) {
             let mut changes = Vec::new();
             if let Ok(mut p) = self.pending.lock() {
@@ -647,6 +665,42 @@ mod tests {
         assert_eq!(c.parent().unwrap(), dir.as_path());
         assert_eq!(c.file_name().unwrap(), "etcpasswd.donkey.json");
         assert_eq!(save_file(&dir, "///", "x").unwrap().file_name().unwrap(), "donkey.donkey.json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_is_written_off_the_callers_thread_and_answered_on_a_poll() {
+        let (tx, _rx) = sync_channel(16);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        let dir = std::env::temp_dir().join(format!("donkey-save-later-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        b.save_later(Some(dir.clone()), 7, "Pad".into(), "{}".into());
+        let start = std::time::Instant::now();
+        let reply = loop {
+            let got = b.handle(r#"{"t":"poll"}"#, &rec).concat();
+            if got.contains("\"saved\"") {
+                break got;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(reply.contains("\"id\":7") && reply.contains("Pad.donkey.json"), "{reply}");
+        assert_eq!(std::fs::read_to_string(dir.join("Pad.donkey.json")).unwrap(), "{}");
+        // Answered once.
+        assert!(!b.handle(r#"{"t":"poll"}"#, &rec).concat().contains("saved"));
+        b.save_later(None, 8, "Pad".into(), "{}".into());
+        let start = std::time::Instant::now();
+        loop {
+            let got = b.handle(r#"{"t":"poll"}"#, &rec).concat();
+            if got.contains("\"saved\"") {
+                assert!(got.contains("\"id\":8") && got.contains("error"), "{got}");
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
