@@ -11,7 +11,7 @@ use nih_plug::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 
@@ -188,8 +188,20 @@ pub struct Bridge {
     /// Is the plugin active (between initialize and deactivate)? Only then can the host be
     /// counted on to be there for the drain.
     pub active: AtomicBool,
-    /// Answers to `save` messages, written off the UI thread, waiting for the page's next poll.
-    saved: Arc<Mutex<Vec<String>>>,
+    /// Answers to `save` messages, written off the UI thread, waiting for the page's next poll,
+    /// each with the page that asked (`page`): a page that has gone doesn't answer to a new one.
+    saved: Arc<Mutex<Vec<(u64, String)>>>,
+    /// The threads writing those files, waited for before the plugin goes (finish_saves).
+    saving: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// Counts pages: each `ready` is a new one.
+    page: AtomicU64,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        // The library may be unloaded next: no save may still be running its code.
+        self.finish_saves();
+    }
 }
 
 fn mpe_mode(s: &str) -> MpeMode {
@@ -240,6 +252,8 @@ impl Bridge {
             drain_stop: Arc::new(AtomicBool::new(false)),
             active: AtomicBool::new(false),
             saved: Arc::new(Mutex::new(Vec::new())),
+            saving: Mutex::new(Vec::new()),
+            page: AtomicU64::new(0),
         }
     }
 
@@ -461,7 +475,10 @@ impl Bridge {
 
     fn take(&self, msg: FromPage, setter: &dyn Setter) -> Vec<String> {
         match msg {
-            FromPage::Ready => return vec![self.init()],
+            FromPage::Ready => {
+                self.page.fetch_add(1, Ordering::AcqRel);
+                return vec![self.init()];
+            }
             FromPage::Poll => return self.poll(),
             FromPage::Save { id, name, text } => self.save_later(downloads_dir(), id, name, text),
             FromPage::Param { i, v } => self.set_param(i, v, setter),
@@ -592,6 +609,7 @@ impl Bridge {
     /// window, whose thread this is); the answer goes to the page with its next poll.
     fn save_later(&self, dir: Option<std::path::PathBuf>, id: u64, name: String, text: String) {
         let saved = self.saved.clone();
+        let page = self.page.load(Ordering::Acquire);
         let write = move || {
             let result = dir.ok_or_else(|| "There's no home folder to save into.".to_string()).and_then(|d| save_file(&d, &name, &text));
             let reply = match result {
@@ -599,18 +617,40 @@ impl Bridge {
                 Err(error) => json!({ "t": "saved", "id": id, "error": error }),
             };
             if let Ok(mut s) = saved.lock() {
-                s.push(reply.to_string());
+                s.push((page, reply.to_string()));
             }
         };
-        if let Err(e) = std::thread::Builder::new().name("donkey-save".into()).spawn(write) {
-            if let Ok(mut s) = self.saved.lock() {
-                s.push(json!({ "t": "saved", "id": id, "error": format!("The file couldn't be written: {e}") }).to_string());
+        match std::thread::Builder::new().name("donkey-save".into()).spawn(write) {
+            Ok(t) => {
+                if let Ok(mut w) = self.saving.lock() {
+                    w.retain(|t| !t.is_finished());
+                    w.push(t);
+                }
+            }
+            Err(e) => {
+                if let Ok(mut s) = self.saved.lock() {
+                    s.push((page, json!({ "t": "saved", "id": id, "error": format!("The file couldn't be written: {e}") }).to_string()));
+                }
             }
         }
     }
 
+    /// Waits for any file still being written (the plugin deactivating or going away).
+    pub fn finish_saves(&self) {
+        // Taken out first: a writer needs `saved`, not this, to finish.
+        let threads = self.saving.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default();
+        for t in threads {
+            let _ = t.join();
+        }
+    }
+
     fn poll(&self) -> Vec<String> {
-        let mut out = self.saved.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
+        // This page's answers; any for a page that has gone are dropped.
+        let page = self.page.load(Ordering::Acquire);
+        let mut out: Vec<String> = match self.saved.lock() {
+            Ok(mut s) => std::mem::take(&mut *s).into_iter().filter(|(p, _)| *p == page).map(|(_, m)| m).collect(),
+            Err(_) => Vec::new(),
+        };
         if self.params.extra_seq.load(Ordering::Acquire) != self.extra_seen.load(Ordering::Acquire) {
             out.push(self.init());
             return out;
@@ -689,6 +729,12 @@ mod tests {
         assert!(reply.contains("\"id\":7") && reply.contains("Pad.donkey.json"), "{reply}");
         assert_eq!(std::fs::read_to_string(dir.join("Pad.donkey.json")).unwrap(), "{}");
         // Answered once.
+        assert!(!b.handle(r#"{"t":"poll"}"#, &rec).concat().contains("saved"));
+        // A save from a page that has since gone isn't answered to the next page.
+        b.save_later(Some(dir.clone()), 9, "Old".into(), "{}".into());
+        b.finish_saves();
+        assert!(dir.join("Old.donkey.json").exists(), "finish_saves waits for the write");
+        b.handle(r#"{"t":"ready"}"#, &rec);
         assert!(!b.handle(r#"{"t":"poll"}"#, &rec).concat().contains("saved"));
         b.save_later(None, 8, "Pad".into(), "{}".into());
         let start = std::time::Instant::now();
