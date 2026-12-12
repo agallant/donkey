@@ -1,9 +1,11 @@
-// The "wavetable from a sound" sheet: load an audio file or record a few seconds from the
-// microphone, and the oscillator gets a custom table made from it (resynth.ts). Position then
-// sweeps through the sound from its start to its end.
+// The "sound for an oscillator" sheet: load an audio file or record a few seconds from the
+// microphone, and the oscillator gets either a custom table made from it (resynth.ts), which
+// Position sweeps through from start to end, or the recording itself for the Sample type
+// (grains.ts), which plays it as grains.
 
 import type { Compute, SoundEngine } from '../audio/engine';
 import { Recorder } from '../audio/recorder';
+import { MAX_SAMPLE_SECONDS, encodeSample, prepareSample } from '../dsp/grains';
 import { h } from './dom';
 import type { Store } from './store';
 
@@ -27,15 +29,40 @@ function mono(buf: AudioBuffer): Float32Array {
   return out;
 }
 
-/** Which sheet session and oscillator a piece of work belongs to. */
+/** What the sheet makes from a sound: a wavetable, or a recording for the Sample type. */
+export type SoundKind = 'table' | 'sample';
+
+const TEXT: Record<SoundKind, { title: string; intro: string; keep: string; prompt: string; done: string }> = {
+  table: {
+    title: 'wavetable from a sound',
+    intro:
+      'Load a sound or record one, and this oscillator plays it as a wavetable: one cycle at 16 points through the sound, start to end, which Position sweeps through. Pitched, steady sounds (a sung note, an instrument, a vowel) work best; noise and chords make grittier tables.',
+    keep: 'The table is saved with the preset (and in exported files). Undo puts the previous table back.',
+    prompt: 'Recording: play or sing a steady note.',
+    done: 'Done: Position now sweeps through the sound.',
+  },
+  sample: {
+    title: 'sound to play as grains',
+    intro: `Load a sound or record one (up to ${MAX_SAMPLE_SECONDS} s are kept), and this oscillator plays it as a cloud of short grains. Position picks where in the sound they come from, Scan moves along it by itself, Spray scatters the grains, and the keys play them higher or lower: middle C plays the sound at its own pitch. Voices, textures and loops all work.`,
+    keep: 'The sound is saved with the preset (and in exported files). Undo puts the previous sound back. A preset with a sound is usually too big to share as a link: export it as a file instead.',
+    prompt: 'Recording: make any sound.',
+    done: 'Done: play a key to hear the grains.',
+  },
+};
+
+/** Which sheet session, oscillator and kind of sound a piece of work belongs to. */
 interface Job {
   session: number;
   osc: number;
+  kind: SoundKind;
 }
 
 export class SoundTableSheet {
   readonly dialog: HTMLDialogElement;
   private osc = 0;
+  private kind: SoundKind = 'table';
+  private intro = h('p', {});
+  private keep = h('p', { class: 'hint' });
   private status = h('p', { class: 'hint', role: 'status' });
   private fileInput = h('input', { type: 'file', accept: 'audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac', hidden: true }) as HTMLInputElement;
   private micBtn = h('button', { type: 'button', class: 'btn' }, `Record ${MIC_SECONDS} s`) as HTMLButtonElement;
@@ -62,15 +89,11 @@ export class SoundTableSheet {
       h(
         'div',
         { class: 'sheet-body prose' },
-        h(
-          'p',
-          {},
-          'Load a sound or record one, and this oscillator plays it as a wavetable: one cycle at 16 points through the sound, start to end, which Position sweeps through. Pitched, steady sounds (a sung note, an instrument, a vowel) work best; noise and chords make grittier tables.',
-        ),
+        this.intro,
         h('div', { class: 'btn-row' }, this.fileBtn, this.micBtn),
         this.fileInput,
         this.status,
-        h('p', { class: 'hint' }, 'The table is saved with the preset (and in exported files). Undo puts the previous table back.'),
+        this.keep,
       ),
     );
     this.fileBtn.addEventListener('click', () => this.fileInput.click());
@@ -93,10 +116,13 @@ export class SoundTableSheet {
   }
 
   /** Opens the sheet for oscillator `osc` (0-based). */
-  open(osc: number): void {
+  open(osc: number, kind: SoundKind = 'table'): void {
     this.session++;
     this.osc = osc;
-    this.title.textContent = `Osc ${osc + 1}: wavetable from a sound`;
+    this.kind = kind;
+    this.title.textContent = `Osc ${osc + 1}: ${TEXT[kind].title}`;
+    this.intro.textContent = TEXT[kind].intro;
+    this.keep.textContent = TEXT[kind].keep;
     this.status.textContent = '';
     this.setBusy(false);
     this.dialog.showModal();
@@ -117,7 +143,7 @@ export class SoundTableSheet {
   }
 
   private async fromFile(file: File): Promise<void> {
-    const job = { session: this.session, osc: this.osc };
+    const job = { session: this.session, osc: this.osc, kind: this.kind };
     this.setBusy(true);
     this.status.textContent = 'Reading the sound…';
     try {
@@ -142,7 +168,7 @@ export class SoundTableSheet {
       this.status.textContent = 'This browser can’t record from a microphone.';
       return;
     }
-    const job = { session: this.session, osc: this.osc };
+    const job = { session: this.session, osc: this.osc, kind: this.kind };
     this.setBusy(true);
     this.status.textContent = 'Asking for the microphone…';
     this.waiting = job;
@@ -181,7 +207,7 @@ export class SoundTableSheet {
         this.recording = { recorder, stream, timer, job };
         this.micBtn.disabled = false;
         this.micBtn.textContent = `Stop (${MIC_SECONDS})`;
-        this.status.textContent = 'Recording: play or sing a steady note.';
+        this.status.textContent = TEXT[job.kind].prompt;
       })();
     });
   }
@@ -205,12 +231,20 @@ export class SoundTableSheet {
 
   /** Analyses the sound and gives it to the oscillator the job was for, unless the sheet has closed since. */
   private async make(samples: Float32Array, sampleRate: number, job: Job): Promise<void> {
+    if (job.kind === 'sample') {
+      const x = prepareSample(samples, sampleRate);
+      if (!x) throw new Error('That sound is silent or too short.');
+      this.store.setUserTable(job.osc, encodeSample(x));
+      this.setBusy(false);
+      this.status.textContent = TEXT.sample.done;
+      return;
+    }
     this.status.textContent = 'Making the wavetable…';
     const data = await this.compute.analyse(samples, sampleRate);
     if (job.session !== this.session) return;
     this.store.setUserTable(job.osc, data);
     this.setBusy(false);
-    this.status.textContent = 'Done: Position now sweeps through the sound.';
+    this.status.textContent = TEXT.table.done;
   }
 
   private fail(err: unknown): void {

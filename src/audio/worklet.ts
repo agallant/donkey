@@ -48,6 +48,9 @@ class DonkeyProcessor extends Base {
       case 'table':
         s.setTable(m.i, m.data);
         break;
+      case 'sample':
+        s.setSample(m.o, m.data);
+        break;
       case 'on':
         s.noteOn(m.note, m.vel, m.ch ?? 0);
         break;

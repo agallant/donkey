@@ -7,6 +7,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CLASSIC_INDEX, DESTS, DEST_NAMES, OSC_COUNT, OSC_TYPE, PARAMS, SOURCES, SRC, additiveIndex, defaultValues, pi, userIndex } from '../src/dsp/params';
 import { encodeUserTable, decodeUserTable, USER_VALUES, USER_HARMONICS } from '../src/dsp/resynth';
+import { SAMPLE_RATE, decodeSample, encodeSample } from '../src/dsp/grains';
 import { Synth } from '../src/dsp/synth';
 import { SCALES, tuningTable } from '../src/dsp/tuning';
 import { additiveSpec, buildAdditive, buildTable, buildUser } from '../src/dsp/wavetables';
@@ -258,6 +259,23 @@ add('arp chord at the top of the range', ms(500), values({
   }
   add('custom table', ms(250), values({ 'osc1.table': 14, 'osc1.pos': 0.4 }), chord([45, 69], 0, ms(150)), [encodeUserTable(spectra), '', '', '']);
 }
+// Sample oscillators playing grains of a made-up sound (a falling tone with noise in it).
+{
+  const rnd = seeded(91);
+  const x = new Float32Array(Math.round(SAMPLE_RATE * 0.4));
+  for (let i = 0; i < x.length; i++) {
+    const t = i / SAMPLE_RATE;
+    x[i] = 0.6 * Math.sin(2 * Math.PI * (300 - 200 * t) * t) * Math.exp(-3 * t) + 0.2 * (rnd() - 0.5);
+  }
+  const snd = encodeSample(x);
+  const sample = { 'osc1.type': OSC_TYPE.sample, 'osc1.grain': 0.06, 'osc1.density': 4, 'osc1.spray': 0.3, 'osc1.scan': 0.5, 'osc1.pos': 0.2 };
+  add('sample grains', ms(400), values({ ...sample, ...mod(1, 'LFO 1', 'Osc 1 Position', 0.4) }), chord([48, 67], 0, ms(300)), [snd, '', '', '']);
+  add('sample grains, dense, ring and glide', ms(400), values({
+    ...sample, 'osc1.grain': 0.015, 'osc1.density': 8, 'osc1.spray': 1, 'osc1.scan': -1, 'osc1.pos': 0.95,
+    'osc1.warpMode': 6, 'osc1.warp': 0.5, 'osc4.on': 1, 'osc4.type': OSC_TYPE.sample, 'osc4.grain': 0.3, 'osc4.density': 1.5,
+    'voice.mode': 1, 'voice.glide': 0.1, 'osc1.unison': 4,
+  }), [...chord([40], 0, ms(150)), ...chord([64], ms(100), ms(250)), { at: ms(200), t: 'bend', v: 0.7 }], [snd, '', '', snd]);
+}
 
 // ---- Render ---------------------------------------------------------------------------------
 
@@ -269,6 +287,7 @@ function loadTables(s: Synth, v: ArrayLike<number>, tables: string[]): void {
     if (v[pi(`osc${o + 1}.type`)] === OSC_TYPE.additive) s.setTable(additiveIndex(o), buildAdditive(additiveSpec(v, o)));
     const spectra = decodeUserTable(tables[o]);
     if (spectra) s.setTable(userIndex(o), buildUser(spectra, USER_HARMONICS));
+    s.setSample(o, decodeSample(tables[o]));
   }
 }
 

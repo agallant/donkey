@@ -2,6 +2,7 @@
 // rack and the background worker that builds wavetables. The AudioContext is only created from
 // a user gesture (browsers, iOS Safari above all, keep audio locked until then).
 
+import { decodeSample, isSample } from '../dsp/grains';
 import { CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, additiveIndex, pi, userIndex } from '../dsp/params';
 import { type AdditiveSpec, additiveSpec, sineTable } from '../dsp/wavetables';
 import type { TuningSetting } from '../ui/tuning';
@@ -304,6 +305,10 @@ export class Engine implements SoundEngine {
       // Basic oscillators share one small table; only Table oscillators need their wavetable.
       const type = this.values[TYPE_PARAMS[o]];
       if (type === OSC_TYPE.additive) continue; // built from its own spectra by syncAdditive
+      if (type === OSC_TYPE.sample) {
+        this.syncSample(o);
+        continue;
+      }
       if (type === OSC_TYPE.table && this.values[TABLE_PARAMS[o]] === CUSTOM_TABLE) {
         this.syncUser(o);
         continue;
@@ -330,7 +335,9 @@ export class Engine implements SoundEngine {
 
   /** Sends oscillator `o` its custom table, if it uses one that the worklet doesn't have yet. */
   private syncUser(o: number): void {
-    const data = this.userTables()[o] ?? '';
+    // The slot can hold a recorded sound for the Sample type instead: that isn't a table.
+    const raw = this.userTables()[o] ?? '';
+    const data = isSample(raw) ? '' : raw;
     if (data === this.sentUser[o]) return;
     this.sentUser[o] = data;
     if (!data) {
@@ -359,9 +366,23 @@ export class Engine implements SoundEngine {
     this.post({ t: 'table', i: userIndex(o), data: (this.sine ??= sineTable()) });
   }
 
-  /** Call after oscillator `o`'s custom table has changed. */
+  /** The recorded sound each oscillator's Sample type has in the worklet (its patch string). */
+  private sentSample: string[] = Array.from({ length: OSC_COUNT }, () => '');
+
+  /** Sends oscillator `o` its recorded sound (or none), if the worklet doesn't have it yet. */
+  private syncSample(o: number): void {
+    const raw = this.userTables()[o] ?? '';
+    const data = isSample(raw) ? raw : '';
+    if (data === this.sentSample[o]) return;
+    this.sentSample[o] = data;
+    this.post({ t: 'sample', o, data: data ? decodeSample(data) : null });
+  }
+
+  /** Call after oscillator `o`'s custom table (or recorded sound) has changed. */
   userTableChanged(o: number): void {
-    if (this.values[TYPE_PARAMS[o]] === OSC_TYPE.table && this.values[TABLE_PARAMS[o]] === CUSTOM_TABLE) this.syncUser(o);
+    const type = this.values[TYPE_PARAMS[o]];
+    if (type === OSC_TYPE.sample) this.syncSample(o);
+    else if (type === OSC_TYPE.table && this.values[TABLE_PARAMS[o]] === CUSTOM_TABLE) this.syncUser(o);
   }
 
   private additiveTimers: (ReturnType<typeof setTimeout> | undefined)[] = [];

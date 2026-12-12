@@ -21,7 +21,11 @@ the app's About screen)
   Pulse Width, Harmonic Sweep, Formant, Organ, Sync Sweep, Fold, Phase Dist, Odd / Even,
   Partials, Digital, Comb Saw, Grit, Brass), up to 8-voice unison with detune and stereo spread,
   and warp modes: Bend, Squeeze, Sync, Quantize, FM and ring modulation from the previous
-  oscillator. Plus a noise source with colour. **Custom tables**: a Table oscillator can be made
+  oscillator. **Sample** plays a sound you load or record (up to 4 s) as a cloud of short grains:
+  Position picks where in the sound they come from (a mod-matrix target), Scan moves along it by
+  itself, Spray scatters the grains, Grain Size and Density shape the cloud, and the keys set the
+  pitch (middle C plays the sound as recorded). The sound is saved with the preset.
+  Plus a noise source with colour. **Custom tables**: a Table oscillator can be made
   from any sound (load a file, or record a few seconds from the mic): one cycle at 16 points through
   it, pitch-tracked and phase-aligned, which Position sweeps through. It's saved inside the preset.
 - **2 filters**, serial or parallel: LP 12/24 (ladder), BP, HP 12/24, Notch, Peak, Comb ±
@@ -58,7 +62,8 @@ the app's About screen)
   a **Multis** section of multi-part ensemble patches, marked with a parts badge), tagged by character (Warm, Wide, Plucky…) with search, tag filters,
   favourites and a recent list, each trimmed to the same loudness (`npm run levels` re-trims after
   edits); presets can name their macros; user presets saved on the device, import/export as JSON, **share a sound as a link or QR code** (Presets → Share sound…: the sound
-  travels inside the link, so whoever opens it hears it straight away), and a
+  travels inside the link, so whoever opens it hears it straight away; a Sample oscillator's recording
+  makes the link long, and one over about 3 seconds is too long for a link, so export that sound as a file), and a
   "surprise me" randomizer that stays musical: it can mutate the current sound by an amount you
   choose or roll a new one, limited to the oscillators, filters, envelopes, matrix, effects and/or the
   sequence (long-press the 🎲 for its settings).

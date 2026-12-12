@@ -1,7 +1,8 @@
 // "Share sound": the current sound as a link and a QR code. Whoever opens the link hears it.
 
 import type { Patch } from '../presets/patch';
-import { packSound, shareLink } from '../presets/share';
+import { MAX_PACKED, packSound, shareLink } from '../presets/share';
+import { isSample } from '../dsp/grains';
 import { h, svg } from './dom';
 
 /** The live app, which links made inside the plugin point to (the plugin's own page isn't reachable from elsewhere). */
@@ -82,18 +83,26 @@ export class ShareSheet {
     this.shareBtn.hidden = typeof navigator.share !== 'function';
     if (!this.dialog.open) this.dialog.showModal();
     let url: string;
+    let packed: string;
     try {
-      url = shareLink(this.base, await packSound(patch));
+      packed = await packSound(patch);
+      url = shareLink(this.base, packed);
     } catch {
       if (session === this.session) this.say('Could not make a link for this sound.');
       return;
     }
     if (session !== this.session) return;
+    const sampled = Object.values(patch.tables ?? {}).some(isSample);
+    // Past what a link may hold (a long recording does it), the link wouldn't open: offer none.
+    if (packed.length > MAX_PACKED) {
+      this.say(sampled ? 'This sound’s recording is too long to fit in a link. Send it as a file instead: Presets → Export sound.' : 'This sound is too big to fit in a link. Send it as a file instead: Presets → Export sound.');
+      return;
+    }
     this.link.value = url;
     this.copyBtn.disabled = false;
     this.shareBtn.disabled = false;
     if (url.length > MAX_QR_LINK) {
-      this.say('This sound carries a custom wavetable, which makes its link too long for a QR code. The link itself works: copy or share it.');
+      this.say(`This sound carries ${sampled ? 'a recording' : 'a custom wavetable'}, which makes its link too long for a QR code. The link itself works: copy or share it.`);
       return;
     }
     try {

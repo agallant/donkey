@@ -20,7 +20,7 @@ fn b64(c: u8) -> Option<u32> {
 }
 
 /// Standard base64 with optional padding, as `atob` reads it (whitespace is not accepted here).
-fn decode_base64(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64(s: &str) -> Option<Vec<u8>> {
     let s = s.trim_end_matches('=');
     let bytes = s.as_bytes();
     if bytes.len() % 4 == 1 {

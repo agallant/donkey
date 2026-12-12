@@ -1,5 +1,7 @@
 // The tab pages: oscillators, filters, modulators, matrix, effects and play settings.
 
+import { isSample } from '../dsp/grains';
+import type { SoundKind } from './soundtable';
 import type { Compute } from '../audio/engine';
 import {
   DESTS,
@@ -87,8 +89,11 @@ function tapTempo(store: Store): HTMLElement {
   return btn;
 }
 
-/** `fromSound` opens the "wavetable from a sound" sheet for an oscillator (0-based). */
-export function oscView(store: Store, compute: Compute, fromSound?: (osc: number) => void): HTMLElement {
+/**
+ * `fromSound` opens the sheet that gives an oscillator (0-based) a sound of its own: a wavetable
+ * made from it, or the recording itself for the Sample type.
+ */
+export function oscView(store: Store, compute: Compute, fromSound?: (osc: number, kind: SoundKind) => void): HTMLElement {
   const wrap = h('div', { class: 'panels' });
   for (let o = 1; o <= OSC_COUNT; o++) {
     const k = `osc${o}`;
@@ -99,7 +104,9 @@ export function oscView(store: Store, compute: Compute, fromSound?: (osc: number
     tableSelect.querySelector('select')?.addEventListener('change', (e) => {
       store.set(pi(`${k}.pos`), TABLE_HOME[Number((e.target as HTMLSelectElement).value)] ?? 0.5);
     });
-    const soundBtn = h('button', { type: 'button', class: 'btn', onclick: () => fromSound?.(o - 1) }, 'From a sound…');
+    const soundBtn = h('button', { type: 'button', class: 'btn', onclick: () => fromSound?.(o - 1, 'table') }, 'From a sound…');
+    const sampleBtn = h('button', { type: 'button', class: 'btn', onclick: () => fromSound?.(o - 1, 'sample') }, 'Sound…');
+    const grainKnobs = (['grain', 'density', 'spray', 'scan'] as const).map((n) => knob(store, `${k}.${n}`, { group: g }));
     const shapeSeg = segmented(store, `${k}.shape`, { group: g });
     const posKnob = knob(store, `${k}.pos`, { group: g });
     const pwKnob = knob(store, `${k}.pw`, { group: g });
@@ -135,6 +142,11 @@ export function oscView(store: Store, compute: Compute, fromSound?: (osc: number
     const morphKnob = knob(store, `${k}.pos`, { group: g, label: 'A ↔ B' });
     const tiltKnob = knob(store, `${k}.addTilt`, { group: g });
     const oddKnob = knob(store, `${k}.addOdd`, { group: g });
+    const unisonRow = row(
+      knob(store, `${k}.unison`, { group: g }),
+      knob(store, `${k}.detune`, { group: g }),
+      knob(store, `${k}.spread`, { group: g }),
+    );
     const showFor = () => {
       const type = store.values[pi(`${k}.type`)];
       const basic = type === OSC_TYPE.basic;
@@ -144,13 +156,18 @@ export function oscView(store: Store, compute: Compute, fromSound?: (osc: number
       morphKnob.hidden = !additive;
       tiltKnob.hidden = !additive;
       oddKnob.hidden = !additive;
+      const sample = type === OSC_TYPE.sample;
       tableSelect.hidden = type !== OSC_TYPE.table;
       soundBtn.hidden = type !== OSC_TYPE.table || !fromSound;
-      posKnob.hidden = type !== OSC_TYPE.table;
+      sampleBtn.hidden = !sample || !fromSound;
+      posKnob.hidden = type !== OSC_TYPE.table && !sample;
+      for (const kn of grainKnobs) kn.hidden = !sample;
+      // Grains already make a cloud, and warping has no single cycle to bend.
+      unisonRow.hidden = sample;
       shapeSeg.hidden = !basic;
       pwKnob.hidden = !(basic && store.values[pi(`${k}.shape`)] === SHAPE.square);
-      warpSelect.hidden = fm;
-      warpKnob.hidden = fm;
+      warpSelect.hidden = fm || sample;
+      warpKnob.hidden = fm || sample;
       ratioSelect.hidden = !fm;
       indexKnob.hidden = !fm;
       feedbackKnob.hidden = !fm;
@@ -168,16 +185,24 @@ export function oscView(store: Store, compute: Compute, fromSound?: (osc: number
           onPick: (i) => {
             if (i === OSC_TYPE.additive) store.set(pi(`${k}.pos`), 0);
             else if (i === OSC_TYPE.table) store.set(pi(`${k}.pos`), TABLE_HOME[store.values[pi(`${k}.table`)]] ?? 0.5);
+            else if (i === OSC_TYPE.sample) {
+              // Grains play from the start of the sound, unwarped (Sample has no warp controls).
+              store.set(pi(`${k}.pos`), 0);
+              store.set(pi(`${k}.warpMode`), 0);
+              // Nothing to play yet: offer to load or record a sound straight away.
+              if (!isSample(store.userTables[o - 1])) fromSound?.(o - 1, 'sample');
+            }
           },
         }),
       ),
       row(shapeSeg),
       row(flavours),
       bars,
-      row(tableSelect, soundBtn, warpSelect, ratioSelect),
+      row(tableSelect, soundBtn, sampleBtn, warpSelect, ratioSelect),
       waveView(store, compute, o),
       row(
         posKnob,
+        ...grainKnobs,
         morphKnob,
         tiltKnob,
         oddKnob,
@@ -193,11 +218,7 @@ export function oscView(store: Store, compute: Compute, fromSound?: (osc: number
         knob(store, `${k}.semi`, { group: g }),
         knob(store, `${k}.fine`, { group: g }),
       ),
-      row(
-        knob(store, `${k}.unison`, { group: g }),
-        knob(store, `${k}.detune`, { group: g }),
-        knob(store, `${k}.spread`, { group: g }),
-      ),
+      unisonRow,
       row(select(store, `${k}.retrig`, { group: g }), select(store, `${k}.route`, { group: g })),
     );
     const p = panel(g, { headerExtra: [toggle(store, `${k}.on`, { group: g })] }, body);
