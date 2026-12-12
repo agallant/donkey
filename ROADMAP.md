@@ -15,7 +15,7 @@ updated as they merge.
    DAW.
 5. **A sample / granular oscillator.** *(Done.)* Play a recorded or loaded sound itself, not just one cycle
    of it, with position, grain size and spray. In both the web and plugin sound engines.
-6. **A short guided tour on first launch** *(This PR.)*: oscillators, filter, mod matrix and saving a preset,
+6. **A short guided tour on first launch** *(Done.)*: oscillators, filter, mod matrix and saving a preset,
    skippable and available again from the menu.
-7. **Presets shared between the app and the plugin**: the same files and an easy way to move
+7. **Presets shared between the app and the plugin** *(This PR.)*: the same files and an easy way to move
    sounds from the browser into the DAW plugin and back.
