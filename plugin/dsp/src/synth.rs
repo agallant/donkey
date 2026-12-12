@@ -227,6 +227,7 @@ impl Synth {
             params,
             norm,
             tables: vec![sine; TABLE_SLOTS],
+            samples: Default::default(),
             mod_wheel: 0.0,
             bend: 0.0,
             pressure: 0.0,
@@ -296,6 +297,14 @@ impl Synth {
         if lower {
             self.alloc.shrink(&self.ctx);
         }
+    }
+
+    /// Oscillator `o`'s recorded sound for the Sample type (None for none); returns the one it replaces.
+    pub fn set_sample(&mut self, o: usize, data: Option<Arc<[f32]>>) -> Option<Arc<[f32]>> {
+        if o >= OSC_COUNT {
+            return data;
+        }
+        std::mem::replace(&mut self.ctx.samples[o], data.filter(|d| d.len() > 1))
     }
 
     pub fn set_table(&mut self, index: usize, data: Arc<[f32]>) {

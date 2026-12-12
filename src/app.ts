@@ -12,6 +12,7 @@ import { soundInHash, unpackSound } from './presets/share';
 import { PatternDialog } from './ui/patterns';
 import { MidiExportSheet } from './ui/midiexport';
 import { RandomizerDialog } from './ui/randomizer';
+import { Tour } from './ui/tour';
 import { knob } from './ui/controls';
 import { Scope, getScopeMode, scopeModeButtons, setResponseSampleRate, setScopeMode } from './ui/displays';
 import { h } from './ui/dom';
@@ -41,6 +42,8 @@ interface UiPrefs {
   scope?: 'wave' | 'spectrum';
   octave?: number;
   keysHidden?: boolean;
+  /** The first-run tour has been shown (finished or skipped). */
+  toured?: boolean;
 }
 const PREFS_KEY = 'donkey.v1.ui';
 
@@ -48,6 +51,8 @@ const PREFS_KEY = 'donkey.v1.ui';
 export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null): void {
   const prefs: UiPrefs = storage.get<UiPrefs>(PREFS_KEY) ?? {};
   const savePrefs = () => storage.set(PREFS_KEY, prefs);
+  // Read before the shared-sound handler below takes the sound out of the address.
+  const openedFromLink = !pluginInit && soundInHash(location.hash) !== null;
   const pickScope = (m: 'wave' | 'spectrum') => {
     setScopeMode(m);
     prefs.scope = m;
@@ -461,7 +466,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     h('p', { class: 'hint' }, 'Route X 1, Y 1, X 2 and Y 2 to anything in the Matrix tab.'),
   );
   const tabs: [string, string, () => HTMLElement][] = [
-    ['osc', 'Osc', () => oscView(store, compute, (o) => soundTables.open(o))],
+    ['osc', 'Osc', () => oscView(store, compute, (o, kind) => soundTables.open(o, kind))],
     ['filter', 'Filter', () => filterView(store)],
     ['mod', 'Mod', () => mod.el],
     ['matrix', 'Matrix', () => matrixView(store)],
@@ -688,6 +693,19 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
   const start = Math.max(0, tabs.findIndex(([k]) => k === prefs.tab));
   select(start);
 
+  // A quick look around on the first visit; the menu starts it again.
+  const tour = new Tour(root, () => {
+    prefs.toured = true;
+    savePrefs();
+  });
+  root.append(tour.el);
+  aboutDialog.addEventListener('tour', () => {
+    aboutDialog.close();
+    tour.start();
+  });
+  // Someone arriving through a shared link came to hear that sound: the tour waits for their next visit.
+  if (!prefs.toured && !openedFromLink) tour.start();
+
   // Stop sound and save battery when the app is hidden; resume on return. (The plugin keeps
   // playing what the host sends with its window closed.)
   document.addEventListener('visibilitychange', () => {
@@ -744,6 +762,7 @@ function buildAbout(
       'div',
       { class: 'sheet-body prose' },
       h('p', {}, 'A polyphonic wavetable synthesizer: four morphing oscillators with unison and warp, two multimode filters, four envelopes, four LFOs, a 16-slot modulation matrix, XY pads, an arpeggiator and an effects rack.'),
+      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: () => dialog.dispatchEvent(new Event('tour')) }, 'Take the tour')),
       h('h3', { class: 'sheet-sub' }, 'MIDI'),
       h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary web-only', onclick: () => void connectMidi(sink, light, showMidi, () => midiSettings, (cc, v) => learn.handle(cc, v)) }, 'Connect MIDI'), h('button', { type: 'button', class: 'btn', onclick: panic }, 'All notes off')),
       midiStatus,

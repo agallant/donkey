@@ -36,6 +36,7 @@ const OUTPUT_GAIN = 0.35;
 export class Synth implements AllocHost {
   readonly params: Float32Array = defaultValues();
   readonly norm = new Float32Array(PARAM_COUNT);
+  readonly samples: (Float32Array | null)[] = Array.from({ length: OSC_COUNT }, () => null);
   readonly tables: Float32Array[];
   modWheel = 0;
   bend = 0;
@@ -169,6 +170,11 @@ export class Synth implements AllocHost {
   /** Every voice: the poly pool, then any parts' mono lanes. */
   get voices(): Voice[] {
     return this.alloc.voices;
+  }
+
+  /** Oscillator `o`'s recorded sound for the Sample type, at grains.ts's SAMPLE_RATE (null for none). */
+  setSample(o: number, data: Float32Array | null): void {
+    if (o >= 0 && o < OSC_COUNT) this.samples[o] = data && data.length > 1 ? data : null;
   }
 
   setTable(index: number, data: Float32Array): void {

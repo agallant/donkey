@@ -2,6 +2,7 @@
 // Choice parameters are stored by label ("LP 24"), not index, so presets survive reordering.
 
 import { OSC_COUNT, PARAMS, PARAM_COUNT, defaultValues, hasParam, paramDef, sanitize } from '../dsp/params';
+import { decodeSample } from '../dsp/grains';
 import { decodeUserTable } from '../dsp/resynth';
 
 export type PatchValues = Record<string, number | string>;
@@ -16,7 +17,10 @@ export interface Patch {
   macros?: string[];
   /** Only parameters that differ from the defaults need to be listed. */
   values: PatchValues;
-  /** Custom wavetables made from a sound, by oscillator ("osc1"…), as packed by resynth.ts. */
+  /**
+   * Each oscillator's own sound, by oscillator ("osc1"…): a custom wavetable made from a sound (packed
+   * by resynth.ts) or a recorded sound for the Sample type (packed by grains.ts).
+   */
   tables?: Record<string, string>;
 }
 
@@ -48,13 +52,13 @@ export function cleanMacros(x: unknown): string[] {
   return x.slice(0, 4).map((m) => (typeof m === 'string' ? m.trim().slice(0, 14) : ''));
 }
 
-/** Custom tables from untrusted input: only well-formed ones, on real oscillators. */
+/** Custom tables and recorded sounds from untrusted input: only well-formed ones, on real oscillators. */
 export function cleanTables(x: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   if (!x || typeof x !== 'object') return out;
   for (let o = 1; o <= OSC_COUNT; o++) {
     const v = (x as Record<string, unknown>)[`osc${o}`];
-    if (typeof v === 'string' && decodeUserTable(v)) out[`osc${o}`] = v;
+    if (typeof v === 'string' && (decodeUserTable(v) || decodeSample(v))) out[`osc${o}`] = v;
   }
   return out;
 }
