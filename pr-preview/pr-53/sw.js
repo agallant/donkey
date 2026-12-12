@@ -3,8 +3,8 @@ const BASE = "/donkey/pr-preview/pr-53/";
 // Cache names carry the deployment's base path: the live app and every PR preview share this
 // origin's CacheStorage, so each must only ever clean up its own old caches.
 const PREFIX = 'donkey|' + BASE + '|';
-const CACHE = PREFIX + "b88d434ee98b";
-const FILES = ["","assets/compute.worker-CMKl5q8I.js","assets/dist-BbekimSR.js","assets/index-BPOZ1ieF.js","assets/index-DkQZcyZ9.css","assets/worklet-2mgB8FkS.js","icons/apple-touch-icon.png","icons/icon-192.png","icons/icon-512.png","icons/icon-maskable-512.png","icons/icon.svg","manifest.webmanifest"];
+const CACHE = PREFIX + "cb0f9f11875c";
+const FILES = ["","assets/compute.worker-CMKl5q8I.js","assets/dist-BbekimSR.js","assets/index-DOMhRnZX.js","assets/index-DkQZcyZ9.css","assets/worklet-CO1KVCKw.js","icons/apple-touch-icon.png","icons/icon-192.png","icons/icon-512.png","icons/icon-maskable-512.png","icons/icon.svg","manifest.webmanifest"];
 // The live app's worker also controls PR previews under the same path: leave those alone.
 const PREVIEW = BASE.includes('/pr-preview/') ? null : BASE + 'pr-preview/';
 
