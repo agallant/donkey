@@ -87,6 +87,8 @@ the app's About screen)
   Controls that already have a job can't be learned: mod wheel (CC1), sustain (CC64), slide
   (CC74), bank select and RPN data (CC0, 6, 32, 38, 98–101), channel-mode messages (CC120 and
   up), and whichever CC is set as Aux. Moving one of those while learning leaves the knob waiting.
+- **A quick tour** on the first visit: six cards pointing at the keys, the presets, the dice, the
+  sections and the menu. Skip it any time; *Take the tour* in the menu (☰) starts it again.
 
 ## Install it
 
