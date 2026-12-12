@@ -119,6 +119,14 @@ Intel, macOS 11 or later with Safari 15.4 or later), Windows 10 or later, or Lin
   in the window itself instead.
 
 Every setting is a host parameter you can automate, and patches load and save with the project.
+
+**Moving presets between the app and the plugin.** Both use the same preset files
+(`.donkey.json`), recorded sounds and custom tables included. In the preset browser, **Export
+sound** or **Export my presets** makes a file, and **Import…** opens one on the other side. In
+the app, the file downloads as usual. In the plugin's own window, the plugin saves it to your
+Downloads folder and says where. On Linux with the interface in a browser tab, the browser
+downloads it. To get a file onto a phone or tablet, use AirDrop, email or a cloud drive.
+
 How it's built and how it plays: [plugin/README.md](plugin/README.md).
 
 ## Develop

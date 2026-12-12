@@ -11,7 +11,7 @@ use nih_plug::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 
@@ -40,6 +40,58 @@ enum FromPage {
     Xy { i: usize, v: f64 },
     Sustain { on: bool },
     Panic,
+    /// A file the page wants saved (a preset export): the webview has no downloads of its own.
+    Save { id: u64, name: String, text: String },
+}
+
+/// Where saved files go: the user's Downloads folder, or their home folder without one.
+fn downloads_dir() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+    let home = std::path::PathBuf::from(home);
+    let d = home.join("Downloads");
+    Some(if d.is_dir() { d } else { home })
+}
+
+/// The largest file the page may have written (a bank of presets with recorded sounds in it).
+pub const MAX_SAVE: usize = 64 << 20;
+
+/// The largest message the page may send: a `save` of the largest file, whose text (JSON itself)
+/// at most doubles when escaped into the message, with room for the rest of the message.
+pub const MAX_MESSAGE: usize = 2 * MAX_SAVE + (1 << 20);
+
+/// Writes `bytes` to a file just created at `path`; if that fails part way, the partial file is
+/// removed (it was this attempt's own, so nothing else is lost) and the write's error returned.
+fn write_or_remove(mut f: impl std::io::Write, path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let result = f.write_all(bytes).and_then(|_| f.flush());
+    drop(f);
+    result.map_err(|e| {
+        let _ = std::fs::remove_file(path);
+        format!("The file couldn't be written: {e}")
+    })
+}
+
+/// Writes a preset file from the page into `dir`, under a safe version of `name` that doesn't
+/// replace an existing file. Returns where it went.
+pub fn save_file(dir: &std::path::Path, name: &str, text: &str) -> Result<std::path::PathBuf, String> {
+    if text.len() > MAX_SAVE {
+        return Err("That's too much to save in one file.".into());
+    }
+    // Only plain characters, always ending in .donkey.json: never a path, never another kind of file.
+    let stem: String = name.trim_end_matches(".donkey.json").chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ')).take(60).collect();
+    let stem = match stem.trim() {
+        "" => "donkey",
+        s => s,
+    };
+    for n in 1..1000 {
+        let file = if n == 1 { format!("{stem}.donkey.json") } else { format!("{stem} ({n}).donkey.json") };
+        let path = dir.join(file);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(f) => return write_or_remove(f, &path, text.as_bytes()).map(|_| path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("The file couldn't be written: {e}")),
+        }
+    }
+    Err("There are too many files with that name already.".into())
 }
 
 /// Sets parameters the way the host should hear about it (a gesture per change), and reads the
@@ -136,6 +188,20 @@ pub struct Bridge {
     /// Is the plugin active (between initialize and deactivate)? Only then can the host be
     /// counted on to be there for the drain.
     pub active: AtomicBool,
+    /// Answers to `save` messages, written off the UI thread, waiting for the page's next poll,
+    /// each with the page that asked (`page`): a page that has gone doesn't answer to a new one.
+    saved: Arc<Mutex<Vec<(u64, String)>>>,
+    /// The threads writing those files, waited for before the plugin goes (finish_saves).
+    saving: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// Counts pages: each `ready` is a new one.
+    page: AtomicU64,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        // The library may be unloaded next: no save may still be running its code.
+        self.finish_saves();
+    }
 }
 
 fn mpe_mode(s: &str) -> MpeMode {
@@ -185,6 +251,9 @@ impl Bridge {
             drain: Mutex::new(None),
             drain_stop: Arc::new(AtomicBool::new(false)),
             active: AtomicBool::new(false),
+            saved: Arc::new(Mutex::new(Vec::new())),
+            saving: Mutex::new(Vec::new()),
+            page: AtomicU64::new(0),
         }
     }
 
@@ -406,8 +475,12 @@ impl Bridge {
 
     fn take(&self, msg: FromPage, setter: &dyn Setter) -> Vec<String> {
         match msg {
-            FromPage::Ready => return vec![self.init()],
+            FromPage::Ready => {
+                self.page.fetch_add(1, Ordering::AcqRel);
+                return vec![self.init()];
+            }
             FromPage::Poll => return self.poll(),
+            FromPage::Save { id, name, text } => self.save_later(downloads_dir(), id, name, text),
             FromPage::Param { i, v } => self.set_param(i, v, setter),
             FromPage::Patch { values } => {
                 if values.len() == PARAM_COUNT {
@@ -532,11 +605,56 @@ impl Bridge {
         json!({ "t": "init", "sampleRate": sr, "values": values, "ui": extra.ui, "tables": tables, "settings": settings }).to_string()
     }
 
-    fn poll(&self) -> Vec<String> {
-        if self.params.extra_seq.load(Ordering::Acquire) != self.extra_seen.load(Ordering::Acquire) {
-            return vec![self.init()];
+    /// Writes a file the page sent on a thread of its own (a slow disk mustn't hold up the host's
+    /// window, whose thread this is); the answer goes to the page with its next poll.
+    fn save_later(&self, dir: Option<std::path::PathBuf>, id: u64, name: String, text: String) {
+        let saved = self.saved.clone();
+        let page = self.page.load(Ordering::Acquire);
+        let write = move || {
+            let result = dir.ok_or_else(|| "There's no home folder to save into.".to_string()).and_then(|d| save_file(&d, &name, &text));
+            let reply = match result {
+                Ok(path) => json!({ "t": "saved", "id": id, "path": path.display().to_string() }),
+                Err(error) => json!({ "t": "saved", "id": id, "error": error }),
+            };
+            if let Ok(mut s) = saved.lock() {
+                s.push((page, reply.to_string()));
+            }
+        };
+        match std::thread::Builder::new().name("donkey-save".into()).spawn(write) {
+            Ok(t) => {
+                if let Ok(mut w) = self.saving.lock() {
+                    w.retain(|t| !t.is_finished());
+                    w.push(t);
+                }
+            }
+            Err(e) => {
+                if let Ok(mut s) = self.saved.lock() {
+                    s.push((page, json!({ "t": "saved", "id": id, "error": format!("The file couldn't be written: {e}") }).to_string()));
+                }
+            }
         }
-        let mut out = Vec::new();
+    }
+
+    /// Waits for any file still being written (the plugin deactivating or going away).
+    pub fn finish_saves(&self) {
+        // Taken out first: a writer needs `saved`, not this, to finish.
+        let threads = self.saving.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default();
+        for t in threads {
+            let _ = t.join();
+        }
+    }
+
+    fn poll(&self) -> Vec<String> {
+        // This page's answers; any for a page that has gone are dropped.
+        let page = self.page.load(Ordering::Acquire);
+        let mut out: Vec<String> = match self.saved.lock() {
+            Ok(mut s) => std::mem::take(&mut *s).into_iter().filter(|(p, _)| *p == page).map(|(_, m)| m).collect(),
+            Err(_) => Vec::new(),
+        };
+        if self.params.extra_seq.load(Ordering::Acquire) != self.extra_seen.load(Ordering::Acquire) {
+            out.push(self.init());
+            return out;
+        }
         if self.any_pending.swap(false, Ordering::AcqRel) {
             let mut changes = Vec::new();
             if let Ok(mut p) = self.pending.lock() {
@@ -572,6 +690,89 @@ impl Bridge {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_saved_preset_file_gets_a_safe_name_and_never_replaces_one() {
+        let dir = std::env::temp_dir().join(format!("donkey-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = save_file(&dir, "My Pad.donkey.json", "{}").unwrap();
+        assert_eq!(a.file_name().unwrap(), "My Pad.donkey.json");
+        let b = save_file(&dir, "My Pad.donkey.json", "[]").unwrap();
+        assert_eq!(b.file_name().unwrap(), "My Pad (2).donkey.json");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "{}");
+        let c = save_file(&dir, "../../etc/passwd", "x").unwrap();
+        assert_eq!(c.parent().unwrap(), dir.as_path());
+        assert_eq!(c.file_name().unwrap(), "etcpasswd.donkey.json");
+        assert_eq!(save_file(&dir, "///", "x").unwrap().file_name().unwrap(), "donkey.donkey.json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_is_written_off_the_callers_thread_and_answered_on_a_poll() {
+        let (tx, _rx) = sync_channel(16);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        let dir = std::env::temp_dir().join(format!("donkey-save-later-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        b.save_later(Some(dir.clone()), 7, "Pad".into(), "{}".into());
+        let start = std::time::Instant::now();
+        let reply = loop {
+            let got = b.handle(r#"{"t":"poll"}"#, &rec).concat();
+            if got.contains("\"saved\"") {
+                break got;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(reply.contains("\"id\":7") && reply.contains("Pad.donkey.json"), "{reply}");
+        assert_eq!(std::fs::read_to_string(dir.join("Pad.donkey.json")).unwrap(), "{}");
+        // Answered once.
+        assert!(!b.handle(r#"{"t":"poll"}"#, &rec).concat().contains("saved"));
+        // A save from a page that has since gone isn't answered to the next page.
+        b.save_later(Some(dir.clone()), 9, "Old".into(), "{}".into());
+        b.finish_saves();
+        assert!(dir.join("Old.donkey.json").exists(), "finish_saves waits for the write");
+        b.handle(r#"{"t":"ready"}"#, &rec);
+        assert!(!b.handle(r#"{"t":"poll"}"#, &rec).concat().contains("saved"));
+        b.save_later(None, 8, "Pad".into(), "{}".into());
+        let start = std::time::Instant::now();
+        loop {
+            let got = b.handle(r#"{"t":"poll"}"#, &rec).concat();
+            if got.contains("\"saved\"") {
+                assert!(got.contains("\"id\":8") && got.contains("error"), "{got}");
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_fails_to_write_is_taken_away() {
+        struct Full;
+        impl std::io::Write for Full {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                // Takes a byte, then runs out of room.
+                if b.len() > 1 { Ok(1) } else { Err(std::io::Error::other("disk full")) }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("donkey-save-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("half.donkey.json");
+        std::fs::write(&path, "x").unwrap();
+        let err = write_or_remove(Full, &path, b"{}").unwrap_err();
+        assert!(err.contains("disk full"), "{err}");
+        assert!(!path.exists(), "the half-written file is gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use donkey_dsp::params::index_of;
     use std::cell::RefCell;
