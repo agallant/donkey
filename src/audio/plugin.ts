@@ -187,8 +187,15 @@ export function pluginSaves(search: string = typeof location === 'undefined' ? '
   return !!info && (!info.ws || new URLSearchParams(search).get('in') === 'window');
 }
 
+/** The largest file the plugin writes (its `MAX_SAVE`), in bytes. */
+export const PLUGIN_MAX_SAVE = 64 << 20;
+
 /** Has the plugin write a file into the Downloads folder; resolves with where it went. */
 export function pluginSave(name: string, text: string): Promise<string> {
+  // Too big for the plugin to take: say so here rather than send it (UTF-8 is 1 to 3 bytes a unit).
+  if (text.length > PLUGIN_MAX_SAVE || (text.length * 3 > PLUGIN_MAX_SAVE && new TextEncoder().encode(text).length > PLUGIN_MAX_SAVE)) {
+    return Promise.reject(new Error('That’s too much to save in one file.'));
+  }
   const id = ++saveId;
   return new Promise((resolve, reject) => {
     saving.set(id, { resolve, reject });

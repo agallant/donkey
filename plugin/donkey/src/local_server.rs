@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tungstenite::handshake::derive_accept_key;
 use tungstenite::protocol::frame::coding::CloseCode;
-use tungstenite::protocol::{CloseFrame, Role};
+use tungstenite::protocol::{CloseFrame, Role, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
 /// What the server does with the connected page's messages.
@@ -244,7 +244,10 @@ fn connection(mut stream: TcpStream, peer: SocketAddr, s: &Arc<Shared>) {
                     derive_accept_key(key.as_bytes())
                 );
                 if stream.write_all(reply.as_bytes()).is_ok() {
-                    socket(WebSocket::from_raw_socket(stream, Role::Server, None), s);
+                    // Room for the largest file the page may save (the default frame is 16 MiB).
+                    let limit = Some(crate::bridge::MAX_MESSAGE);
+                    let config = WebSocketConfig::default().max_message_size(limit).max_frame_size(limit);
+                    socket(WebSocket::from_raw_socket(stream, Role::Server, Some(config)), s);
                 }
             }
             _ => respond(&mut stream, "403 Forbidden", "text/plain", b""),
@@ -414,6 +417,19 @@ mod tests {
                 Err(_) => break None,
             }
         }
+    }
+
+    #[test]
+    fn a_message_as_big_as_the_largest_saved_file_gets_through() {
+        // A bank export with recorded sounds in it, well past tungstenite's 16 MiB default frame.
+        let echo = Arc::new(Echo::default());
+        let server = Server::start(echo.clone()).unwrap();
+        let origin = format!("http://127.0.0.1:{}", server.shared.port);
+        let mut page = open(&server, &server.shared.token.clone(), &origin).unwrap();
+        let big = "x".repeat(40 << 20);
+        page.send(Message::text(big.clone())).unwrap();
+        wait(|| echo.got.lock().unwrap().last().map(String::len) == Some(big.len()));
+        assert!(server.connected());
     }
 
     #[test]

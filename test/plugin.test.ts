@@ -326,6 +326,16 @@ describe('saving files from the plugin', () => {
     await expect(bad).rejects.toThrow('Disk full');
   });
 
+  it('turns away a file too big for the plugin without sending it', async () => {
+    fake.setTimeout = () => 0;
+    const { connectPlugin, pluginSave, PLUGIN_MAX_SAVE } = await import('../src/audio/plugin');
+    void connectPlugin();
+    const before = sent.filter((m) => m.t === 'save').length;
+    // Under the limit in characters but over it in bytes.
+    await expect(pluginSave('Big', 'é'.repeat(PLUGIN_MAX_SAVE / 2 + 1))).rejects.toThrow('too much');
+    expect(sent.filter((m) => m.t === 'save').length).toBe(before);
+  });
+
   it('leaves saving to the browser on Linux, where the page is in a real browser tab', async () => {
     fake.__DONKEY_PLUGIN__ = { version: 'test', ws: true } as never;
     delete fake.ipc;

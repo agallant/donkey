@@ -53,7 +53,22 @@ fn downloads_dir() -> Option<std::path::PathBuf> {
 }
 
 /// The largest file the page may have written (a bank of presets with recorded sounds in it).
-const MAX_SAVE: usize = 64 << 20;
+pub const MAX_SAVE: usize = 64 << 20;
+
+/// The largest message the page may send: a `save` of the largest file, whose text (JSON itself)
+/// at most doubles when escaped into the message, with room for the rest of the message.
+pub const MAX_MESSAGE: usize = 2 * MAX_SAVE + (1 << 20);
+
+/// Writes `bytes` to a file just created at `path`; if that fails part way, the partial file is
+/// removed (it was this attempt's own, so nothing else is lost) and the write's error returned.
+fn write_or_remove(mut f: impl std::io::Write, path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let result = f.write_all(bytes).and_then(|_| f.flush());
+    drop(f);
+    result.map_err(|e| {
+        let _ = std::fs::remove_file(path);
+        format!("The file couldn't be written: {e}")
+    })
+}
 
 /// Writes a preset file from the page into `dir`, under a safe version of `name` that doesn't
 /// replace an existing file. Returns where it went.
@@ -71,10 +86,7 @@ pub fn save_file(dir: &std::path::Path, name: &str, text: &str) -> Result<std::p
         let file = if n == 1 { format!("{stem}.donkey.json") } else { format!("{stem} ({n}).donkey.json") };
         let path = dir.join(file);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut f) => {
-                use std::io::Write;
-                return f.write_all(text.as_bytes()).map(|_| path).map_err(|e| format!("The file couldn't be written: {e}"));
-            }
+            Ok(f) => return write_or_remove(f, &path, text.as_bytes()).map(|_| path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("The file couldn't be written: {e}")),
         }
@@ -635,6 +647,29 @@ mod tests {
         assert_eq!(c.parent().unwrap(), dir.as_path());
         assert_eq!(c.file_name().unwrap(), "etcpasswd.donkey.json");
         assert_eq!(save_file(&dir, "///", "x").unwrap().file_name().unwrap(), "donkey.donkey.json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_fails_to_write_is_taken_away() {
+        struct Full;
+        impl std::io::Write for Full {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                // Takes a byte, then runs out of room.
+                if b.len() > 1 { Ok(1) } else { Err(std::io::Error::other("disk full")) }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("donkey-save-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("half.donkey.json");
+        std::fs::write(&path, "x").unwrap();
+        let err = write_or_remove(Full, &path, b"{}").unwrap_err();
+        assert!(err.contains("disk full"), "{err}");
+        assert!(!path.exists(), "the half-written file is gone");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
