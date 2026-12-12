@@ -61,9 +61,9 @@ pub enum Msg {
     Additive { osc: usize, seq: u32, data: Arc<[f32]> },
     /// A convolver, and the sample rate its impulse response was built for.
     Reverb(ReverbRequest, f64, Box<Convolver>),
-    /// Oscillator `osc`'s custom table (None for the plain sine an empty slot holds), built for the
+    /// Oscillator `osc`'s own sound (None for the plain sine an empty slot holds), built for the
     /// main thread's generation `gen` of that slot.
-    User { osc: usize, gen: u32, data: Option<Arc<[f32]>> },
+    User { osc: usize, gen: u32, data: Option<UserSound> },
     /// 128 key pitches in semitones, or None for equal temperament.
     Tuning(Option<Box<[f64]>>),
     /// Every parameter at once (a patch load): resets the voices, like the web app.
@@ -242,10 +242,20 @@ impl Job {
     }
 }
 
-/// Builds oscillator `osc`'s custom table from its patch string (resynth.rs), off the audio thread.
-pub fn user_table(data: &str) -> Option<Arc<[f32]>> {
+/// An oscillator's own sound: a custom wavetable, or a recorded sound for the Sample type.
+pub enum UserSound {
+    Table(Arc<[f32]>),
+    Sample(Arc<[f32]>),
+}
+
+/// Unpacks oscillator `osc`'s own sound from its patch string (resynth.rs or grains.rs), building
+/// the table for a custom wavetable, off the audio thread.
+pub fn user_table(data: &str) -> Option<UserSound> {
+    if donkey_dsp::grains::is_sample(data) {
+        return donkey_dsp::grains::decode_sample(data).map(|d| UserSound::Sample(d.into()));
+    }
     let spectra = donkey_dsp::resynth::decode_user_table(data)?;
-    Some(build_user(&spectra, donkey_dsp::resynth::USER_HARMONICS).into())
+    Some(UserSound::Table(build_user(&spectra, donkey_dsp::resynth::USER_HARMONICS).into()))
 }
 
 /// What the interface shows about the engine, updated from the audio thread.
@@ -608,9 +618,17 @@ impl Engine {
             }
             Msg::User { osc, gen, data } => {
                 if osc < OSC_COUNT && gen == self.user_gen[osc].load(Ordering::Acquire) {
-                    let data = data.unwrap_or_else(|| self.sine.clone());
-                    self.install(user_index(osc), data);
-                } else if let Some(d) = data {
+                    // A slot holds one sound: a table, or a recording for the Sample type.
+                    let (table, sample) = match data {
+                        Some(UserSound::Table(t)) => (t, None),
+                        Some(UserSound::Sample(s)) => (self.sine.clone(), Some(s)),
+                        None => (self.sine.clone(), None),
+                    };
+                    self.install(user_index(osc), table);
+                    if let Some(old) = self.synth.set_sample(osc, sample) {
+                        self.discard(Garbage::Table(old));
+                    }
+                } else if let Some(UserSound::Table(d) | UserSound::Sample(d)) = data {
                     self.discard(Garbage::Table(d));
                 }
             }
@@ -970,6 +988,31 @@ mod tests {
             t += n;
         }
         out
+    }
+
+    #[test]
+    fn a_recorded_sound_plays_on_a_sample_oscillator_until_a_table_takes_its_slot() {
+        let mut e = engine(128);
+        e.set_param(P.osc[0].kind, 4.0);
+        let sound: Arc<[f32]> = (0..4000).map(|i| ((i as f64) * 0.07).sin() as f32).collect::<Vec<_>>().into();
+        e.apply(Msg::User { osc: 0, gen: 0, data: Some(UserSound::Sample(sound)) });
+        let mut peak = |e: &mut Engine| {
+            let (mut l, mut r) = (vec![0.0; 128], vec![0.0; 128]);
+            let mut m: f32 = 0.0;
+            for _ in 0..40 {
+                e.render(128);
+                e.read(&mut l, &mut r);
+                m = l.iter().fold(m, |m, x| m.max(x.abs()));
+            }
+            m
+        };
+        e.note_on(60, 0.8, 0);
+        assert!(peak(&mut e) > 0.01, "the sound plays");
+        e.apply(Msg::User { osc: 0, gen: 0, data: Some(UserSound::Table(e.sine.clone())) });
+        e.note_off(60, 0);
+        peak(&mut e);
+        e.note_on(62, 0.8, 0);
+        assert!(peak(&mut e) < 1e-6, "the slot holds a table now: no sound for the Sample type");
     }
 
     #[test]

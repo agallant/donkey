@@ -63,8 +63,9 @@ function relevantOsc(id: string, values: ArrayLike<number>): boolean {
   if (/^(shape|pw)$/.test(name)) return type === OSC_TYPE.basic;
   if (/^fm/.test(name)) return type === OSC_TYPE.fm;
   if (/^add/.test(name)) return type === OSC_TYPE.additive;
-  if (/^(table|pos)$/.test(name)) return type === OSC_TYPE.table || (name === 'pos' && type === OSC_TYPE.additive);
-  if (/^warp/.test(name)) return type !== OSC_TYPE.fm;
+  if (/^(grain|density|spray|scan)$/.test(name)) return type === OSC_TYPE.sample;
+  if (/^(table|pos)$/.test(name)) return type === OSC_TYPE.table || (name === 'pos' && (type === OSC_TYPE.additive || type === OSC_TYPE.sample));
+  if (/^warp/.test(name)) return type !== OSC_TYPE.fm && type !== OSC_TYPE.sample;
   return true;
 }
 
@@ -106,7 +107,14 @@ export function randomize(current: Float32Array, opts: RandomOptions = DEFAULT_R
         if (d.kind === 'bool') {
           if (chance(amount * 0.12)) v[i] = v[i] ? 0 : 1;
         } else if (chance(/\.type$/.test(d.id) && d.id.startsWith('osc') ? amount * amount * 0.25 : amount * 0.3)) {
-          v[i] = /^f\d\.type$/.test(d.id) ? (v[i] === 0 ? 0 : pick(MUSICAL_FILTERS)) : Math.floor(rnd() * (d.max + 1));
+          // An oscillator never becomes a Sample one here: it would have no sound to play.
+          v[i] = /^f\d\.type$/.test(d.id)
+            ? v[i] === 0
+              ? 0
+              : pick(MUSICAL_FILTERS)
+            : /^osc\d\.type$/.test(d.id)
+              ? pickType(rnd)
+              : Math.floor(rnd() * (d.max + 1));
         }
         return;
       }
