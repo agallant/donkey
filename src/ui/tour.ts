@@ -84,6 +84,8 @@ export class Tour {
   private i = 0;
   private steps: TourStep[] = [];
   private returnFocus: HTMLElement | null = null;
+  // Follows the pointed-at element's size (the keyboard hiding, a panel opening).
+  private watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => this.place());
 
   constructor(
     private root: HTMLElement,
@@ -103,11 +105,13 @@ export class Tour {
     skip.addEventListener('click', () => this.stop());
     this.back.addEventListener('click', () => this.show(this.i - 1));
     this.next.addEventListener('click', () => (this.i >= this.steps.length - 1 ? this.stop() : this.show(this.i + 1)));
-    this.card.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        this.stop();
-      }
+    // Escape ends the tour wherever focus is (the app stays usable around it),
+    // but an open dialog keeps Escape for itself.
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || this.el.hidden || e.defaultPrevented) return;
+      if (document.querySelector('dialog[open]')) return;
+      e.preventDefault();
+      this.stop();
     });
     const follow = () => {
       if (!this.el.hidden) this.place();
@@ -129,6 +133,7 @@ export class Tour {
   stop(): void {
     if (this.el.hidden) return;
     this.el.hidden = true;
+    this.watch?.disconnect();
     this.onEnd();
     this.returnFocus?.focus?.();
   }
@@ -153,12 +158,16 @@ export class Tour {
     this.count.textContent = `${this.i + 1} of ${this.steps.length}`;
     this.back.hidden = this.i === 0;
     this.next.textContent = this.i === this.steps.length - 1 ? 'Done' : 'Next';
-    this.target(this.i)?.scrollIntoView({ block: 'nearest' });
+    const t = this.target(this.i);
+    t?.scrollIntoView({ block: 'nearest' });
+    this.watch?.disconnect();
+    if (t) this.watch?.observe(t);
     this.place();
     this.next.focus();
   }
 
   private place(): void {
+    if (this.el.hidden) return;
     const t = this.target(this.i);
     const view = { width: window.innerWidth, height: window.innerHeight };
     let box: Box | null = null;
