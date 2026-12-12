@@ -13,9 +13,9 @@ updated as they merge.
    modulation moving as you play, so the mod matrix is easier to follow.
 4. **Export a sequencer pattern as a MIDI file** *(Done.)*, to drag a sequence written on the phone into a
    DAW.
-5. **A sample / granular oscillator.** *(This PR.)* Play a recorded or loaded sound itself, not just one cycle
+5. **A sample / granular oscillator.** *(Done.)* Play a recorded or loaded sound itself, not just one cycle
    of it, with position, grain size and spray. In both the web and plugin sound engines.
-6. **A short guided tour on first launch**: oscillators, filter, mod matrix and saving a preset,
+6. **A short guided tour on first launch** *(This PR.)*: oscillators, filter, mod matrix and saving a preset,
    skippable and available again from the menu.
 7. **Presets shared between the app and the plugin**: the same files and an easy way to move
    sounds from the browser into the DAW plugin and back.
