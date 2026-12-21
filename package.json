@@ -18,10 +18,10 @@
     "plugin:bundle": "rolldown tools/plugin-bundle.ts --file node_modules/.cache/plugin-bundle.mjs --format esm --platform node && node node_modules/.cache/plugin-bundle.mjs"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "playwright-core": "1.65.2",
+    "@types/node": "^26.6.12",
+    "playwright-core": "1.66.0",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1",
+    "vite": "^8.4.3",
     "vitest": "^5.1.2"
   },
   "dependencies": {
