@@ -67,6 +67,8 @@ enum Event {
     Cap { at: usize, n: usize },
     #[serde(rename = "panic")]
     Panic { at: usize },
+    #[serde(rename = "transport")]
+    Transport { at: usize, beat: Option<f64> },
 }
 
 impl Event {
@@ -85,7 +87,8 @@ impl Event {
             | Event::ExprReset { at }
             | Event::Tuning { at, .. }
             | Event::Cap { at, .. }
-            | Event::Panic { at } => *at,
+            | Event::Panic { at }
+            | Event::Transport { at, .. } => *at,
         }
     }
 }
@@ -188,6 +191,7 @@ fn scenarios_match() {
                         s.all_notes_off(true);
                         s.reset_expression();
                     }
+                    Event::Transport { beat, .. } => s.set_transport(*beat),
                 }
                 e += 1;
             }

@@ -43,7 +43,8 @@ type Event =
   | { at: number; t: 'exprReset' }
   | { at: number; t: 'tuning'; pitches: number[] | null }
   | { at: number; t: 'cap'; n: number }
-  | { at: number; t: 'panic' };
+  | { at: number; t: 'panic' }
+  | { at: number; t: 'transport'; beat: number | null };
 
 interface Scenario {
   name: string;
@@ -226,6 +227,44 @@ add('scale and chord keys', ms(900), values({ 'key.root': 2, 'key.scale': 1, 'ke
   { at: ms(700), t: 'sustain', on: false },
 ]);
 add('arpeggiated chord keys', ms(900), values({ 'key.scale': 2, 'key.chord': 7, 'arp.mode': 3, 'arp.rate': 12, 'global.tempo': 160 }), chord([57], 0, ms(700)));
+// On a clock (a DAW's transport): a late key waits for the grid, swing stays on it, a part's own
+// arp follows it too, the clock jumps, and it stops (the arp runs on free).
+add('arp on a clock', ms(1400), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.swing': 0.3, 'global.tempo': 133, 'part1.arp': 2, 'osc2.on': 1, 'osc2.part': 1 }), [
+  { at: 0, t: 'transport', beat: 7.1 },
+  ...chord([48, 55, 60], ms(10), ms(900)),
+  { at: ms(400), t: 'transport', beat: 16.93 },
+  { at: ms(700), t: 'param', id: 'global.tempo', v: 97 },
+  { at: ms(1000), t: 'transport', beat: null },
+]);
+// A chain on a clock: its first pattern's grid decides the first step, steps (ratchets too) stay
+// on their beats while the tempo moves under them, and the clock jumps back.
+add('arp chain on a clock through tempo changes', ms(1500), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.chain.on': 1, 'arp.chain.len': 2, 'arp.chain.s1.pat': 20, 'arp.chain.s2.pat': 5, 'global.tempo': 140, 'arp.s3.rat': 3 }), [
+  { at: 0, t: 'transport', beat: 2.3 },
+  ...chord([50, 57, 62], ms(5), ms(1200)),
+  { at: ms(330), t: 'param', id: 'global.tempo', v: 70 },
+  { at: ms(700), t: 'param', id: 'global.tempo', v: 190 },
+  { at: ms(900), t: 'transport', beat: 1.05 },
+]);
+// A clock that joins notes already playing, ratchets through a tempo change, and short jumps
+// back and forward.
+add('arp joining a clock, ratchets and jumps', ms(1400), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.s1.rat': 3, 'arp.s3.rat': 2, 'arp.swing': 0.2, 'global.tempo': 120 }), [
+  ...chord([48, 55, 60], 0, ms(1300)),
+  { at: ms(150), t: 'transport', beat: 3.1 },
+  { at: ms(420), t: 'param', id: 'global.tempo', v: 230 },
+  { at: ms(700), t: 'transport', beat: 3.5 },
+  { at: ms(1000), t: 'transport', beat: 6.4 },
+]);
+add('arp gates on a clock through tempo changes', ms(1400), values({ 'arp.mode': 1, 'arp.rate': 10, 'arp.gate': 0.8, 'arp.s1.rat': 3, 'arp.s2.gate': 0.5, 'arp.swing': 0.1, 'global.tempo': 90 }), [
+  ...chord([48, 55, 60], 0, ms(1300)),
+  { at: ms(20), t: 'transport', beat: 0 },
+  ...[110, 260, 330, 470, 610, 690, 820, 950, 1080].map((t, i) => ({ at: ms(t), t: 'param' as const, id: 'global.tempo', v: i % 2 ? 70 : 170 })),
+]);
+add('arp shortest gates on a clock through tempo rises', ms(900), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.gate': 0.01, 'arp.s2.rat': 4, 'global.tempo': 60 }), [
+  ...chord([48, 55, 60], 0, ms(850)),
+  { at: ms(5), t: 'transport', beat: 0 },
+  // A tempo change every millisecond, so some land just after a note-on, inside its minimum gate.
+  ...Array.from({ length: 700 }, (_, i) => ({ at: ms(100 + i), t: 'param' as const, id: 'global.tempo', v: i % 2 ? 100 : 300 })),
+]);
 // Arpeggiator: every mode, with the step pattern's extras.
 const steps: Record<string, number> = { 'arp.steps': 6, 'arp.s2.on': 0, 'arp.s3.tr': 12, 'arp.s4.rat': 3, 'arp.s5.tie': 1, 'arp.s6.prob': 0.5, 'arp.s6.vel': 0.4, 'arp.s1.gate': 0.5 };
 for (let mode = 1; mode <= 7; mode++) {
@@ -336,6 +375,7 @@ scenarios.forEach((sc, k) => {
         case 'tuning': s.setTuning(ev.pitches); break;
         case 'cap': s.setVoiceCap(ev.n); break;
         case 'panic': s.allNotesOff(true); s.resetExpression(); break;
+        case 'transport': s.setTransport(ev.beat); break;
       }
     }
     s.process(L, R, QUANTUM, dL, dR);

@@ -97,6 +97,10 @@ export async function connectMidi(
   onStatus: (s: MidiStatus) => void,
   settings: () => MidiSettings = () => DEFAULT_MIDI_SETTINGS,
   learned?: (cc: number, value: number) => boolean,
+  /** Clock and transport messages (0xF2, 0xF8–0xFC), with when they arrived. */
+  system?: (data: Uint8Array, at: number) => void,
+  /** The MIDI access once granted (for sending clock to its outputs). */
+  onAccess?: (access: MIDIAccess) => void,
 ): Promise<void> {
   const nav = navigator as Navigator & { requestMIDIAccess?: (o?: { sysex?: boolean }) => Promise<MIDIAccess> };
   if (!nav.requestMIDIAccess) {
@@ -125,7 +129,11 @@ export async function connectMidi(
         parsers.set(input.id, parser);
       }
       const mine = parser;
-      input.onmidimessage = (e) => mine.handle(e.data);
+      input.onmidimessage = (e) => {
+        const d = e.data;
+        if (d && d.length > 0 && (d[0] === 0xf2 || (d[0] >= 0xf8 && d[0] <= 0xfc))) system?.(d, e.timeStamp);
+        else mine.handle(d);
+      };
       names.push(input.name || 'MIDI input');
     });
     // A device went away: anything it was holding would otherwise never be released,
@@ -139,4 +147,5 @@ export async function connectMidi(
   };
   access.onstatechange = attach;
   attach();
+  onAccess?.(access);
 }

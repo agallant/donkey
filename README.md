@@ -87,6 +87,10 @@ the app's About screen)
   Controls that already have a job can't be learned: mod wheel (CC1), sustain (CC64), slide
   (CC74), bank select and RPN data (CC0, 6, 32, 38, 98–101), channel-mode messages (CC120 and
   up), and whichever CC is set as Aux. Moving one of those while learning leaves the knob waiting.
+  **MIDI clock** (under About): *Follow* takes the tempo from a drum machine, DAW or app sending
+  clock, and while it plays (Start / Continue, song position) the arpeggiator and sequencer land
+  on its beats: a key pressed late waits for the next step. *Send* sends clock (with Start and
+  Stop) to every MIDI output at Donkey's tempo, so other gear follows Donkey.
 - **Scale and chord keys**: the *Scale* button in the keyboard bar (*Key* on narrow phones, and
   the Play tab's Voice panel) locks the keys to a key and scale (major, minor, the modes, harmonic
   minor, pentatonics, blues), so there are no wrong notes: shaded keys play the scale note below.
@@ -113,6 +117,9 @@ storage for sites that aren't on the home screen).
 Download the zip for your system from the
 [latest release](https://github.com/agallant/donkey/releases/latest): macOS (Apple silicon and
 Intel, macOS 11 or later with Safari 15.4 or later), Windows 10 or later, or Linux (x86-64). `INSTALL.txt` inside says which folder each format goes in.
+
+In a DAW the arpeggiator and sequencer follow the project's tempo, and while the transport plays
+they land on its beats.
 
 - **macOS:** Audio Unit (Logic, GarageBand), VST3 and CLAP. The plugin isn't notarized by Apple,
   so run the one-line `xattr` command from `INSTALL.txt` once after copying it, or macOS won't

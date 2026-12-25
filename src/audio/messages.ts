@@ -20,7 +20,12 @@ export type ToWorklet =
   /** Overload protection on or off (it is on until told otherwise). */
   | { t: 'guard'; on: boolean }
   | { t: 'tuning'; pitches: number[] | null }
-  | { t: 'panic' };
+  | { t: 'panic' }
+  /**
+   * An outside clock (MIDI clock): its tempo, which overrides the tempo knob while it's set, and
+   * where it is in beats right now while it runs (null for stopped).
+   */
+  | { t: 'clock'; bpm: number | null; beat: number | null };
 
 export interface WorkletStats {
   t: 'stats';

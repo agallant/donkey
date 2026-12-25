@@ -19,10 +19,10 @@ updated as they merge.
    skippable and available again from the menu.
 7. **Presets shared between the app and the plugin** *(Done.)*: the same files and an easy way to move
    sounds from the browser into the DAW plugin and back.
-8. **Scale and chord keys.** *(This PR.)* Lock the keys to a key and scale so there are no wrong
+8. **Scale and chord keys.** *(Done.)* Lock the keys to a key and scale so there are no wrong
    notes, and play a chord that fits the scale from one finger. In the sound engine, so a MIDI
    keyboard and a DAW's notes follow it too.
-9. **Sync to other gear (MIDI clock).** The arpeggiator and sequencer follow the tempo of a drum
+9. **Sync to other gear (MIDI clock).** *(This PR.)* The arpeggiator and sequencer follow the tempo of a drum
    machine, DAW or another app, and can send it.
 10. **Bounce a pattern to WAV.** Render a pattern or chain into a seamless loop in a second or two,
     instead of recording it live.

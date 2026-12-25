@@ -15,6 +15,36 @@ pub mod mode {
 
 use crate::generated::ARP_STEPS;
 
+/// The first step boundary on the beat grid at least `min` beats after beat `b`: steps are
+/// `unit` beats long, in pairs whose first (on the beat) is longer by the swing.
+pub fn grid_boundary(b: f64, unit: f64, swing: f64, min: f64) -> f64 {
+    let pair = 2.0 * unit;
+    let base = (b / pair).floor() * pair;
+    let mid = (1.0 + swing) * unit;
+    for k in 0..3 {
+        let m = base + (k / 2) as f64 * pair + if k % 2 == 0 { mid } else { pair };
+        if m - b >= min {
+            return m;
+        }
+    }
+    base + 2.0 * pair + mid
+}
+
+/// The step boundary on the beat grid at or before beat `b`.
+pub fn grid_previous(b: f64, unit: f64, swing: f64) -> f64 {
+    let pair = 2.0 * unit;
+    let base = (b / pair).floor() * pair;
+    let mid = base + (1.0 + swing) * unit;
+    if b >= mid {
+        mid
+    } else {
+        base
+    }
+}
+
+/// A step pressed this late after a grid boundary (a share of a step) still starts on it.
+pub const GRID_GRACE: f64 = 0.25;
+
 #[derive(Clone, Debug)]
 pub struct ArpSettings {
     pub mode: usize,
@@ -25,6 +55,9 @@ pub struct ArpSettings {
     pub swing: f64,
     pub latch: bool,
     pub tempo: f64,
+    /// Where a running clock is, in beats, at the start of the span being processed; negative
+    /// when none is running. While one runs, steps fall on its beat grid.
+    pub grid: f64,
     pub steps: usize,
     pub step_on: [f32; ARP_STEPS],
     pub step_transpose: [f32; ARP_STEPS],
@@ -45,6 +78,7 @@ impl ArpSettings {
             swing: 0.0,
             latch: false,
             tempo: 120.0,
+            grid: -1.0,
             steps: ARP_STEPS,
             step_on: [0.0; ARP_STEPS],
             step_transpose: [0.0; ARP_STEPS],
@@ -113,6 +147,20 @@ pub struct Arp {
     repeat_notes: Vec<Held>,
     tied: bool,
     running: bool,
+    /// On a clock: the beat the next step falls on (-1 for none). The countdown to it is worked
+    /// out afresh from the clock at every span, so it follows the clock's tempo and position.
+    target: f64,
+    /// On a clock: how far apart a ratcheted step's repeats are, in beats (they end at the target).
+    repeat_beats: f64,
+    /// On a clock: where it should be at the next span if it runs on (-1 for none), to spot jumps.
+    expect: f64,
+    /// On a clock, the beat the sounding gate ends on (-1 for none), so the gate follows the clock's tempo.
+    off_beat: f64,
+    /// Samples processed so far, and the sample a sounding gate's minimum length runs to.
+    elapsed: f64,
+    floor_end: f64,
+    /// The first pattern (a chain's first slot) is already loaded for the first step.
+    primed: bool,
     cache: Option<(usize, usize)>,
     seq: Vec<Held>,
     scratch: Vec<Held>,
@@ -136,6 +184,13 @@ impl Default for Arp {
             repeat_notes: Vec::with_capacity(256),
             tied: false,
             running: false,
+            target: -1.0,
+            repeat_beats: 0.0,
+            expect: -1.0,
+            off_beat: -1.0,
+            elapsed: 0.0,
+            floor_end: 0.0,
+            primed: false,
             cache: None,
             seq: Vec::with_capacity(256),
             scratch: Vec::with_capacity(256),
@@ -264,12 +319,50 @@ impl Arp {
             self.running = false;
             return;
         }
+        // Read once: on_cycle may refill the settings partway through.
+        let start = self.elapsed;
+        self.elapsed += n;
+        let grid = s.grid;
+        let synced = grid >= 0.0;
+        let bps = s.tempo / 60.0 / sr;
         if !self.running {
             self.running = true;
             self.step = 0;
             self.pos = 0;
             self.seq_index = 0;
             self.to_next = 0.0;
+            self.target = -1.0;
+            self.expect = -1.0;
+            self.primed = false;
+            if synced {
+                // The first pattern's rate and swing set the grid, so it's loaded before the wait is found.
+                out.on_cycle(true, s);
+                self.primed = true;
+            }
+        }
+        if !synced {
+            self.target = -1.0;
+            self.expect = -1.0;
+            self.off_beat = -1.0;
+        } else {
+            // A clock that has just started (or joined notes already playing), or one that has jumped
+            // (more than a few clock corrections would move it): the next step is the next on its grid.
+            let jumped = self.expect >= 0.0 && (grid - self.expect).abs() > GRID_GRACE * s.beats;
+            if self.target < 0.0 || jumped {
+                self.retarget(grid, s);
+            }
+            // Count down to the next step (or ratchet repeat) from where the clock is now, so it follows
+            // the clock's tempo.
+            self.to_next = ((self.target - self.repeats as f64 * self.repeat_beats - grid) / bps).max(0.0);
+            // And the sounding gate to its beat, so it stays the same share of the step.
+            if self.to_off >= 0.0 && self.off_beat >= 0.0 {
+                // (never shorter than the minimum it was given at note-on).
+                self.to_off = ((self.off_beat - grid) / bps).max(0.0).max(self.floor_end - start);
+            }
+            if self.to_off >= self.to_next {
+                self.to_off = (self.to_next - 1.0).max(0.0);
+            }
+            self.expect = grid + n * bps;
         }
         let mut left = n;
         while left > 0.0 {
@@ -306,23 +399,46 @@ impl Arp {
                     self.sounding.push(Sounding { note: h.note, channel: h.channel });
                 }
                 self.to_next = self.repeat_len;
+                // On a clock, each repeat runs to its own beat, wherever the clock is now.
+                if synced {
+                    self.to_next = ((self.target - self.repeats as f64 * self.repeat_beats - (grid + (n - left) * bps)) / bps).max(0.0);
+                }
+                // The gate is a share of this repeat's own length (on a clock, as long as it is now).
+                let len = if synced { self.to_next } else { self.repeat_len };
                 self.to_off = if self.repeats == 0 && self.tied {
                     -1.0
                 } else {
-                    (self.repeat_len - 1.0).min(MIN_GATE.max(self.repeat_len * self.repeat_gate - 1.0))
+                    (len - 1.0).min(MIN_GATE.max(len * self.repeat_gate - 1.0))
                 };
+                if self.to_off >= self.to_next {
+                    self.to_off = (self.to_next - 1.0).max(0.0);
+                }
+                self.off_beat = if synced && self.to_off >= 0.0 { grid + (n - left + self.to_off) * bps } else { -1.0 };
+                self.floor_end = start + n - left + MIN_GATE.min(self.to_off);
                 continue;
             }
             if self.pos % s.steps.max(1) == 0 {
-                out.on_cycle(self.step == 0, s);
+                if self.primed {
+                    self.primed = false;
+                } else {
+                    out.on_cycle(self.step == 0, s);
+                }
                 self.pos = 0;
             }
             let step_len = (60.0 / s.tempo) * s.beats * sr;
             let ps = self.pos % s.steps.max(1);
             let fired = self.fire(s, out);
             let swing = if self.step % 2 == 1 { 1.0 + s.swing } else { 1.0 - s.swing };
-            let len = (step_len * swing).max(1.0);
+            let mut len = (step_len * swing).max(1.0);
             let ratchet = if fired { crate::js::round(s.step_ratchet[ps] as f64).min(4.0).max(1.0) } else { 1.0 };
+            self.repeat_beats = 0.0;
+            if synced {
+                // Up to the next boundary on the clock's grid (at least half the shortest step away).
+                let b = grid + (n - left) * bps;
+                self.target = grid_boundary(b, s.beats, s.swing, 0.5 * (1.0 - s.swing) * s.beats);
+                self.repeat_beats = (self.target - b) / ratchet;
+                len = ((self.target - b) / bps).max(1.0);
+            }
             let gate = s.gate * s.step_gate[ps] as f64;
             let slice = len / ratchet;
             self.repeats = ratchet as usize - 1;
@@ -330,7 +446,20 @@ impl Arp {
             self.repeat_gate = gate;
             self.to_next = slice;
             self.to_off = if fired && self.tied { -1.0 } else { (slice - 1.0).min(MIN_GATE.max(slice * gate - 1.0)) };
+            self.off_beat = if synced && self.to_off >= 0.0 { grid + (n - left + self.to_off) * bps } else { -1.0 };
+            self.floor_end = start + n - left + MIN_GATE.min(self.to_off);
         }
+    }
+
+    /// Aims the next step at the clock's grid from beat `grid`: the next boundary, or now if the
+    /// last one has only just gone. Ratchet repeats still to come are dropped.
+    fn retarget(&mut self, grid: f64, s: &ArpSettings) {
+        let late = grid - grid_previous(grid, s.beats, s.swing);
+        self.target = if late > GRID_GRACE * s.beats { grid_boundary(grid, s.beats, s.swing, 1e-9) } else { grid };
+        self.repeats = 0;
+        self.repeat_beats = 0.0;
+        // A gate sounding across a jump keeps its own length.
+        self.off_beat = -1.0;
     }
 
     /// Releases the sounding notes, except those in `self.keep`.
@@ -495,5 +624,50 @@ mod tests {
             a.process(5_000.0, 48_000.0, &mut s, &mut out);
             assert_eq!(out.ons, [left, left].concat());
         }
+    }
+
+    struct Times {
+        t: f64,
+        ons: Vec<f64>,
+        offs: Vec<f64>,
+        rng: Rng,
+    }
+    impl ArpHost for Times {
+        fn on(&mut self, _note: i32, _velocity: f64, _channel: i32, _key: i32) {
+            self.ons.push(self.t);
+        }
+        fn off(&mut self, _note: i32, _channel: i32) {
+            self.offs.push(self.t);
+        }
+        fn rng(&mut self) -> &mut Rng {
+            &mut self.rng
+        }
+    }
+
+    #[test]
+    fn a_clocked_gate_keeps_its_minimum_length_when_the_tempo_rises_just_after_note_on() {
+        let mut s = ArpSettings::new(mode::CHORD);
+        s.steps = 1;
+        s.step_on[0] = 1.0;
+        s.step_velocity[0] = 1.0;
+        s.step_gate[0] = 1.0;
+        s.step_prob[0] = 1.0;
+        s.step_ratchet[0] = 1.0;
+        s.gate = 0.001; // short enough to get the minimum gate
+        let mut a = Arp::default();
+        let mut out = Times { t: 0.0, ons: Vec::new(), offs: Vec::new(), rng: Rng::new(1) };
+        a.key_down(60, 1.0, false, 0);
+        let sr = 48_000.0;
+        for t in 0..2000 {
+            out.t = t as f64;
+            // 120 BPM for the first sample, then 300.
+            let (tempo, beat) = if t < 1 { (120.0, 0.0) } else { (300.0, 2.0 / sr + (t - 1) as f64 / sr * 5.0) };
+            s.tempo = tempo;
+            s.grid = beat;
+            a.process(1.0, sr, &mut s, &mut out);
+        }
+        assert_eq!(out.ons[0], 0.0);
+        let held = out.offs[0] - out.ons[0];
+        assert!((MIN_GATE - 1.0..=MIN_GATE + 1.0).contains(&held), "held {held}");
     }
 }

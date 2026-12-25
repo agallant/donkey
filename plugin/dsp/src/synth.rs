@@ -226,6 +226,8 @@ pub struct Synth {
     /// Each key's notes since it was last choked (bit n for note n), which a choke stops.
     key_played: Vec<u128>,
     note_refs: Vec<u8>,
+    /// Where a running clock is, in beats, at the start of the next process(); negative for none.
+    beat: f64,
 }
 
 impl Synth {
@@ -277,6 +279,7 @@ impl Synth {
             key_plays: vec![[0; MAX_CHORD]; 17 * 128],
             key_played: vec![0; 17 * 128],
             note_refs: vec![0; 17 * 128],
+            beat: -1.0,
         };
         s.update_slots();
         s
@@ -785,6 +788,19 @@ impl Synth {
 
     /// Renders n samples into out (overwriting them); with dry buffers, the share of each part
     /// outside its FX Send goes there instead.
+    /// Where a running clock (the host's transport) is, in beats, or None when none is running.
+    /// It moves on by itself at the tempo; the arpeggiators follow its grid.
+    pub fn set_transport(&mut self, beat: Option<f64>) {
+        self.beat = match beat {
+            Some(b) if b.is_finite() && b >= 0.0 => b,
+            _ => -1.0,
+        };
+    }
+
+    pub fn transport(&self) -> Option<f64> {
+        (self.beat >= 0.0).then_some(self.beat)
+    }
+
     pub fn process(&mut self, out_l: &mut [f32], out_r: &mut [f32], n: usize, mut dry: Option<(&mut [f32], &mut [f32])>) {
         out_l[..n].fill(0.0);
         out_r[..n].fill(0.0);
@@ -799,10 +815,16 @@ impl Synth {
             }
         }
         let sr = self.ctx.sr;
+        let bps = self.ctx.params[P.tempo] as f64 / 60.0 / sr;
         let mut off = 0;
         while off < n {
             let len = BLOCK.min(n - off);
             let dt = len as f64 / sr;
+            let grid = if self.beat >= 0.0 { self.beat + off as f64 * bps } else { -1.0 };
+            self.arp_settings.grid = grid;
+            for q in 0..PART_COUNT {
+                self.part_arp_settings[q].grid = grid;
+            }
             {
                 let mut h = Host { ctx: &mut self.ctx, alloc: &mut self.alloc, source: Source::Arp, chain: Some(&mut self.chain) };
                 self.arp.process(len as f64, sr, &mut self.arp_settings, &mut h);
@@ -828,6 +850,9 @@ impl Synth {
                 }
             }
             off += BLOCK;
+        }
+        if self.beat >= 0.0 {
+            self.beat += n as f64 * bps;
         }
         for i in 0..n {
             out_l[i] = (out_l[i] as f64 * OUTPUT_GAIN) as f32;
