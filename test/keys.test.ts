@@ -124,6 +124,20 @@ describe('scale and chord keys', () => {
     let r2 = steps2.next();
     while (!r2.done) r2 = steps2.next();
     expect([...new Set(r2.value.map((n) => n.note))]).toEqual([48]);
+    // On the arp's grid: a step every 1/16 at 240 bpm (62.5 ms), each ending before the next.
+    const starts = r2.value.map((n) => n.start);
+    expect(starts[0]).toBe(0);
+    for (let i = 1; i < starts.length; i++) expect(starts[i] - starts[i - 1]).toBeCloseTo(0.0625, 3);
+    for (const n of r2.value) expect(n.end).toBeGreaterThan(n.start);
+  });
+
+  it('leaves out of a recording an arp step transposed outside the part’s range', () => {
+    // An octave pattern climbs 48 → 60; a part over C–D takes only the 48.
+    const s = makeSynth({ 'arp.mode': 1, 'arp.octaves': 2, 'global.tempo': 240, 'arp.rate': 12, 'part1.lo': 48, 'part1.hi': 50 });
+    const steps = s.recordArpSteps([48], 1);
+    let r = steps.next();
+    while (!r.done) r = steps.next();
+    expect([...new Set(r.value.map((n) => n.note))]).toEqual([48]);
   });
 
   it('sends a key’s own expression to each note it plays', () => {

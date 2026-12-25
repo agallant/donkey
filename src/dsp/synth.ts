@@ -623,6 +623,8 @@ export class Synth implements AllocHost {
     };
     const out: ArpOutput = {
       on: (n, v) => {
+        // A step transposed out of every arp part's range is silent live, so it isn't recorded.
+        if (this.partMask(n, 'arp', 0) === 0) return;
         end(n);
         const x = { note: n, velocity: v, start: t, end: t };
         sounding.set(n, x);
