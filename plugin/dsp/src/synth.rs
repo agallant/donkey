@@ -220,6 +220,10 @@ pub struct Synth {
     /// it isn't held; the notes themselves; and how many held keys play each note.
     key_count: Vec<u8>,
     key_plays: Vec<[i32; MAX_CHORD]>,
+    /// How many notes each key played the last time it was pressed, kept after it's let go (when
+    /// `key_count` is 0) while the pedal, a latched arp or a release can still be sounding them:
+    /// a choke stops what the key played, not its own note.
+    key_last: Vec<u8>,
     note_refs: Vec<u8>,
 }
 
@@ -270,6 +274,7 @@ impl Synth {
             held: Vec::with_capacity(64),
             key_count: vec![0; 17 * 128],
             key_plays: vec![[0; MAX_CHORD]; 17 * 128],
+            key_last: vec![0; 17 * 128],
             note_refs: vec![0; 17 * 128],
         };
         s.update_slots();
@@ -436,6 +441,7 @@ impl Synth {
             }
         }
         self.key_count[k] = n as u8;
+        self.key_last[k] = n as u8;
         self.key_plays[k] = out;
         for &m in &out[..n] {
             self.note_refs[(channel * 128 + m) as usize] += 1;
@@ -446,9 +452,13 @@ impl Synth {
     pub fn note_off(&mut self, note: i32, channel: i32) {
         let Some(k) = Self::held_key(note, channel) else { return self.key_off(note, channel) };
         let n = self.key_count[k] as usize;
-        // A key that isn't held (a panic let it go, say) is passed on as it is.
+        // A key that isn't held (a panic let it go, say) is passed on as it is, unless a key pressed
+        // since then plays its note.
         if n == 0 {
-            return self.key_off(note, channel);
+            if self.note_refs[k] == 0 {
+                self.key_off(note, channel);
+            }
+            return;
         }
         self.key_count[k] = 0;
         let plays = self.key_plays[k];
@@ -531,16 +541,30 @@ impl Synth {
     /// Stops a note at once, whatever state it's in (a plugin host's choke): held, kept by the
     /// sustain pedal, in the arps, or ringing out after its release. Other notes play on. (The web
     /// app has nothing that sends this.)
+    ///
+    /// With scale and chord keys, that is what the key played when it was pressed (held, or let go
+    /// and still sounding), less any note another held key plays too: that one carries on.
     pub fn choke(&mut self, note: i32, channel: i32) {
-        let (plays, n) = self.key_notes_of(note, channel);
-        if let Some(k) = Self::held_key(note, channel) {
-            self.key_count[k] = 0;
+        let Some(k) = Self::held_key(note, channel) else { return self.choke_note(note, channel) };
+        let held = self.key_count[k] as usize;
+        let n = if held > 0 { held } else { self.key_last[k] as usize };
+        if n == 0 {
+            if self.note_refs[k] == 0 {
+                self.choke_note(note, channel);
+            }
+            return;
         }
+        let plays = self.key_plays[k];
+        self.key_count[k] = 0;
+        self.key_last[k] = 0;
         for &m in &plays[..n] {
-            if let Some(r) = Self::held_key(m, channel) {
+            let r = (channel * 128 + m) as usize;
+            if held > 0 {
                 self.note_refs[r] = self.note_refs[r].saturating_sub(1);
             }
-            self.choke_note(m, channel);
+            if self.note_refs[r] == 0 {
+                self.choke_note(m, channel);
+            }
         }
     }
 
@@ -631,6 +655,7 @@ impl Synth {
 
     pub fn all_notes_off(&mut self, hard: bool) {
         self.key_count.fill(0);
+        self.key_last.fill(0);
         self.note_refs.fill(0);
         {
             let mut h = Host { ctx: &mut self.ctx, alloc: &mut self.alloc, source: Source::Arp, chain: None };
@@ -937,6 +962,57 @@ mod tests {
             s.choke(second, 2);
             assert!(sounding(&s).is_empty());
         }
+    }
+
+    #[test]
+    fn a_choke_stops_what_a_scale_key_played() {
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        let keys = |chord: f64| {
+            let mut s = Synth::new(48_000.0, Rng::new(1));
+            s.set_param(P.key_scale, 1.0); // C major
+            s.set_param(P.key_chord, chord);
+            s
+        };
+        let mut uniq = |s: &mut Synth| {
+            s.process(&mut l, &mut r, BLOCK, None);
+            let mut v = sounding(s);
+            v.dedup();
+            v
+        };
+        // Let go under the pedal, a key's mapped note still sounds: a choke of the key stops it.
+        let mut s = keys(0.0);
+        s.set_sustain(true);
+        s.note_on(61, 1.0, 1);
+        s.note_off(61, 1);
+        assert_eq!(uniq(&mut s), [60]);
+        s.choke(61, 1);
+        assert!(uniq(&mut s).is_empty());
+        // Triads sharing notes: choking one key leaves the notes the other still plays.
+        let mut s = keys(3.0);
+        s.note_on(60, 1.0, 1);
+        s.note_on(64, 1.0, 1);
+        assert_eq!(uniq(&mut s), [60, 64, 67, 71]);
+        s.choke(60, 1);
+        assert_eq!(uniq(&mut s), [64, 67, 71]);
+        s.choke(64, 1);
+        assert!(uniq(&mut s).is_empty());
+    }
+
+    #[test]
+    fn letting_go_of_a_key_from_before_a_panic_leaves_a_newer_keys_note() {
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        s.set_param(P.key_scale, 1.0); // C major: C# plays C
+        s.note_on(60, 1.0, 1);
+        s.all_notes_off(true);
+        s.note_on(61, 1.0, 1);
+        s.note_off(60, 1);
+        s.process(&mut l, &mut r, BLOCK, None);
+        let gated: Vec<i32> = s.alloc.voices.iter().filter(|v| v.gate).map(|v| v.note).collect();
+        assert_eq!(gated, [60]);
+        s.note_off(61, 1);
+        s.process(&mut l, &mut r, BLOCK, None);
+        assert!(s.alloc.voices.iter().all(|v| !v.gate));
     }
 
     #[test]

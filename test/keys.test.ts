@@ -129,4 +129,15 @@ describe('scale and chord keys', () => {
     s.noteOff(60);
     expect(sounding(s)).toEqual([]);
   });
+
+  it('leaves a newer key’s note when a key from before a panic is let go', () => {
+    const s = makeSynth({ 'key.scale': 1 }); // C major: C# plays C
+    s.noteOn(60, 0.8);
+    s.allNotesOff(true);
+    s.noteOn(61, 0.8);
+    s.noteOff(60);
+    expect(sounding(s)).toEqual([60]);
+    s.noteOff(61);
+    expect(sounding(s)).toEqual([]);
+  });
 });

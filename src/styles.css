@@ -1099,12 +1099,16 @@ a.btn {
   height: 8px;
   margin-left: -4px;
   border-radius: 50%;
-  background: var(--accent);
+  /* Dark on the light white keys (the accent barely shows there); the accent on black keys. */
+  background: #1f2026;
+  box-shadow: 0 0 0 1.5px var(--accent);
   pointer-events: none;
 }
 
 .key.black.root::after {
   bottom: 8px;
+  background: var(--accent);
+  box-shadow: none;
 }
 
 .key-name {

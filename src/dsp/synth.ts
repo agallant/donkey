@@ -296,8 +296,12 @@ export class Synth implements AllocHost {
     if (!(note >= 0 && note <= 127 && channel >= 0 && channel <= 16)) return this.keyOff(note, channel);
     const k = channel * 128 + note;
     const n = this.keyCount[k];
-    // A key that isn't held (it was let go by a panic, say) is passed on as it is.
-    if (n === 0) return this.keyOff(note, channel);
+    // A key that isn't held (it was let go by a panic, say) is passed on as it is, unless a key
+    // pressed since then plays its note.
+    if (n === 0) {
+      if (this.noteRefs[k] === 0) this.keyOff(note, channel);
+      return;
+    }
     this.keyCount[k] = 0;
     for (let i = 0; i < n; i++) {
       const m = this.keyPlays[k * MAX_CHORD + i];
