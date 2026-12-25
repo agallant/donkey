@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CHORD_NAMES, SCALE_NAMES } from '../src/dsp/keys';
 import { pi } from '../src/dsp/params';
+import type { Patch } from '../src/presets/patch';
 import { FACTORY } from '../src/presets/factory';
 import { Store } from '../src/ui/store';
 
@@ -159,5 +161,21 @@ describe('Store scale and chord keys', () => {
     expect(s.name).toBe(FACTORY[2].name);
     expect(s.get('key.scale')).toBe(0);
     expect(s.get('key.chord')).toBe(3);
+  });
+
+  it('leaves them out of presets, files and links, but reopens the session with them', () => {
+    vi.useFakeTimers();
+    const s = new Store();
+    s.setId('key.root', 2);
+    s.setId('key.scale', 2);
+    s.setId('key.chord', 3);
+    const patch = s.snapshot();
+    expect(Object.keys(patch.values).filter((k) => k.startsWith('key.'))).toEqual([]);
+    // The session's own save (what reopens the app as it was) keeps them.
+    let saved: Patch | null = null;
+    s.onSave((state) => (saved = state));
+    s.setId('key.chord', 4);
+    vi.advanceTimersByTime(1000);
+    expect(saved!.values).toMatchObject({ 'key.root': 'D', 'key.scale': SCALE_NAMES[2], 'key.chord': CHORD_NAMES[4] });
   });
 });

@@ -111,6 +111,15 @@ describe('scale and chord keys', () => {
     expect([...heard].sort((a, b) => a - b)).toEqual([48, 52, 55]);
   });
 
+  it('records a pattern as the keys play live: snapped and as chords', () => {
+    const s = makeSynth({ 'key.scale': S('Major'), 'key.chord': C('Triad'), 'arp.mode': 1, 'global.tempo': 240, 'arp.rate': 12 });
+    const steps = s.recordArpSteps([49], 1);
+    let r = steps.next();
+    while (!r.done) r = steps.next();
+    // C♯ snaps down to C, which plays C–E–G.
+    expect([...new Set(r.value.map((n) => n.note))].sort((a, b) => a - b)).toEqual([48, 52, 55]);
+  });
+
   it('sends a key’s own expression to each note it plays', () => {
     const s = makeSynth({ 'key.chord': C('Fifth') });
     s.noteOn(60, 0.8, 2);
