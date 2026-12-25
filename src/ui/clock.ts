@@ -3,6 +3,7 @@
 // arpeggiator and sequencer land on the clock's beats (Synth.setTransport). Web MIDI only: inside
 // the plugin the DAW is the clock.
 
+import { CLOCK_TEMPO_MAX, CLOCK_TEMPO_MIN } from '../dsp/synth';
 import { h } from './dom';
 
 export type ClockMode = 'off' | 'follow' | 'send';
@@ -97,7 +98,7 @@ export class ClockFollower {
     if (this.gaps.length >= 6) {
       const avg = this.gaps.reduce((a, b) => a + b, 0) / this.gaps.length;
       const bpm = Math.round((60000 / (avg * PPQN)) * 10) / 10;
-      this.bpm = Math.max(20, Math.min(300, bpm));
+      this.bpm = Math.max(CLOCK_TEMPO_MIN, Math.min(CLOCK_TEMPO_MAX, bpm));
     }
     const beat = this.pos / PPQN;
     if (this.running) this.pos++;
@@ -120,16 +121,23 @@ export class ClockFollower {
   }
 }
 
-/** Sends MIDI clock at the tempo knob's tempo, from a Start, until stopped. */
+/**
+ * Sends MIDI clock at the tempo knob's tempo, from a Start, until stopped. `send` gets each
+ * message with the time it's due and, for a tick, its number from the Start (-1 otherwise).
+ */
 export class ClockSender {
   /** Ticks sent (scheduled) so far, and when the next one is due. */
   private ticks = 0;
   private next = 0;
   private started = -1;
-  private gap = 0;
+  /** When the ticks scheduled but not yet due go out, and when the last one that has went. */
+  private queued: number[] = [];
+  private lastDue = -1;
+  /** When the last message scheduled goes out. */
+  private lastAt = -1;
 
   constructor(
-    private send: (data: number[], at: number) => void,
+    private send: (data: number[], at: number, tick: number) => void,
     private tempo: () => number,
     private report: (beat: number | null) => void,
     private now: () => number = () => performance.now(),
@@ -144,14 +152,22 @@ export class ClockSender {
     this.started = t0;
     this.ticks = 0;
     this.next = t0;
-    this.send([0xfa], t0);
+    this.queued = [];
+    this.lastDue = -1;
+    this.lastAt = t0;
+    this.send([0xfa], t0, -1);
     this.pump();
   }
 
+  /**
+   * Sends Stop. It's timed just after everything already scheduled, so it can't overtake the Start
+   * or a tick (the receiver would play on); where outputs can drop what's waiting, they do.
+   */
   stop(): void {
     if (!this.running) return;
     this.started = -1;
-    this.send([0xfc], this.now());
+    this.send([0xfc], Math.max(this.now(), this.lastAt + 1), -1);
+    this.queued = [];
     this.report(null);
   }
 
@@ -159,14 +175,25 @@ export class ClockSender {
   pump(): void {
     if (!this.running) return;
     const now = this.now();
+    // A late pump (a busy or hidden page) doesn't send the ticks it missed in a burst: the clock
+    // picks up from now where it left off, a little behind, and stays evenly spaced.
+    if (this.next < now) this.next = now;
     while (this.next < now + LOOKAHEAD_MS) {
-      this.gap = 60000 / (Math.max(20, Math.min(300, this.tempo())) * PPQN);
-      this.send([0xf8], this.next);
+      this.send([0xf8], this.next, this.ticks);
+      this.queued.push(this.next);
+      this.lastAt = this.next;
       this.ticks++;
-      this.next += this.gap;
+      this.next += 60000 / (Math.max(CLOCK_TEMPO_MIN, Math.min(CLOCK_TEMPO_MAX, this.tempo())) * PPQN);
     }
-    // Where the clock is now: the ticks before the ones still waiting to go out.
-    if (now >= this.started) this.report(Math.max(0, (this.ticks - (this.next - now) / this.gap) / PPQN));
+    while (this.queued.length > 0 && this.queued[0] <= now) this.lastDue = this.queued.shift() as number;
+    // Where the clock is now: the last tick that has gone out, and the way to the next one, by
+    // their own times (the tempo may have changed since the later ones were scheduled).
+    const gone = this.ticks - this.queued.length;
+    if (gone > 0) {
+      const due = this.queued.length > 0 ? this.queued[0] : this.next;
+      const frac = due > this.lastDue ? Math.min(1, (now - this.lastDue) / (due - this.lastDue)) : 0;
+      this.report((gone - 1 + frac) / PPQN);
+    }
   }
 }
 
@@ -207,6 +234,8 @@ export class ClockLink {
   private timer: ReturnType<typeof setInterval> | undefined;
   private follower: ClockFollower;
   private sender: ClockSender;
+  /** Outputs that have had the Start (or joined since): the rest join at a sixteenth. */
+  private synced = new Set<string>();
   private shown = '';
 
   constructor(
@@ -222,7 +251,10 @@ export class ClockLink {
       this.show();
     });
     this.sender = new ClockSender(
-      (d, at) => this.access?.outputs.forEach((o) => o.state !== 'disconnected' && o.send(d, at)),
+      (d, at, tick) => {
+        this.access?.outputs.forEach((o) => o.state !== 'disconnected' && this.sendTo(o, d, at, tick));
+        if (d[0] === 0xfc) this.synced.clear();
+      },
       tempo,
       (beat) => this.mode === 'send' && this.drive(null, beat),
     );
@@ -232,8 +264,48 @@ export class ClockLink {
   /** MIDI access has been granted (Connect MIDI). */
   setAccess(access: MIDIAccess): void {
     this.access = access;
-    access.addEventListener('statechange', () => this.show());
+    access.addEventListener('statechange', (e) => {
+      // One that comes back joins again, at a sixteenth.
+      const port = (e as MIDIConnectionEvent).port;
+      if (port && port.type === 'output' && port.state === 'disconnected') this.synced.delete(port.id);
+      this.show();
+    });
     this.setMode(this.mode);
+  }
+
+  /** One message to one output, starting any output that wasn't there for the Start. */
+  private sendTo(o: MIDIOutput, d: number[], at: number, tick: number): void {
+    if (d[0] === 0xfa) {
+      this.synced.add(o.id);
+      o.send(d, at);
+      return;
+    }
+    if (d[0] === 0xfc) {
+      if (!this.synced.has(o.id)) return;
+      // Drop the Start and ticks still waiting, where the browser can (MIDIOutput.clear), and stop now.
+      const clear = (o as MIDIOutput & { clear?: () => void }).clear;
+      if (typeof clear === 'function') {
+        try {
+          clear.call(o);
+          o.send(d);
+          return;
+        } catch {
+          /* not supported after all: after what's waiting, then */
+        }
+      }
+      o.send(d, at);
+      return;
+    }
+    if (!this.synced.has(o.id)) {
+      // Connected while sending: it joins on the next sixteenth (6 ticks), with the song position
+      // and Continue, so it starts in step with everything else.
+      if (d[0] !== 0xf8 || tick < 0 || tick % 6 !== 0) return;
+      const sixteenth = (tick / 6) % 0x4000;
+      o.send([0xf2, sixteenth & 0x7f, sixteenth >> 7], at);
+      o.send([0xfb], at);
+      this.synced.add(o.id);
+    }
+    o.send(d, at);
   }
 
   setMode(m: ClockMode): void {
@@ -256,7 +328,9 @@ export class ClockLink {
 
   /** A clock or transport message from a MIDI input. */
   system(d: ArrayLike<number>, at: number): void {
-    if (this.mode === 'follow') this.follower.handle(d, at);
+    // Followed in every mode (only Follow passes it on), so switching to Follow doesn't find it
+    // still playing after a Stop it missed.
+    this.follower.handle(d, at);
   }
 
   private show(): void {

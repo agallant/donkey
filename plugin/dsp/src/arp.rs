@@ -147,6 +147,11 @@ pub struct Arp {
     repeat_notes: Vec<Held>,
     tied: bool,
     running: bool,
+    /// On a clock: the beat the next step falls on (-1 for none). The countdown to it is worked
+    /// out afresh from the clock at every span, so it follows the clock's tempo and position.
+    target: f64,
+    /// The first pattern (a chain's first slot) is already loaded for the first step.
+    primed: bool,
     cache: Option<(usize, usize)>,
     seq: Vec<Held>,
     scratch: Vec<Held>,
@@ -170,6 +175,8 @@ impl Default for Arp {
             repeat_notes: Vec::with_capacity(256),
             tied: false,
             running: false,
+            target: -1.0,
+            primed: false,
             cache: None,
             seq: Vec::with_capacity(256),
             scratch: Vec::with_capacity(256),
@@ -308,12 +315,31 @@ impl Arp {
             self.pos = 0;
             self.seq_index = 0;
             self.to_next = 0.0;
+            self.target = -1.0;
+            self.primed = false;
             if synced {
+                // The first pattern's rate and swing set the grid, so it's loaded before the wait is found.
+                out.on_cycle(true, s);
+                self.primed = true;
                 // On a clock, wait for the next step on its grid, unless the last one has only just gone.
                 let late = grid - grid_previous(grid, s.beats, s.swing);
                 if late > GRID_GRACE * s.beats {
-                    self.to_next = ((grid_boundary(grid, s.beats, s.swing, 1e-9) - grid) / bps).max(0.0);
+                    self.target = grid_boundary(grid, s.beats, s.swing, 1e-9);
+                    self.to_next = ((self.target - grid) / bps).max(0.0);
                 }
+            }
+        }
+        if !synced {
+            self.target = -1.0;
+        } else if self.target >= 0.0 && self.repeats == 0 {
+            // The next step is on the clock's grid: count down to it from where the clock is now. A
+            // target further off than any step could be means the clock jumped back: the next one then.
+            if self.target - grid > 2.0 * s.beats {
+                self.target = grid_boundary(grid, s.beats, s.swing, 1e-9);
+            }
+            self.to_next = ((self.target - grid) / bps).max(0.0);
+            if self.to_off >= self.to_next {
+                self.to_off = (self.to_next - 1.0).max(0.0);
             }
         }
         let mut left = n;
@@ -351,15 +377,26 @@ impl Arp {
                     self.sounding.push(Sounding { note: h.note, channel: h.channel });
                 }
                 self.to_next = self.repeat_len;
+                // On a clock, the last repeat lasts up to the step's beat, wherever the clock is now.
+                if synced && self.target >= 0.0 && self.repeats == 0 {
+                    self.to_next = ((self.target - (grid + (n - left) * bps)) / bps).max(0.0);
+                }
                 self.to_off = if self.repeats == 0 && self.tied {
                     -1.0
                 } else {
                     (self.repeat_len - 1.0).min(MIN_GATE.max(self.repeat_len * self.repeat_gate - 1.0))
                 };
+                if self.to_off >= self.to_next {
+                    self.to_off = (self.to_next - 1.0).max(0.0);
+                }
                 continue;
             }
             if self.pos % s.steps.max(1) == 0 {
-                out.on_cycle(self.step == 0, s);
+                if self.primed {
+                    self.primed = false;
+                } else {
+                    out.on_cycle(self.step == 0, s);
+                }
                 self.pos = 0;
             }
             let step_len = (60.0 / s.tempo) * s.beats * sr;
@@ -370,7 +407,8 @@ impl Arp {
             if synced {
                 // Up to the next boundary on the clock's grid (at least half the shortest step away).
                 let b = grid + (n - left) * bps;
-                len = ((grid_boundary(b, s.beats, s.swing, 0.5 * (1.0 - s.swing) * s.beats) - b) / bps).max(1.0);
+                self.target = grid_boundary(b, s.beats, s.swing, 0.5 * (1.0 - s.swing) * s.beats);
+                len = ((self.target - b) / bps).max(1.0);
             }
             let ratchet = if fired { crate::js::round(s.step_ratchet[ps] as f64).min(4.0).max(1.0) } else { 1.0 };
             let gate = s.gate * s.step_gate[ps] as f64;

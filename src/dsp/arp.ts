@@ -113,6 +113,13 @@ export class Arp {
   /** Notes held through the step boundary by a tie. */
   private tied = false;
   private running = false;
+  /**
+   * On a clock: the beat the next step falls on (-1 for none). The countdown to it is worked out
+   * afresh from the clock at every span, so it follows the clock's tempo and position.
+   */
+  private target = -1;
+  /** The first pattern (a chain's first slot) is already loaded for the first step. */
+  private primed = false;
   /** The pattern step whose notes are starting now (and their ratchet repeats): -1 before the first. */
   playing = -1;
   private cache: Held[] | null = null;
@@ -211,12 +218,27 @@ export class Arp {
       this.pos = 0;
       this.seqIndex = 0;
       this.toNext = 0;
+      this.target = -1;
+      this.primed = false;
       if (synced) {
+        // The first pattern's rate and swing set the grid, so it's loaded before the wait is found.
+        s.onCycle?.(true);
+        this.primed = true;
         // On a clock, wait for the next step on its grid, unless the last one has only just gone.
-        const b = grid;
-        const late = b - gridPrevious(b, s.beats, s.swing);
-        if (late > GRID_GRACE * s.beats) this.toNext = Math.max(0, (gridBoundary(b, s.beats, s.swing, 1e-9) - b) / bps);
+        const late = grid - gridPrevious(grid, s.beats, s.swing);
+        if (late > GRID_GRACE * s.beats) {
+          this.target = gridBoundary(grid, s.beats, s.swing, 1e-9);
+          this.toNext = Math.max(0, (this.target - grid) / bps);
+        }
       }
+    }
+    if (!synced) this.target = -1;
+    else if (this.target >= 0 && this.repeats === 0) {
+      // The next step is on the clock's grid: count down to it from where the clock is now. A
+      // target further off than any step could be means the clock jumped back: the next one then.
+      if (this.target - grid > 2 * s.beats) this.target = gridBoundary(grid, s.beats, s.swing, 1e-9);
+      this.toNext = Math.max(0, (this.target - grid) / bps);
+      if (this.toOff >= this.toNext) this.toOff = Math.max(0, this.toNext - 1);
     }
     let left = n;
     while (left > 0) {
@@ -245,15 +267,19 @@ export class Arp {
           this.sounding.push({ note: h.note, channel: h.channel });
         }
         this.toNext = this.repeatLen;
+        // On a clock, the last repeat lasts up to the step's beat, wherever the clock is now.
+        if (synced && this.target >= 0 && this.repeats === 0) this.toNext = Math.max(0, (this.target - (grid + (n - left) * bps)) / bps);
         // The last repeat of a tied step stays open across the step boundary.
         this.toOff =
           this.repeats === 0 && this.tied
             ? -1
             : Math.min(this.repeatLen - 1, Math.max(MIN_GATE, this.repeatLen * this.repeatGate - 1));
+        if (this.toOff >= this.toNext) this.toOff = Math.max(0, this.toNext - 1);
         continue;
       }
       if (this.pos % Math.max(1, s.steps) === 0) {
-        s.onCycle?.(this.step === 0);
+        if (this.primed) this.primed = false;
+        else s.onCycle?.(this.step === 0);
         // A new pattern may have a different length: always begin it at its first step.
         this.pos = 0;
       }
@@ -265,7 +291,8 @@ export class Arp {
       if (synced) {
         // Up to the next boundary on the clock's grid (at least half the shortest step away).
         const b = grid + (n - left) * bps;
-        len = Math.max(1, (gridBoundary(b, s.beats, s.swing, 0.5 * (1 - s.swing) * s.beats) - b) / bps);
+        this.target = gridBoundary(b, s.beats, s.swing, 0.5 * (1 - s.swing) * s.beats);
+        len = Math.max(1, (this.target - b) / bps);
       }
       const ratchet = fired ? Math.max(1, Math.min(4, Math.round(s.stepRatchet?.[ps] ?? 1))) : 1;
       const gate = s.gate * (s.stepGate?.[ps] ?? 1);

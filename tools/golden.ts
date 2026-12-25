@@ -236,6 +236,15 @@ add('arp on a clock', ms(1400), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.swi
   { at: ms(700), t: 'param', id: 'global.tempo', v: 97 },
   { at: ms(1000), t: 'transport', beat: null },
 ]);
+// A chain on a clock: its first pattern's grid decides the first step, steps (ratchets too) stay
+// on their beats while the tempo moves under them, and the clock jumps back.
+add('arp chain on a clock through tempo changes', ms(1500), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.chain.on': 1, 'arp.chain.len': 2, 'arp.chain.s1.pat': 20, 'arp.chain.s2.pat': 5, 'global.tempo': 140, 'arp.s3.rat': 3 }), [
+  { at: 0, t: 'transport', beat: 2.3 },
+  ...chord([50, 57, 62], ms(5), ms(1200)),
+  { at: ms(330), t: 'param', id: 'global.tempo', v: 70 },
+  { at: ms(700), t: 'param', id: 'global.tempo', v: 190 },
+  { at: ms(900), t: 'transport', beat: 1.05 },
+]);
 // Arpeggiator: every mode, with the step pattern's extras.
 const steps: Record<string, number> = { 'arp.steps': 6, 'arp.s2.on': 0, 'arp.s3.tr': 12, 'arp.s4.rat': 3, 'arp.s5.tie': 1, 'arp.s6.prob': 0.5, 'arp.s6.vel': 0.4, 'arp.s1.gate': 0.5 };
 for (let mode = 1; mode <= 7; mode++) {

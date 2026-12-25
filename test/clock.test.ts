@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Arp, ArpMode, type ArpSettings, GRID_GRACE, gridBoundary, gridPrevious } from '../src/dsp/arp';
-import { ClockFollower, ClockSender, LOOKAHEAD_MS, PPQN } from '../src/ui/clock';
+import { ClockFollower, ClockLink, ClockSender, LOOKAHEAD_MS, PPQN } from '../src/ui/clock';
+import { P } from '../src/dsp/layout';
 import { makeSynth, render } from './helpers';
 
 const SR = 48000;
@@ -75,10 +76,69 @@ describe('arpeggiator on a clock', () => {
     });
   });
 
+  /** Plays an arp sample by sample on a clock whose tempo and position `clock(t)` gives. */
+  function onsetsOn(s: ArpSettings, seconds: number, clock: (t: number) => { tempo: number; beat: number }): number[] {
+    const a = new Arp(() => 0.5);
+    a.keyDown(60, 1, false);
+    const out: number[] = [];
+    let beat = 0;
+    const host = { on: () => out.push(beat), off: () => undefined };
+    for (let t = 0; t < Math.round(seconds * SR); t++) {
+      const c = clock(t);
+      beat = c.beat;
+      s.tempo = c.tempo;
+      s.grid = c.beat;
+      a.process(1, SR, s, host);
+    }
+    return out;
+  }
+
+  it('keeps a step on its beat when the tempo changes before it', () => {
+    // 120 BPM until beat 0.125 (halfway through the first step), then 60.
+    const half = 0.125 * (60 / 120) * SR;
+    const clock = (t: number) =>
+      t < half ? { tempo: 120, beat: (t / SR) * 2 } : { tempo: 60, beat: 0.125 + ((t - half) / SR) * 1 };
+    const on = onsetsOn(settings(), 1.2, clock);
+    expect(on[0]).toBeCloseTo(0, 4);
+    expect(on[1]).toBeCloseTo(0.25, 4); // not 0.1875 (the old countdown), nor 0.5
+    expect(on[2]).toBeCloseTo(0.5, 4);
+  });
+
+  it('finds the next step when the clock jumps back', () => {
+    // Playing from beat 4; at beat 4.1 the clock jumps back to beat 0.1.
+    const jump = 0.1 * (60 / 120) * SR;
+    const clock = (t: number) => ({ tempo: 120, beat: t < jump ? 4 + (t / SR) * 2 : 0.1 + ((t - jump) / SR) * 2 });
+    const on = onsetsOn(settings(), 0.3, clock);
+    expect(on[0]).toBeCloseTo(4, 4);
+    expect(on[1]).toBeCloseTo(0.25, 4); // the next step after the jump, not 4 beats later
+  });
+
+  it('waits on the grid of the first pattern a chain loads', () => {
+    // The chain's first slot steps in eighths (0.5 beats) where the current settings had sixteenths.
+    const s = settings({
+      onCycle: (first) => {
+        if (first) s.beats = 0.5;
+      },
+    });
+    const on = onsetsOn(s, 0.6, (t) => ({ tempo: 120, beat: 0.3 + (t / SR) * 2 }));
+    expect(on[0]).toBeCloseTo(0.5, 4); // the eighth-note grid's next step, not 0.5 by luck of 0.25s
+    expect(on[1]).toBeCloseTo(1, 4);
+  });
+
   it('runs free as before with no clock', () => {
     const on = onsets(settings(), null, 1);
     expect(on[0]).toBe(0);
     expect(on[1]).toBeCloseTo(0.25, 3);
+  });
+
+  it('plays at an outside clock’s tempo beyond the knob’s range', () => {
+    const s = makeSynth({ 'global.tempo': 120 });
+    s.setTempo(30);
+    expect(s.params[P.tempo]).toBe(30); // the knob stops at 40
+    s.setTempo(290.5);
+    expect(s.params[P.tempo]).toBe(290.5); // and at 240
+    s.setTempo(1000);
+    expect(s.params[P.tempo]).toBe(300);
   });
 
   it('follows the transport through the synth, and lets it move on by itself', () => {
@@ -158,5 +218,126 @@ describe('MIDI clock', () => {
     s.stop();
     expect(sent[sent.length - 1][0]).toBe(0xfc);
     expect(beats[beats.length - 1]).toBe(null);
+  });
+  it('times Stop after a Start still waiting to go out', () => {
+    let now = 1000;
+    const sent: [number, number][] = [];
+    const s = new ClockSender((d, at) => sent.push([d[0], at]), () => 120, () => undefined, () => now);
+    s.start();
+    now += 10; // switched off inside the head start
+    s.stop();
+    const start = sent.find(([d]) => d === 0xfa) as [number, number];
+    const stop = sent[sent.length - 1];
+    expect(stop[0]).toBe(0xfc);
+    for (const [, at] of sent.slice(0, -1)) expect(stop[1]).toBeGreaterThanOrEqual(at);
+    expect(stop[1]).toBeGreaterThan(start[1]);
+  });
+
+  it('skips the ticks a late pump missed instead of sending a burst, keeping its place', () => {
+    let now = 1000;
+    const sent: [number, number][] = [];
+    const beats: number[] = [];
+    const s = new ClockSender((d, at) => d[0] === 0xf8 && sent.push([d[0], at]), () => 120, (b) => b !== null && beats.push(b), () => now);
+    s.start();
+    for (now = 1000; now < 2000; now += 25) s.pump();
+    const before = beats[beats.length - 1];
+    const sentBefore = sent.length;
+    now += 600; // the page was busy
+    s.pump();
+    const after = sent.slice(sentBefore).map(([, at]) => at);
+    expect(after[0]).toBeGreaterThanOrEqual(now); // none in the past
+    for (let i = 1; i < after.length; i++) expect(after[i] - after[i - 1]).toBeCloseTo(tickMs(120), 6);
+    expect(after.length).toBeLessThanOrEqual(Math.ceil(LOOKAHEAD_MS / tickMs(120)) + 1);
+    // Picks up where it was: on by the ticks already scheduled before the stall (and the one sent
+    // now), not by the 600 ms (1.2 beats) it missed.
+    expect(beats[beats.length - 1] - before).toBeLessThan((Math.ceil(LOOKAHEAD_MS / tickMs(120)) + 2) / PPQN);
+  });
+
+  it('says where the clock is by the ticks already scheduled, through a tempo change', () => {
+    let now = 1000;
+    let bpm = 120;
+    const beats: number[] = [];
+    const s = new ClockSender(() => undefined, () => bpm, (b) => b !== null && beats.push(b), () => now);
+    s.start();
+    for (now = 1000; now <= 2000; now += 25) s.pump();
+    bpm = 60; // the ticks already queued are still 120's
+    now += 5;
+    s.pump();
+    // At 120 BPM a beat is 500 ms, from the first tick at 1000 + LOOKAHEAD_MS.
+    expect(beats[beats.length - 1]).toBeCloseTo((now - 1000 - LOOKAHEAD_MS) / 500, 3);
+  });
+});
+
+/** A stand-in for Web MIDI: outputs that record what they're sent, and a statechange to fire. */
+function fakeMidi() {
+  type Sent = { d: number[]; at: number | undefined };
+  const outputs = new Map<string, { id: string; name: string; type: 'output'; state: string; log: Sent[]; send: (d: number[], at?: number) => void }>();
+  const listeners: ((e: Event) => void)[] = [];
+  const add = (id: string) => {
+    const o = { id, name: id, type: 'output' as const, state: 'connected', log: [] as Sent[], send: (d: number[], at?: number) => o.log.push({ d: [...d], at }) };
+    outputs.set(id, o);
+    return o;
+  };
+  const access = {
+    outputs,
+    addEventListener: (_: string, f: (e: Event) => void) => listeners.push(f),
+  } as unknown as MIDIAccess;
+  const change = (port: unknown) => listeners.forEach((f) => f({ port } as unknown as Event));
+  return { access, add, change };
+}
+
+describe('MIDI clock link', () => {
+  it('starts an output connected while sending on a sixteenth, with its song position', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    try {
+      const midi = fakeMidi();
+      const first = midi.add('first');
+      const link = new ClockLink('send', () => undefined, () => 120, () => undefined);
+      link.setAccess(midi.access);
+      vi.advanceTimersByTime(1000);
+      const late = midi.add('late');
+      midi.change(late);
+      vi.advanceTimersByTime(1000);
+      expect(first.log[0].d).toEqual([0xfa]);
+      // The late one: song position, Continue, then ticks, from a whole sixteenth.
+      expect(late.log[0].d[0]).toBe(0xf2);
+      const sixteenth = late.log[0].d[1] | (late.log[0].d[2] << 7);
+      expect(late.log[1].d).toEqual([0xfb]);
+      expect(late.log[2].d).toEqual([0xf8]);
+      expect(late.log[1].at).toBe(late.log[2].at);
+      // It joins on the same tick as the first output's (6 × sixteenth)th, from its Start.
+      const firstTicks = first.log.filter((m) => m.d[0] === 0xf8);
+      expect(firstTicks[sixteenth * 6].at).toBe(late.log[2].at);
+      expect(late.log.some((m) => m.d[0] === 0xfa)).toBe(false);
+      link.setMode('off');
+      expect(late.log[late.log.length - 1].d).toEqual([0xfc]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps track of a Stop that came while not following', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    try {
+      const midi = fakeMidi();
+      const drive: [number | null, number | null][] = [];
+      const link = new ClockLink('follow', (bpm, beat) => drive.push([bpm, beat]), () => 120, () => undefined);
+      link.setAccess(midi.access);
+      const tick = 60000 / (120 * PPQN);
+      let t = 0;
+      link.system([0xfa], t);
+      for (let i = 0; i < 24; i++) link.system([0xf8], (t += tick));
+      expect(drive.some(([, b]) => b !== null)).toBe(true);
+      link.setMode('off');
+      link.system([0xfc], t); // the other gear stops while Donkey isn't following
+      link.setMode('follow');
+      drive.length = 0;
+      for (let i = 0; i < 24; i++) link.system([0xf8], (t += tick)); // its clock keeps ticking
+      expect(drive.length).toBeGreaterThan(0);
+      expect(drive.every(([, b]) => b === null)).toBe(true); // stopped: no grid
+      link.setMode('off');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
