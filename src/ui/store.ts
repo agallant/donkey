@@ -375,8 +375,15 @@ export class Store {
     this.scheduleSave();
   }
 
-  /** The current state as a patch. */
+  /** The current state as a patch: what presets, files and share links keep, without the key settings. */
   snapshot(name = this.name, category = this.category, tags = this.tags): Patch {
+    const patch = this.state(name, category, tags);
+    for (const id of PERFORMANCE_PARAMS) delete patch.values[id];
+    return patch;
+  }
+
+  /** The current state as a patch, the key settings too (for the session to reopen as it was). */
+  private state(name = this.name, category = this.category, tags = this.tags): Patch {
     const patch: Patch = { name, category, values: valuesToPatchValues(this.values) };
     if (tags.length) patch.tags = tags.slice();
     if (this.macroNames.some(Boolean)) patch.macros = this.macroNames.slice();
@@ -407,7 +414,7 @@ export class Store {
     this.changeHooks.forEach((h) => h());
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
-      const state = { ...this.snapshot(), dirty: this.dirty };
+      const state = { ...this.state(), dirty: this.dirty };
       storage.set(CURRENT_KEY, state);
       this.saveHooks.forEach((h) => h(state));
     }, 400);
