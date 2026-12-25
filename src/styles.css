@@ -955,9 +955,16 @@ a.btn {
   white-space: nowrap;
 }
 
+/* A long key name gives way first (cut short with an ellipsis), so nothing after it leaves the bar. */
 .perform-bar .scale-btn {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 44px;
   max-width: 11em;
+  overflow: hidden;
+}
+
+.perform-bar .scale-btn .scale-full {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
 }
