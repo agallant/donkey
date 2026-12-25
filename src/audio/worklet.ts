@@ -1,7 +1,9 @@
 // The AudioWorklet processor: hosts the Synth on the audio thread and feeds it messages.
 
 import { LoadGuard } from '../dsp/guard';
-import { MOD_SLOTS, SRC } from '../dsp/params';
+import { MOD_SLOTS, SRC, pi } from '../dsp/params';
+
+const TEMPO = pi('global.tempo');
 import { slotValues } from '../dsp/voice';
 import { Synth } from '../dsp/synth';
 import type { ToWorklet, WorkletStats } from './messages';
@@ -30,6 +32,9 @@ class DonkeyProcessor extends Base {
   /** Milliseconds spent rendering, and samples rendered, since the last stats message. */
   private busy = 0;
   private frames = 0;
+  /** An outside clock's tempo (null for none), and the tempo knob's own value to go back to. */
+  private clockTempo: number | null = null;
+  private knobTempo = this.synth.params[TEMPO];
 
   constructor() {
     super();
@@ -40,10 +45,20 @@ class DonkeyProcessor extends Base {
     const s = this.synth;
     switch (m.t) {
       case 'param':
-        s.setParam(m.i, m.v);
+        // Under an outside clock the knob's tempo waits until the clock lets go.
+        if (m.i === TEMPO) this.knobTempo = m.v;
+        if (m.i !== TEMPO || this.clockTempo === null) s.setParam(m.i, m.v);
         break;
       case 'patch':
+        this.knobTempo = m.values[TEMPO];
         s.setAll(m.values);
+        if (this.clockTempo !== null) s.setTempo(this.clockTempo);
+        break;
+      case 'clock':
+        this.clockTempo = m.bpm !== null && Number.isFinite(m.bpm) ? m.bpm : null;
+        if (this.clockTempo !== null) s.setTempo(this.clockTempo);
+        else s.setParam(TEMPO, this.knobTempo);
+        s.setTransport(m.beat);
         break;
       case 'table':
         s.setTable(m.i, m.data);

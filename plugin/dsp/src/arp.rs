@@ -15,6 +15,36 @@ pub mod mode {
 
 use crate::generated::ARP_STEPS;
 
+/// The first step boundary on the beat grid at least `min` beats after beat `b`: steps are
+/// `unit` beats long, in pairs whose first (on the beat) is longer by the swing.
+pub fn grid_boundary(b: f64, unit: f64, swing: f64, min: f64) -> f64 {
+    let pair = 2.0 * unit;
+    let base = (b / pair).floor() * pair;
+    let mid = (1.0 + swing) * unit;
+    for k in 0..3 {
+        let m = base + (k / 2) as f64 * pair + if k % 2 == 0 { mid } else { pair };
+        if m - b >= min {
+            return m;
+        }
+    }
+    base + 2.0 * pair + mid
+}
+
+/// The step boundary on the beat grid at or before beat `b`.
+pub fn grid_previous(b: f64, unit: f64, swing: f64) -> f64 {
+    let pair = 2.0 * unit;
+    let base = (b / pair).floor() * pair;
+    let mid = base + (1.0 + swing) * unit;
+    if b >= mid {
+        mid
+    } else {
+        base
+    }
+}
+
+/// A step pressed this late after a grid boundary (a share of a step) still starts on it.
+pub const GRID_GRACE: f64 = 0.25;
+
 #[derive(Clone, Debug)]
 pub struct ArpSettings {
     pub mode: usize,
@@ -25,6 +55,9 @@ pub struct ArpSettings {
     pub swing: f64,
     pub latch: bool,
     pub tempo: f64,
+    /// Where a running clock is, in beats, at the start of the span being processed; negative
+    /// when none is running. While one runs, steps fall on its beat grid.
+    pub grid: f64,
     pub steps: usize,
     pub step_on: [f32; ARP_STEPS],
     pub step_transpose: [f32; ARP_STEPS],
@@ -45,6 +78,7 @@ impl ArpSettings {
             swing: 0.0,
             latch: false,
             tempo: 120.0,
+            grid: -1.0,
             steps: ARP_STEPS,
             step_on: [0.0; ARP_STEPS],
             step_transpose: [0.0; ARP_STEPS],
@@ -264,12 +298,23 @@ impl Arp {
             self.running = false;
             return;
         }
+        // Read once: on_cycle may refill the settings partway through.
+        let grid = s.grid;
+        let synced = grid >= 0.0;
+        let bps = s.tempo / 60.0 / sr;
         if !self.running {
             self.running = true;
             self.step = 0;
             self.pos = 0;
             self.seq_index = 0;
             self.to_next = 0.0;
+            if synced {
+                // On a clock, wait for the next step on its grid, unless the last one has only just gone.
+                let late = grid - grid_previous(grid, s.beats, s.swing);
+                if late > GRID_GRACE * s.beats {
+                    self.to_next = ((grid_boundary(grid, s.beats, s.swing, 1e-9) - grid) / bps).max(0.0);
+                }
+            }
         }
         let mut left = n;
         while left > 0.0 {
@@ -321,7 +366,12 @@ impl Arp {
             let ps = self.pos % s.steps.max(1);
             let fired = self.fire(s, out);
             let swing = if self.step % 2 == 1 { 1.0 + s.swing } else { 1.0 - s.swing };
-            let len = (step_len * swing).max(1.0);
+            let mut len = (step_len * swing).max(1.0);
+            if synced {
+                // Up to the next boundary on the clock's grid (at least half the shortest step away).
+                let b = grid + (n - left) * bps;
+                len = ((grid_boundary(b, s.beats, s.swing, 0.5 * (1.0 - s.swing) * s.beats) - b) / bps).max(1.0);
+            }
             let ratchet = if fired { crate::js::round(s.step_ratchet[ps] as f64).min(4.0).max(1.0) } else { 1.0 };
             let gate = s.gate * s.step_gate[ps] as f64;
             let slice = len / ratchet;

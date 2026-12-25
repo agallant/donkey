@@ -58,6 +58,12 @@ export interface SoundEngine {
   guard(on: boolean): void;
   /** `setting` is the scale and root the pitches come from (kept with a plugin project). */
   tuning(pitches: ArrayLike<number> | null, setting?: TuningSetting): void;
+  /**
+   * An outside clock (MIDI clock): its tempo overrides the tempo knob while it's set (null gives
+   * the knob back), and `beat` is where it is now while it runs (null when stopped), so the
+   * arpeggiators land on its beats. Ignored inside the plugin, which follows the DAW.
+   */
+  clock(bpm: number | null, beat: number | null): void;
 }
 
 /** Builds wavetables and impulse responses in a worker and caches the tables. */
@@ -272,7 +278,9 @@ export class Engine implements SoundEngine {
     }
   }
 
-  private read = (id: string): number => this.values[pi(id)];
+  /** An outside clock's tempo, which the delay's sync follows too (null for none). */
+  private clockBpm: number | null = null;
+  private read = (id: string): number => (id === 'global.tempo' && this.clockBpm !== null ? this.clockBpm : this.values[pi(id)]);
 
   get sampleRate(): number {
     return this.ctx.sampleRate;
@@ -471,6 +479,14 @@ export class Engine implements SoundEngine {
   /** Overload protection on or off. */
   guard(on: boolean): void {
     this.post({ t: 'guard', on });
+  }
+
+  /** An outside clock: see SoundEngine.clock. */
+  clock(bpm: number | null, beat: number | null): void {
+    const changed = bpm !== this.clockBpm;
+    this.clockBpm = bpm;
+    this.post({ t: 'clock', bpm, beat });
+    if (changed) this.fx.update(this.read);
   }
 
   /** Microtuning: each key's pitch in semitones (src/dsp/tuning.ts), or null for equal temperament. */

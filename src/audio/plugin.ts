@@ -421,6 +421,9 @@ export class PluginEngine implements SoundEngine {
     send({ t: 'guard', on });
   }
   /** `setting` is the scale and root behind `pitches`, so the panel shows them when the project reopens. */
+  /** The DAW is the clock inside the plugin. */
+  clock(): void {}
+
   tuning(pitches: ArrayLike<number> | null, setting?: TuningSetting): void {
     send({ t: 'tuning', pitches: pitches ? Array.from(pitches) : null, setting: setting?.scale ? JSON.stringify(setting) : null });
   }

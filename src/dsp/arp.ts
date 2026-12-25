@@ -12,6 +12,13 @@ export interface ArpSettings {
   swing: number;
   latch: boolean;
   tempo: number;
+  /**
+   * Where a running clock (a DAW's transport, MIDI clock) is, in beats, at the start of the span
+   * being processed; negative when nothing is running. While a clock runs, steps fall on its beat
+   * grid: the first waits for the next step (unless it's only just gone), and the rest stay on
+   * the grid however the tempo moves.
+   */
+  grid?: number;
   /** Pattern length and per-step settings (only the first `steps` are used). */
   steps: number;
   stepOn: ArrayLike<number>;
@@ -51,6 +58,32 @@ interface Held {
 
 /** A key's identity: the same note on two MIDI channels is two keys. */
 const keyId = (note: number, channel: number) => channel * 128 + note;
+
+/**
+ * The first step boundary on the beat grid at least `min` beats after beat `b`. Steps are `unit`
+ * beats long and come in pairs, the first of each pair (on the beat) longer by the swing.
+ */
+export function gridBoundary(b: number, unit: number, swing: number, min: number): number {
+  const pair = 2 * unit;
+  const base = Math.floor(b / pair) * pair;
+  const mid = (1 + swing) * unit;
+  for (let k = 0; k < 3; k++) {
+    const m = base + Math.floor(k / 2) * pair + (k % 2 === 0 ? mid : pair);
+    if (m - b >= min) return m;
+  }
+  return base + 2 * pair + mid;
+}
+
+/** The step boundary on the beat grid at or before beat `b`. */
+export function gridPrevious(b: number, unit: number, swing: number): number {
+  const pair = 2 * unit;
+  const base = Math.floor(b / pair) * pair;
+  const mid = base + (1 + swing) * unit;
+  return b >= mid ? mid : base;
+}
+
+/** A step pressed this late after a grid boundary (a share of a step) still starts on it. */
+export const GRID_GRACE = 0.25;
 
 /**
  * Shortest gate, in samples. The synth applies events once per control block (32 samples), so a
@@ -167,12 +200,23 @@ export class Arp {
       this.running = false;
       return;
     }
+    // Read once: onCycle may refill the settings partway through.
+    const grid = s.grid ?? -1;
+    const synced = grid >= 0;
+    /** Beats per sample, for finding the grid. */
+    const bps = s.tempo / 60 / sr;
     if (!this.running) {
       this.running = true;
       this.step = 0;
       this.pos = 0;
       this.seqIndex = 0;
       this.toNext = 0;
+      if (synced) {
+        // On a clock, wait for the next step on its grid, unless the last one has only just gone.
+        const b = grid;
+        const late = b - gridPrevious(b, s.beats, s.swing);
+        if (late > GRID_GRACE * s.beats) this.toNext = Math.max(0, (gridBoundary(b, s.beats, s.swing, 1e-9) - b) / bps);
+      }
     }
     let left = n;
     while (left > 0) {
@@ -217,7 +261,12 @@ export class Arp {
       const ps = this.pos % Math.max(1, s.steps);
       const fired = this.fire(s, out);
       const swing = this.step % 2 === 1 ? 1 + s.swing : 1 - s.swing;
-      const len = Math.max(1, stepLen * swing);
+      let len = Math.max(1, stepLen * swing);
+      if (synced) {
+        // Up to the next boundary on the clock's grid (at least half the shortest step away).
+        const b = grid + (n - left) * bps;
+        len = Math.max(1, (gridBoundary(b, s.beats, s.swing, 0.5 * (1 - s.swing) * s.beats) - b) / bps);
+      }
       const ratchet = fired ? Math.max(1, Math.min(4, Math.round(s.stepRatchet?.[ps] ?? 1))) : 1;
       const gate = s.gate * (s.stepGate?.[ps] ?? 1);
       const slice = len / ratchet;

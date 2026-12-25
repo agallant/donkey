@@ -28,6 +28,7 @@ import type { Recorder } from './audio/recorder';
 import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
 import { ScaleSheet, keysSummary } from './ui/scalekeys';
+import { ClockLink, clockPanel, loadClockMode } from './ui/clock';
 import { ExpressionMirror, type MidiSettings, loadMidiSettings, midiSettingsPanel } from './ui/midi';
 import { storage } from './ui/storage';
 import { ModMap, modMap, setModMap } from './ui/modmap';
@@ -341,6 +342,9 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     e.preventDefault();
   });
   const midiSettings = project ? project.midi : loadMidiSettings();
+  // MIDI clock (web only): follow another device's tempo and beats, or send clock to it.
+  const clockUi = clockPanel(loadClockMode(), (m) => clock.setMode(m));
+  const clock = new ClockLink(loadClockMode(), (bpm, beat) => engine?.clock(bpm, beat), () => store.get('global.tempo'), clockUi.status);
   // MIDI learn: hardware controls tied to knobs (only offered once a MIDI device is connected).
   const midiLearn = new MidiLearn((id, v) => store.set(pi(id), v), () => midiSettings.auxCc);
   const aboutDialog = buildAbout(
@@ -360,6 +364,8 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     midiSettings,
     (s) => pluginEngine?.midiSettings(s),
     midiLearn,
+    clock,
+    clockUi.el,
   );
   aboutDialog.addEventListener('learn', () => {
     aboutDialog.close();
@@ -759,6 +765,8 @@ function buildAbout(
   midiSettings: MidiSettings,
   onMidiSettings: (s: MidiSettings) => void,
   learn: MidiLearn,
+  clock: ClockLink,
+  clockEl: HTMLElement,
 ): HTMLDialogElement {
   const learnSection = learnPanel(learn, () => dialog.dispatchEvent(new Event('learn')));
   learnSection.hidden = true;
@@ -779,9 +787,22 @@ function buildAbout(
       h('p', {}, 'A polyphonic wavetable synthesizer: four morphing oscillators with unison and warp, two multimode filters, four envelopes, four LFOs, a 16-slot modulation matrix, XY pads, an arpeggiator and an effects rack.'),
       h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: () => dialog.dispatchEvent(new Event('tour')) }, 'Take the tour')),
       h('h3', { class: 'sheet-sub' }, 'MIDI'),
-      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary web-only', onclick: () => void connectMidi(sink, light, showMidi, () => midiSettings, (cc, v) => learn.handle(cc, v)) }, 'Connect MIDI'), h('button', { type: 'button', class: 'btn', onclick: panic }, 'All notes off')),
+      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary web-only', onclick: () =>
+              void connectMidi(
+                sink,
+                light,
+                showMidi,
+                () => midiSettings,
+                (cc, v) => learn.handle(cc, v),
+                (d, at) => clock.system(d, at),
+                (access) => clock.setAccess(access),
+              ),
+          },
+          'Connect MIDI',
+        ), h('button', { type: 'button', class: 'btn', onclick: panic }, 'All notes off')),
       midiStatus,
       midiSettingsPanel(midiSettings, onMidiSettings),
+      clockEl,
       learnSection,
       h('h3', { class: 'sheet-sub' }, 'Playing'),
       h(

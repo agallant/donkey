@@ -43,7 +43,8 @@ type Event =
   | { at: number; t: 'exprReset' }
   | { at: number; t: 'tuning'; pitches: number[] | null }
   | { at: number; t: 'cap'; n: number }
-  | { at: number; t: 'panic' };
+  | { at: number; t: 'panic' }
+  | { at: number; t: 'transport'; beat: number | null };
 
 interface Scenario {
   name: string;
@@ -226,6 +227,15 @@ add('scale and chord keys', ms(900), values({ 'key.root': 2, 'key.scale': 1, 'ke
   { at: ms(700), t: 'sustain', on: false },
 ]);
 add('arpeggiated chord keys', ms(900), values({ 'key.scale': 2, 'key.chord': 7, 'arp.mode': 3, 'arp.rate': 12, 'global.tempo': 160 }), chord([57], 0, ms(700)));
+// On a clock (a DAW's transport): a late key waits for the grid, swing stays on it, a part's own
+// arp follows it too, the clock jumps, and it stops (the arp runs on free).
+add('arp on a clock', ms(1400), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.swing': 0.3, 'global.tempo': 133, 'part1.arp': 2, 'osc2.on': 1, 'osc2.part': 1 }), [
+  { at: 0, t: 'transport', beat: 7.1 },
+  ...chord([48, 55, 60], ms(10), ms(900)),
+  { at: ms(400), t: 'transport', beat: 16.93 },
+  { at: ms(700), t: 'param', id: 'global.tempo', v: 97 },
+  { at: ms(1000), t: 'transport', beat: null },
+]);
 // Arpeggiator: every mode, with the step pattern's extras.
 const steps: Record<string, number> = { 'arp.steps': 6, 'arp.s2.on': 0, 'arp.s3.tr': 12, 'arp.s4.rat': 3, 'arp.s5.tie': 1, 'arp.s6.prob': 0.5, 'arp.s6.vel': 0.4, 'arp.s1.gate': 0.5 };
 for (let mode = 1; mode <= 7; mode++) {
@@ -336,6 +346,7 @@ scenarios.forEach((sc, k) => {
         case 'tuning': s.setTuning(ev.pitches); break;
         case 'cap': s.setVoiceCap(ev.n); break;
         case 'panic': s.allNotesOff(true); s.resetExpression(); break;
+        case 'transport': s.setTransport(ev.beat); break;
       }
     }
     s.process(L, R, QUANTUM, dL, dR);

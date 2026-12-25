@@ -249,7 +249,10 @@ impl Plugin for Donkey {
                 engine.set_param(i, plain(&PARAMS[i], v));
             }
         }
-        engine.set_host_tempo(context.transport().tempo);
+        let transport = context.transport();
+        engine.set_host_tempo(transport.tempo);
+        // While the host plays, the arpeggiators land on its beats.
+        engine.set_host_transport(if transport.playing { transport.pos_beats() } else { None });
         if let Some(jobs) = &self.worker.jobs {
             // A job the queue can't take now is handed back, and asked for again next block.
             engine.request(n, &mut |job| match jobs.try_send(job) {

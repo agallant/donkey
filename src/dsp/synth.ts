@@ -638,6 +638,7 @@ export class Synth implements AllocHost {
       if (i > 0 && i % 1024 === 0) yield at / total;
       t = at / this.sr;
       this.fillArp();
+      this.arpSettings.grid = -1; // an export plays from its own start, on no clock
       arp.process(Math.min(step, total - at), this.sr, this.arpSettings, out);
     }
     t = total / this.sr;
@@ -661,6 +662,34 @@ export class Synth implements AllocHost {
     this.fillArp();
   };
 
+  // ---- Clock ------------------------------------------------------------------------------
+
+  /**
+   * Where a running clock (a DAW's transport, MIDI clock) is, in beats, at the start of the next
+   * process(); negative when none is running. It moves on by itself at the tempo, so it needs
+   * setting only when the clock jumps or to stay in step with it. The arpeggiators follow its grid.
+   */
+  private beat = -1;
+
+  /**
+   * Plays at an outside clock's tempo, which needn't be a whole number (the tempo knob is): as a
+   * DAW's tempo does in the plugin. A later change of the knob replaces it.
+   */
+  setTempo(bpm: number): void {
+    if (!Number.isFinite(bpm)) return;
+    const d = PARAMS[P.tempo];
+    this.params[P.tempo] = Math.max(d.min, Math.min(d.max, bpm));
+    this.norm[P.tempo] = toNorm(d, this.params[P.tempo]);
+  }
+
+  setTransport(beat: number | null): void {
+    this.beat = beat !== null && Number.isFinite(beat) && beat >= 0 ? beat : -1;
+  }
+
+  get transport(): number | null {
+    return this.beat >= 0 ? this.beat : null;
+  }
+
   // ---- Audio ------------------------------------------------------------------------------
 
   /**
@@ -677,11 +706,18 @@ export class Synth implements AllocHost {
     const a = this.arpSettings;
     this.fillArp();
     for (let q = 0; q < PART_COUNT; q++) if (this.partSource(q) === `part${q}`) this.fillPartArp(q);
+    const bps = p[P.tempo] / 60 / this.sr;
     for (let off = 0; off < n; off += BLOCK) {
       const len = Math.min(BLOCK, n - off);
       const dt = len / this.sr;
+      const grid = this.beat >= 0 ? this.beat + off * bps : -1;
+      a.grid = grid;
       this.arp.process(len, this.sr, a, this.arpOut);
-      for (let q = 0; q < PART_COUNT; q++) if (this.partSource(q) === `part${q}`) this.partArps[q].process(len, this.sr, this.partArpSettings[q], this.partArpOut[q]);
+      for (let q = 0; q < PART_COUNT; q++) {
+        if (this.partSource(q) !== `part${q}`) continue;
+        this.partArpSettings[q].grid = grid;
+        this.partArps[q].process(len, this.sr, this.partArpSettings[q], this.partArpOut[q]);
+      }
       for (let l = 0; l < LFO_COUNT; l++) {
         const lp = P.lfo[l];
         const lfo = this.freeLfos[l];
@@ -691,6 +727,7 @@ export class Synth implements AllocHost {
       }
       for (const v of this.voices) if (v.active) v.render(this, outL, outR, off, len, dryL, dryR);
     }
+    if (this.beat >= 0) this.beat += n * bps;
     for (let i = 0; i < n; i++) {
       outL[i] *= OUTPUT_GAIN;
       outR[i] *= OUTPUT_GAIN;

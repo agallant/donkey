@@ -517,6 +517,15 @@ impl Engine {
         self.fx_dirty = true;
     }
 
+    /// The host's transport: where it is, in beats, at the start of the block being processed,
+    /// while it plays (None when stopped or it doesn't say). The arpeggiators follow its grid.
+    /// The synth is `waiting` frames behind the host (it renders whole blocks), so it's placed
+    /// that far back.
+    pub fn set_host_transport(&mut self, pos_beats: Option<f64>) {
+        let bps = self.synth.params()[P.tempo] as f64 / 60.0 / self.synth.ctx.sr;
+        self.synth.set_transport(pos_beats.map(|b| b - self.waiting as f64 * bps).filter(|b| *b >= 0.0));
+    }
+
     fn apply_tempo(&mut self, bpm: f64) {
         // Written straight in: the knob's own range (whole bpm, 40–240) doesn't bind the host.
         self.synth.ctx.params[P.tempo] = bpm as f32;
@@ -1189,6 +1198,21 @@ mod tests {
         assert!(e.synth.has_table(3));
         assert!(e.synth.has_table(additive_index(1)));
         assert!(e.fx.wanted_reverb().is_none(), "the reverb has its impulse response");
+    }
+
+    #[test]
+    fn the_host_transport_places_the_synth_on_its_grid() {
+        let mut e = engine(512);
+        e.set_param(P.tempo, 120.0);
+        e.set_host_transport(Some(4.0));
+        assert_eq!(e.synth.transport(), Some(4.0));
+        e.render(BLOCK + 8); // 8 frames wait for the next block
+        let bps = 120.0 / 60.0 / e.synth.ctx.sr;
+        e.set_host_transport(Some(4.0 + (BLOCK + 8) as f64 * bps));
+        let t = e.synth.transport().unwrap();
+        assert!((t - (4.0 + BLOCK as f64 * bps)).abs() < 1e-9, "placed where the synth is: {t}");
+        e.set_host_transport(None);
+        assert_eq!(e.synth.transport(), None);
     }
 
     #[test]
