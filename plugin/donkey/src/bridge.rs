@@ -40,8 +40,73 @@ enum FromPage {
     Xy { i: usize, v: f64 },
     Sustain { on: bool },
     Panic,
-    /// A file the page wants saved (a preset export): the webview has no downloads of its own.
-    Save { id: u64, name: String, text: String },
+    /// A file the page wants saved (a preset export, a bounced loop, a MIDI file): the webview
+    /// has no downloads of its own. `kind` "wav" or "mid" means `text` is the file in base64;
+    /// without it, `text` is a preset file.
+    Save {
+        id: u64,
+        name: String,
+        text: String,
+        #[serde(default)]
+        kind: Option<String>,
+    },
+}
+
+/// What kind of file a save writes, which fixes its name's ending.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FileKind {
+    Preset,
+    Wav,
+    Midi,
+}
+
+impl FileKind {
+    fn from_page(kind: Option<&str>) -> Option<Self> {
+        match kind {
+            None => Some(Self::Preset),
+            Some("wav") => Some(Self::Wav),
+            Some("mid") => Some(Self::Midi),
+            Some(_) => None,
+        }
+    }
+
+    fn ending(self) -> &'static str {
+        match self {
+            Self::Preset => ".donkey.json",
+            Self::Wav => ".wav",
+            Self::Midi => ".mid",
+        }
+    }
+}
+
+/// Decodes standard base64 (padding optional); None for anything else.
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    fn value(c: u8) -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    }
+    let bytes = text.trim_end_matches('=').as_bytes();
+    if bytes.len() % 4 == 1 || text.len() - bytes.len() > 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut acc = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            acc |= value(c)? << (18 - 6 * i);
+        }
+        let n = chunk.len() - 1;
+        for i in 0..n {
+            out.push((acc >> (16 - 8 * i)) as u8);
+        }
+    }
+    Some(out)
 }
 
 /// Where saved files go: the user's Downloads folder, or their home folder without one.
@@ -70,23 +135,24 @@ fn write_or_remove(mut f: impl std::io::Write, path: &std::path::Path, bytes: &[
     })
 }
 
-/// Writes a preset file from the page into `dir`, under a safe version of `name` that doesn't
-/// replace an existing file. Returns where it went.
-pub fn save_file(dir: &std::path::Path, name: &str, text: &str) -> Result<std::path::PathBuf, String> {
-    if text.len() > MAX_SAVE {
+/// Writes a file from the page into `dir`, under a safe version of `name` that doesn't replace an
+/// existing file and ends as its kind says. Returns where it went.
+pub fn save_file(dir: &std::path::Path, name: &str, bytes: &[u8], kind: FileKind) -> Result<std::path::PathBuf, String> {
+    if bytes.len() > MAX_SAVE {
         return Err("That's too much to save in one file.".into());
     }
-    // Only plain characters, always ending in .donkey.json: never a path, never another kind of file.
-    let stem: String = name.trim_end_matches(".donkey.json").chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ')).take(60).collect();
+    // Only plain characters, always with its kind's ending: never a path, never another kind of file.
+    let end = kind.ending();
+    let stem: String = name.trim_end_matches(end).chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ')).take(60).collect();
     let stem = match stem.trim() {
         "" => "donkey",
         s => s,
     };
     for n in 1..1000 {
-        let file = if n == 1 { format!("{stem}.donkey.json") } else { format!("{stem} ({n}).donkey.json") };
+        let file = if n == 1 { format!("{stem}{end}") } else { format!("{stem} ({n}){end}") };
         let path = dir.join(file);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(f) => return write_or_remove(f, &path, text.as_bytes()).map(|_| path),
+            Ok(f) => return write_or_remove(f, &path, bytes).map(|_| path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("The file couldn't be written: {e}")),
         }
@@ -480,7 +546,7 @@ impl Bridge {
                 return vec![self.init()];
             }
             FromPage::Poll => return self.poll(),
-            FromPage::Save { id, name, text } => self.save_later(downloads_dir(), id, name, text),
+            FromPage::Save { id, name, text, kind } => self.save_later(downloads_dir(), id, name, text, kind),
             FromPage::Param { i, v } => self.set_param(i, v, setter),
             FromPage::Patch { values } => {
                 if values.len() == PARAM_COUNT {
@@ -607,11 +673,17 @@ impl Bridge {
 
     /// Writes a file the page sent on a thread of its own (a slow disk mustn't hold up the host's
     /// window, whose thread this is); the answer goes to the page with its next poll.
-    fn save_later(&self, dir: Option<std::path::PathBuf>, id: u64, name: String, text: String) {
+    fn save_later(&self, dir: Option<std::path::PathBuf>, id: u64, name: String, text: String, kind: Option<String>) {
         let saved = self.saved.clone();
         let page = self.page.load(Ordering::Acquire);
         let write = move || {
-            let result = dir.ok_or_else(|| "There's no home folder to save into.".to_string()).and_then(|d| save_file(&d, &name, &text));
+            let result = dir.ok_or_else(|| "There's no home folder to save into.".to_string()).and_then(|d| {
+                let kind = FileKind::from_page(kind.as_deref()).ok_or("That kind of file can't be saved.")?;
+                match kind {
+                    FileKind::Preset => save_file(&d, &name, text.as_bytes(), kind),
+                    _ => save_file(&d, &name, &base64_decode(&text).ok_or("The file arrived damaged.")?, kind),
+                }
+            });
             let reply = match result {
                 Ok(path) => json!({ "t": "saved", "id": id, "path": path.display().to_string() }),
                 Err(error) => json!({ "t": "saved", "id": id, "error": error }),
@@ -692,19 +764,35 @@ impl Bridge {
 mod tests {
 
     #[test]
+    fn base64_decodes_what_the_page_sends() {
+        assert_eq!(base64_decode("TWFu").unwrap(), b"Man");
+        assert_eq!(base64_decode("TWE=").unwrap(), b"Ma");
+        assert_eq!(base64_decode("TQ==").unwrap(), b"M");
+        assert_eq!(base64_decode("").unwrap(), b"");
+        assert_eq!(base64_decode("//8A").unwrap(), [255, 255, 0]);
+        assert!(base64_decode("TQ=a").is_none());
+        assert!(base64_decode("T").is_none());
+        assert!(base64_decode("TQ===").is_none());
+        assert!(base64_decode("T Q=").is_none());
+    }
+
+    #[test]
     fn a_saved_preset_file_gets_a_safe_name_and_never_replaces_one() {
         let dir = std::env::temp_dir().join(format!("donkey-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let a = save_file(&dir, "My Pad.donkey.json", "{}").unwrap();
+        let a = save_file(&dir, "My Pad.donkey.json", "{}".as_bytes(), FileKind::Preset).unwrap();
         assert_eq!(a.file_name().unwrap(), "My Pad.donkey.json");
-        let b = save_file(&dir, "My Pad.donkey.json", "[]").unwrap();
+        let b = save_file(&dir, "My Pad.donkey.json", "[]".as_bytes(), FileKind::Preset).unwrap();
         assert_eq!(b.file_name().unwrap(), "My Pad (2).donkey.json");
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "{}");
-        let c = save_file(&dir, "../../etc/passwd", "x").unwrap();
+        let c = save_file(&dir, "../../etc/passwd", "x".as_bytes(), FileKind::Preset).unwrap();
         assert_eq!(c.parent().unwrap(), dir.as_path());
         assert_eq!(c.file_name().unwrap(), "etcpasswd.donkey.json");
-        assert_eq!(save_file(&dir, "///", "x").unwrap().file_name().unwrap(), "donkey.donkey.json");
+        assert_eq!(save_file(&dir, "///", "x".as_bytes(), FileKind::Preset).unwrap().file_name().unwrap(), "donkey.donkey.json");
+        // A bounced loop or a MIDI file keeps its own ending, never another.
+        assert_eq!(save_file(&dir, "Loop.wav", b"RIFF", FileKind::Wav).unwrap().file_name().unwrap(), "Loop.wav");
+        assert_eq!(save_file(&dir, "x.mid.exe", b"MThd", FileKind::Midi).unwrap().file_name().unwrap(), "xmidexe.mid");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -716,7 +804,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("donkey-save-later-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        b.save_later(Some(dir.clone()), 7, "Pad".into(), "{}".into());
+        b.save_later(Some(dir.clone()), 7, "Pad".into(), "{}".into(), None);
         let start = std::time::Instant::now();
         let reply = loop {
             let got = b.handle(r#"{"t":"poll"}"#, &rec).concat();
@@ -731,12 +819,12 @@ mod tests {
         // Answered once.
         assert!(!b.handle(r#"{"t":"poll"}"#, &rec).concat().contains("saved"));
         // A save from a page that has since gone isn't answered to the next page.
-        b.save_later(Some(dir.clone()), 9, "Old".into(), "{}".into());
+        b.save_later(Some(dir.clone()), 9, "Old".into(), "{}".into(), None);
         b.finish_saves();
         assert!(dir.join("Old.donkey.json").exists(), "finish_saves waits for the write");
         b.handle(r#"{"t":"ready"}"#, &rec);
         assert!(!b.handle(r#"{"t":"poll"}"#, &rec).concat().contains("saved"));
-        b.save_later(None, 8, "Pad".into(), "{}".into());
+        b.save_later(None, 8, "Pad".into(), "{}".into(), None);
         let start = std::time::Instant::now();
         loop {
             let got = b.handle(r#"{"t":"poll"}"#, &rec).concat();

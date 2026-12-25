@@ -1,7 +1,10 @@
-// "Export MIDI": what the arpeggiator or step sequencer plays, as a MIDI file to drag into a DAW.
-// A silent copy of the synth plays the pattern (swing, chance, ratchets, ties and the pattern
-// chain included), so the file holds what you hear.
+// "Export pattern": what the arpeggiator or step sequencer plays, as a MIDI file or as a WAV loop
+// (effects included) to drag into a DAW. A silent copy of the synth plays the pattern (swing,
+// chance, ratchets, ties and the pattern chain included), so the file holds what you hear.
 
+import { bounce } from '../audio/bounce';
+import type { Compute } from '../audio/engine';
+import { pluginSave, pluginSaves } from '../audio/plugin';
 import { ArpMode } from '../dsp/arp';
 import { midiFile } from '../dsp/midifile';
 import { ARP_MODES, CHAIN_PATTERNS, DIVISIONS, pi } from '../dsp/params';
@@ -80,6 +83,7 @@ export class MidiExportSheet {
   readonly dialog: HTMLDialogElement;
   private bars = h('select', { class: 'select', 'aria-label': 'Length' });
   private hold = h('select', { class: 'select', 'aria-label': 'Notes held' });
+  private format = h('select', { class: 'select', 'aria-label': 'Format' }, h('option', { value: 'mid' }, 'MIDI file'), h('option', { value: 'wav' }, 'WAV loop'));
   private saveBtn = h('button', { type: 'button', class: 'btn btn-primary' }, 'Save MIDI file');
   private shareBtn = h('button', { type: 'button', class: 'btn' }, 'Share…');
   private status = h('p', { class: 'hint', role: 'status' });
@@ -89,18 +93,32 @@ export class MidiExportSheet {
   /** The last file made, so a share that the browser refused can be tried again without waiting. */
   private made: { key: string; file: File } | null = null;
 
-  constructor(private store: Store) {
+  constructor(
+    private store: Store,
+    private compute: Compute,
+    private tuning: () => ArrayLike<number> | null,
+  ) {
     for (const b of BARS) this.bars.append(h('option', { value: b }, `${b} bar${b === 1 ? '' : 's'}`));
     HOLDS.forEach(([label], i) => this.hold.append(h('option', { value: i }, label)));
     this.dialog = h(
       'dialog',
       { class: 'sheet', 'aria-labelledby': 'midi-title' },
-      h('div', { class: 'sheet-head' }, h('h2', { id: 'midi-title' }, 'Export MIDI'), h('button', { type: 'button', class: 'btn', onclick: () => this.dialog.close() }, 'Done')),
+      h('div', { class: 'sheet-head' }, h('h2', { id: 'midi-title' }, 'Export pattern'), h('button', { type: 'button', class: 'btn', onclick: () => this.dialog.close() }, 'Done')),
       h(
         'div',
         { class: 'sheet-body' },
-        h('p', { class: 'hint' }, 'Saves what the arpeggiator or step sequencer plays as a MIDI file, at this patch’s tempo, to drag into a DAW. Swing, chance, repeats, ties and the pattern chain are played out just as you hear them. Parts on an arp of their own aren’t included.'),
-        h('div', { class: 'midi-fields' }, h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Length'), this.bars), h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Notes held'), this.hold)),
+        h(
+          'p',
+          { class: 'hint' },
+          'Saves what the arpeggiator or step sequencer plays, at this patch’s tempo, to drag into a DAW: as MIDI notes, or as a WAV loop of the sound itself with its effects, whose tails carry round into the start so it loops without a click. Swing, chance, repeats, ties and the pattern chain are played out just as you hear them. MIDI leaves out parts on an arp of their own; the WAV has every part.',
+        ),
+        h(
+          'div',
+          { class: 'midi-fields' },
+          h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Format'), this.format),
+          h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Length'), this.bars),
+          h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Notes held'), this.hold),
+        ),
         h('div', { class: 'btn-row' }, this.saveBtn, this.shareBtn),
         this.status,
       ),
@@ -108,6 +126,9 @@ export class MidiExportSheet {
     this.saveBtn.addEventListener('click', () => void this.save(false));
     this.shareBtn.addEventListener('click', () => void this.save(true));
     this.dialog.addEventListener('close', () => this.stop());
+    this.format.addEventListener('change', () => {
+      this.saveBtn.textContent = this.format.value === 'wav' ? 'Save WAV loop' : 'Save MIDI file';
+    });
   }
 
   open(): void {
@@ -121,7 +142,7 @@ export class MidiExportSheet {
     this.saveBtn.disabled = this.shareBtn.disabled = off;
     this.status.textContent = off ? `The arpeggiator is off: pick a mode (${ARP_MODES.slice(1).join(', ')}) on the Play tab first.` : '';
     const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
-    this.shareBtn.hidden = !(nav.canShare && nav.canShare({ files: [new File([], 'x.mid', { type: 'audio/midi' })] }));
+    this.shareBtn.hidden = pluginSaves() || !(nav.canShare && nav.canShare({ files: [new File([], 'x.mid', { type: 'audio/midi' })] }));
     this.dialog.showModal();
   }
 
@@ -140,31 +161,32 @@ export class MidiExportSheet {
     const values = Float32Array.from(this.store.values);
     const keys = HOLDS[Number(this.hold.value)]?.[1] ?? HOLDS[0][1];
     const bars = Number(this.bars.value);
+    const wav = this.format.value === 'wav';
     const title = this.store.name;
-    const name = `${title.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'pattern'}.mid`;
-    const key = JSON.stringify([Array.from(values), keys, bars, title]);
+    const name = `${title.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'pattern'}.${wav ? 'wav' : 'mid'}`;
+    const tuning = this.tuning();
+    const key = JSON.stringify([wav, Array.from(values), keys, bars, title, wav ? this.store.userTables : null, wav && tuning ? Array.from(tuning) : null]);
     let file = this.made?.key === key ? this.made.file : null;
     if (!file) {
       const session = this.session;
       this.busy = true;
       this.saveBtn.disabled = this.shareBtn.disabled = true;
       this.status.textContent = 'Making the file…';
-      // A long pattern takes a while to play through: do it in slices so the page keeps drawing.
-      const run = exportPatternSteps(values, keys, bars, title);
-      let slice = performance.now();
-      let r = run.next();
-      while (!r.done) {
-        if (performance.now() - slice > 12) {
-          this.status.textContent = `Making the file… ${Math.round(r.value * 100)}%`;
-          await new Promise((done) => setTimeout(done, 0));
-          if (session !== this.session) return;
-          slice = performance.now();
-        }
-        r = run.next();
+      const progress = (f: number) => (this.status.textContent = `Making the file… ${Math.round(f * 100)}%`);
+      let bytes: BlobPart | null;
+      try {
+        bytes = wav ? await bounce(values, this.store.userTables, tuning, keys, bars, this.compute, progress, () => session !== this.session) : await this.midi(values, keys, bars, title, progress, session);
+      } catch (e) {
+        if (session !== this.session) return;
+        this.busy = false;
+        this.saveBtn.disabled = this.shareBtn.disabled = false;
+        this.status.textContent = `The file couldn’t be made: ${e instanceof Error ? e.message : String(e)}`;
+        return;
       }
+      if (session !== this.session || !bytes) return;
       this.busy = false;
       this.saveBtn.disabled = this.shareBtn.disabled = false;
-      file = new File([r.value as BlobPart], name, { type: 'audio/midi' });
+      file = new File([bytes], name, { type: wav ? 'audio/wav' : 'audio/midi' });
       this.made = { key, file };
     }
     if (share) {
@@ -177,6 +199,16 @@ export class MidiExportSheet {
       }
       return;
     }
+    if (pluginSaves()) {
+      // The plugin's window has no downloads: the plugin writes the file itself.
+      try {
+        const path = await pluginSave(name, { kind: wav ? 'wav' : 'mid', bytes: new Uint8Array(await file.arrayBuffer()) });
+        this.status.textContent = `Saved to ${path}.`;
+      } catch (e) {
+        this.status.textContent = e instanceof Error ? e.message : String(e);
+      }
+      return;
+    }
     const url = URL.createObjectURL(file);
     const a = h('a', { href: url, download: name });
     document.body.append(a);
@@ -184,5 +216,22 @@ export class MidiExportSheet {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     this.status.textContent = `Saved ${name}.`;
+  }
+
+  /** The MIDI file, made in slices so the page keeps drawing; null if the sheet closed meanwhile. */
+  private async midi(values: Float32Array, keys: readonly number[], bars: number, title: string, progress: (f: number) => void, session: number): Promise<BlobPart | null> {
+    const run = exportPatternSteps(values, keys, bars, title);
+    let slice = performance.now();
+    let r = run.next();
+    while (!r.done) {
+      if (performance.now() - slice > 12) {
+        progress(r.value);
+        await new Promise((done) => setTimeout(done, 0));
+        if (session !== this.session) return null;
+        slice = performance.now();
+      }
+      r = run.next();
+    }
+    return r.value as BlobPart;
   }
 }

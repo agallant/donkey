@@ -64,7 +64,7 @@ type ToPlugin =
   | { t: 'poll' }
   | { t: 'user'; o: number; data: string }
   | { t: 'ui'; data: string }
-  | { t: 'save'; id: number; name: string; text: string };
+  | { t: 'save'; id: number; name: string; text: string; kind?: 'wav' | 'mid' };
 
 interface PluginWindow {
   __DONKEY_PLUGIN__?: PluginInfo;
@@ -190,16 +190,28 @@ export function pluginSaves(search: string = typeof location === 'undefined' ? '
 /** The largest file the plugin writes (its `MAX_SAVE`), in bytes. */
 export const PLUGIN_MAX_SAVE = 64 << 20;
 
-/** Has the plugin write a file into the Downloads folder; resolves with where it went. */
-export function pluginSave(name: string, text: string): Promise<string> {
+/** Standard base64 of some bytes (the plugin decodes it: see `base64_decode` in bridge.rs). */
+export function toBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/**
+ * Has the plugin write a file into the Downloads folder; resolves with where it went. Text is a
+ * preset file; bytes are a bounced loop (`wav`) or a MIDI file (`mid`), whose ending the plugin fixes.
+ */
+export function pluginSave(name: string, file: string | { kind: 'wav' | 'mid'; bytes: Uint8Array }): Promise<string> {
+  const size = typeof file === 'string' ? file.length : file.bytes.length;
   // Too big for the plugin to take: say so here rather than send it (UTF-8 is 1 to 3 bytes a unit).
-  if (text.length > PLUGIN_MAX_SAVE || (text.length * 3 > PLUGIN_MAX_SAVE && new TextEncoder().encode(text).length > PLUGIN_MAX_SAVE)) {
+  if (size > PLUGIN_MAX_SAVE || (typeof file === 'string' && size * 3 > PLUGIN_MAX_SAVE && new TextEncoder().encode(file).length > PLUGIN_MAX_SAVE)) {
     return Promise.reject(new Error('That’s too much to save in one file.'));
   }
   const id = ++saveId;
   return new Promise((resolve, reject) => {
     saving.set(id, { resolve, reject });
-    send({ t: 'save', id, name, text });
+    if (typeof file === 'string') send({ t: 'save', id, name, text: file });
+    else send({ t: 'save', id, name, text: toBase64(file.bytes), kind: file.kind });
     // No answer (an older plugin, say): say so rather than wait for ever.
     window.setTimeout(() => {
       if (saving.delete(id)) reject(new Error('The plugin didn’t answer. Update it from the Download plugin button in the menu.'));
