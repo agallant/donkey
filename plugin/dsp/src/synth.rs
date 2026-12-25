@@ -201,6 +201,10 @@ impl ArpHost for Host<'_> {
     }
 }
 
+/// The tempo range an outside clock (MIDI clock, or the DAW) may set: wider than the tempo knob's.
+pub const CLOCK_TEMPO_MIN: f64 = 20.0;
+pub const CLOCK_TEMPO_MAX: f64 = 300.0;
+
 pub struct Synth {
     pub ctx: Ctx,
     pub alloc: Allocator,
@@ -827,14 +831,15 @@ impl Synth {
         self.ctx.key_expr.fill([f64::NAN; 3]);
     }
 
-    /// Plays at an outside clock's tempo, which needn't be a whole number (the tempo knob is): see
-    /// setTempo in src/dsp/synth.ts. A later change of the knob replaces it.
+    /// Plays at an outside clock's tempo, which needn't be a whole number (the tempo knob is) nor in
+    /// the knob's 40–240 range: see setTempo in src/dsp/synth.ts. A later change of the knob
+    /// replaces it.
     pub fn set_tempo(&mut self, bpm: f64) {
         if !bpm.is_finite() {
             return;
         }
         let d = &PARAMS[P.tempo];
-        let v = bpm.clamp(d.min, d.max);
+        let v = bpm.clamp(CLOCK_TEMPO_MIN, CLOCK_TEMPO_MAX);
         self.ctx.params[P.tempo] = v as f32;
         self.ctx.norm[P.tempo] = to_norm(d, v) as f32;
     }
