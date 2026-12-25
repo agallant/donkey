@@ -40,6 +40,10 @@ function has(xs: readonly number[], n: number, m: number): boolean {
   return false;
 }
 
+/** The tempos an outside clock may set (MIDI clock), wider than the tempo knob's. */
+export const CLOCK_TEMPO_MIN = 20;
+export const CLOCK_TEMPO_MAX = 300;
+
 export class Synth implements AllocHost {
   readonly params: Float32Array = defaultValues();
   readonly norm = new Float32Array(PARAM_COUNT);
@@ -685,14 +689,14 @@ export class Synth implements AllocHost {
   private beat = -1;
 
   /**
-   * Plays at an outside clock's tempo, which needn't be a whole number (the tempo knob is): as a
-   * DAW's tempo does in the plugin. A later change of the knob replaces it.
+   * Plays at an outside clock's tempo, which needn't be a whole number (the tempo knob is) nor in
+   * the knob's 40–240 range: as a DAW's tempo does in the plugin. A later change of the knob
+   * replaces it.
    */
   setTempo(bpm: number): void {
     if (!Number.isFinite(bpm)) return;
-    const d = PARAMS[P.tempo];
-    this.params[P.tempo] = Math.max(d.min, Math.min(d.max, bpm));
-    this.norm[P.tempo] = toNorm(d, this.params[P.tempo]);
+    this.params[P.tempo] = Math.max(CLOCK_TEMPO_MIN, Math.min(CLOCK_TEMPO_MAX, bpm));
+    this.norm[P.tempo] = toNorm(PARAMS[P.tempo], this.params[P.tempo]);
   }
 
   setTransport(beat: number | null): void {

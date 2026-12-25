@@ -520,10 +520,13 @@ impl Engine {
     /// The host's transport: where it is, in beats, at the start of the block being processed,
     /// while it plays (None when stopped or it doesn't say). The arpeggiators follow its grid.
     /// The synth is `waiting` frames behind the host (it renders whole blocks), so it's placed
-    /// that far back.
+    /// that far back. Just after the transport starts (or loops) at beat zero, that would be a
+    /// little before zero: it's placed at zero instead, under a block early, and the next call
+    /// puts it right. The grid stays on: a key pressed then still waits for the next step. Before
+    /// beat zero (a count-in or pre-roll), the arpeggiators run free, as with no transport.
     pub fn set_host_transport(&mut self, pos_beats: Option<f64>) {
         let bps = self.synth.params()[P.tempo] as f64 / 60.0 / self.synth.ctx.sr;
-        self.synth.set_transport(pos_beats.map(|b| b - self.waiting as f64 * bps).filter(|b| *b >= 0.0));
+        self.synth.set_transport(pos_beats.filter(|b| b.is_finite() && *b >= 0.0).map(|b| (b - self.waiting as f64 * bps).max(0.0)));
     }
 
     fn apply_tempo(&mut self, bpm: f64) {
@@ -1212,6 +1215,12 @@ mod tests {
         let t = e.synth.transport().unwrap();
         assert!((t - (4.0 + BLOCK as f64 * bps)).abs() < 1e-9, "placed where the synth is: {t}");
         e.set_host_transport(None);
+        assert_eq!(e.synth.transport(), None);
+        // Starting (or looping) at beat zero with frames waiting: still on the grid, at zero.
+        e.set_host_transport(Some(0.0));
+        assert_eq!(e.synth.transport(), Some(0.0));
+        // Before beat zero (a pre-roll): no grid, the arps run free.
+        e.set_host_transport(Some(-0.5));
         assert_eq!(e.synth.transport(), None);
     }
 
