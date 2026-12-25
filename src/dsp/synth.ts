@@ -296,8 +296,12 @@ export class Synth implements AllocHost {
     if (!(note >= 0 && note <= 127 && channel >= 0 && channel <= 16)) return this.keyOff(note, channel);
     const k = channel * 128 + note;
     const n = this.keyCount[k];
-    // A key that isn't held (it was let go by a panic, say) is passed on as it is.
-    if (n === 0) return this.keyOff(note, channel);
+    // A key that isn't held (it was let go by a panic, say) is passed on as it is, unless a key
+    // pressed since then plays its note.
+    if (n === 0) {
+      if (this.noteRefs[k] === 0) this.keyOff(note, channel);
+      return;
+    }
     this.keyCount[k] = 0;
     for (let i = 0; i < n; i++) {
       const m = this.keyPlays[k * MAX_CHORD + i];
@@ -619,6 +623,8 @@ export class Synth implements AllocHost {
     };
     const out: ArpOutput = {
       on: (n, v) => {
+        // A step transposed out of every arp part's range is silent live, so it isn't recorded.
+        if (this.partMask(n, 'arp', 0) === 0) return;
         end(n);
         const x = { note: n, velocity: v, start: t, end: t };
         sounding.set(n, x);
@@ -627,7 +633,14 @@ export class Synth implements AllocHost {
       off: (n) => end(n),
     };
     const arp = new Arp(this.rnd);
-    for (const k of keys) arp.keyDown(k, velocity, false);
+    // Each key plays what it plays live: snapped to the scale, as a chord, and only the notes the
+    // arpeggiator's parts take (their key ranges).
+    const p = this.params;
+    const notes: number[] = [];
+    for (const k of keys) {
+      const n = keyNotes(k, p[P.keyRoot], p[P.keyScale], p[P.keyChord], notes);
+      for (let j = 0; j < n; j++) if (this.partMask(notes[j], 'arp', 0) !== 0) arp.keyDown(notes[j], velocity, false);
+    }
     // As when the chain was already on before the keys went down: it starts at slot A.
     this.fillArp();
     this.chainWaiting = false;

@@ -955,9 +955,16 @@ a.btn {
   white-space: nowrap;
 }
 
+/* A long key name gives way first (cut short with an ellipsis), so nothing after it leaves the bar. */
 .perform-bar .scale-btn {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 44px;
   max-width: 11em;
+  overflow: hidden;
+}
+
+.perform-bar .scale-btn .scale-full {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1099,12 +1106,16 @@ a.btn {
   height: 8px;
   margin-left: -4px;
   border-radius: 50%;
-  background: var(--accent);
+  /* Dark on the light white keys (the accent barely shows there); the accent on black keys. */
+  background: #1f2026;
+  box-shadow: 0 0 0 1.5px var(--accent);
   pointer-events: none;
 }
 
 .key.black.root::after {
   bottom: 8px;
+  background: var(--accent);
+  box-shadow: none;
 }
 
 .key-name {
