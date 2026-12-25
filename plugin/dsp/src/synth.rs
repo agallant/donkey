@@ -223,7 +223,8 @@ pub struct Synth {
     /// How many notes each key played the last time it was pressed, kept after it's let go (when
     /// `key_count` is 0) while the pedal, a latched arp or a release can still be sounding them:
     /// a choke stops what the key played, not its own note.
-    key_last: Vec<u8>,
+    /// Each key's notes since it was last choked (bit n for note n), which a choke stops.
+    key_played: Vec<u128>,
     note_refs: Vec<u8>,
 }
 
@@ -274,7 +275,7 @@ impl Synth {
             held: Vec::with_capacity(64),
             key_count: vec![0; 17 * 128],
             key_plays: vec![[0; MAX_CHORD]; 17 * 128],
-            key_last: vec![0; 17 * 128],
+            key_played: vec![0; 17 * 128],
             note_refs: vec![0; 17 * 128],
         };
         s.update_slots();
@@ -441,7 +442,9 @@ impl Synth {
             }
         }
         self.key_count[k] = n as u8;
-        self.key_last[k] = n as u8;
+        for &m in &out[..n] {
+            self.key_played[k] |= 1u128 << m;
+        }
         self.key_plays[k] = out;
         for &m in &out[..n] {
             self.note_refs[(channel * 128 + m) as usize] += 1;
@@ -547,22 +550,25 @@ impl Synth {
     pub fn choke(&mut self, note: i32, channel: i32) {
         let Some(k) = Self::held_key(note, channel) else { return self.choke_note(note, channel) };
         let held = self.key_count[k] as usize;
-        let n = if held > 0 { held } else { self.key_last[k] as usize };
-        if n == 0 {
+        let played = self.key_played[k];
+        if played == 0 {
             if self.note_refs[k] == 0 {
                 self.choke_note(note, channel);
             }
             return;
         }
+        // While held, the key gives up its own claim on what it plays.
         let plays = self.key_plays[k];
-        self.key_count[k] = 0;
-        self.key_last[k] = 0;
-        for &m in &plays[..n] {
+        for &m in &plays[..held] {
             let r = (channel * 128 + m) as usize;
-            if held > 0 {
-                self.note_refs[r] = self.note_refs[r].saturating_sub(1);
-            }
-            if self.note_refs[r] == 0 {
+            self.note_refs[r] = self.note_refs[r].saturating_sub(1);
+        }
+        self.key_count[k] = 0;
+        self.key_played[k] = 0;
+        // Everything it played since it was last choked (pressed again with the chord changed, the
+        // pedal can still be keeping an earlier note), less what another held key plays.
+        for m in 0..128 {
+            if played & (1u128 << m) != 0 && self.note_refs[(channel * 128 + m) as usize] == 0 {
                 self.choke_note(m, channel);
             }
         }
@@ -655,7 +661,7 @@ impl Synth {
 
     pub fn all_notes_off(&mut self, hard: bool) {
         self.key_count.fill(0);
-        self.key_last.fill(0);
+        self.key_played.fill(0);
         self.note_refs.fill(0);
         {
             let mut h = Host { ctx: &mut self.ctx, alloc: &mut self.alloc, source: Source::Arp, chain: None };
@@ -995,6 +1001,16 @@ mod tests {
         s.choke(60, 1);
         assert_eq!(uniq(&mut s), [64, 67, 71]);
         s.choke(64, 1);
+        assert!(uniq(&mut s).is_empty());
+        // Pressed again after the key changed, under the pedal: a choke stops the earlier note too.
+        let mut s = keys(0.0);
+        s.set_sustain(true);
+        s.note_on(61, 1.0, 1);
+        s.note_off(61, 1);
+        s.set_param(P.key_root, 2.0); // D major: 61 plays C♯
+        s.note_on(61, 1.0, 1);
+        assert_eq!(uniq(&mut s), [60, 61]);
+        s.choke(61, 1);
         assert!(uniq(&mut s).is_empty());
     }
 

@@ -177,5 +177,19 @@ describe('Store scale and chord keys', () => {
     s.setId('key.chord', 4);
     vi.advanceTimersByTime(1000);
     expect(saved!.values).toMatchObject({ 'key.root': 'D', 'key.scale': SCALE_NAMES[2], 'key.chord': CHORD_NAMES[4] });
+    // And a new session opens with them (Node has no localStorage: a stand-in for this test).
+    const kept = new Map<string, string>();
+    const local = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) };
+    vi.stubGlobal('localStorage', local);
+    try {
+      s.setId('key.chord', 3);
+      vi.advanceTimersByTime(1000);
+      const reopened = new Store();
+      expect(reopened.get('key.root')).toBe(2);
+      expect(reopened.get('key.scale')).toBe(2);
+      expect(reopened.get('key.chord')).toBe(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

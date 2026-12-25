@@ -118,6 +118,12 @@ describe('scale and chord keys', () => {
     while (!r.done) r = steps.next();
     // C♯ snaps down to C, which plays C–E–G.
     expect([...new Set(r.value.map((n) => n.note))].sort((a, b) => a - b)).toEqual([48, 52, 55]);
+    // Only what the arpeggiator's part takes, as live: a part over C–D plays just the C.
+    const narrow = makeSynth({ 'key.scale': S('Major'), 'key.chord': C('Triad'), 'arp.mode': 1, 'global.tempo': 240, 'arp.rate': 12, 'part1.lo': 48, 'part1.hi': 50 });
+    const steps2 = narrow.recordArpSteps([48], 1);
+    let r2 = steps2.next();
+    while (!r2.done) r2 = steps2.next();
+    expect([...new Set(r2.value.map((n) => n.note))]).toEqual([48]);
   });
 
   it('sends a key’s own expression to each note it plays', () => {
