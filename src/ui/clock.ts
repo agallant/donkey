@@ -50,6 +50,8 @@ export class ClockFollower {
   private sinceReport = 0;
   /** A Start or Continue since the last tick: the next tick begins a run, however long since. */
   private fresh = false;
+  /** When the last Start or Continue came: a quiet clock is timed from it too. */
+  private woke = -1;
   bpm: number | null = null;
 
   constructor(
@@ -67,11 +69,13 @@ export class ClockFollower {
         this.pos = 0;
         this.running = true;
         this.fresh = true;
+        this.woke = at;
         this.sinceReport = REPORT_TICKS; // say where it is on the first tick
         break;
       case 0xfb: // Continue: from where it stopped (or the song position since)
         this.running = true;
         this.fresh = true;
+        this.woke = at;
         this.sinceReport = REPORT_TICKS;
         break;
       case 0xfc: // Stop
@@ -120,7 +124,7 @@ export class ClockFollower {
 
   /** Call now and then: notices a clock that has gone quiet. */
   check(): void {
-    if (this.bpm !== null && this.last >= 0 && this.now() - this.last > LOST_MS) {
+    if (this.bpm !== null && this.last >= 0 && this.now() - Math.max(this.last, this.woke) > LOST_MS) {
       this.bpm = null;
       this.running = false;
       this.gaps = [];

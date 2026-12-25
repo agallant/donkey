@@ -93,6 +93,33 @@ describe('arpeggiator on a clock', () => {
     return out;
   }
 
+  it('keeps a clocked repeat\'s gate a share of its length when the tempo falls', () => {
+    // 0.25-beat step, ratchet 4, gate 0.5: 120 BPM, then 60 from 200 samples in.
+    const ratchet = new Array(16).fill(1);
+    ratchet[0] = 4;
+    const s = settings({ stepRatchet: ratchet });
+    const a = new Arp(() => 0.5);
+    a.keyDown(60, 1, false);
+    const ons: number[] = [];
+    const offs: number[] = [];
+    let t = 0;
+    a.process(0, SR, s, { on: () => undefined, off: () => undefined });
+    const host = { on: () => ons.push(t), off: () => offs.push(t) };
+    const b0 = (200 / SR) * 2;
+    for (; t < SR / 2; t++) {
+      const c = t < 200 ? { tempo: 120, beat: (t / SR) * 2 } : { tempo: 60, beat: b0 + ((t - 200) / SR) };
+      s.tempo = c.tempo;
+      s.grid = c.beat;
+      a.process(1, SR, s, host);
+    }
+    // The second repeat (after the slowdown) is 3000 samples long; its note sounds about half of that.
+    const len = ons[2] - ons[1];
+    const held = offs.find((o) => o > ons[1])! - ons[1];
+    expect(len).toBeGreaterThan(2900);
+    expect(held / len).toBeGreaterThan(0.45);
+    expect(held / len).toBeLessThan(0.55);
+  });
+
   it('keeps a step on its beat when the tempo changes before it', () => {
     // 120 BPM until beat 0.125 (halfway through the first step), then 60.
     const half = 0.125 * (60 / 120) * SR;
@@ -251,6 +278,24 @@ describe('MIDI clock', () => {
     f.handle([0xfa], now); // a Start after a long silence still starts
     f.handle([0xf8], (now += 2000));
     expect(f.playing).toBe(true);
+  });
+
+  it('times a quiet clock from a Start, so ticks soon after it play, and none at all stop', () => {
+    let now = 0;
+    const f = new ClockFollower(() => undefined, () => now);
+    for (let i = 0; i < 24; i++) f.handle([0xf8], (now = i * tickMs(120)));
+    now += 3000; // quiet a while (not following, so nobody checked)
+    f.handle([0xfa], now);
+    now += 100;
+    f.check(); // Follow chosen: checked before the first new tick
+    expect(f.playing).toBe(true);
+    for (let i = 0; i < 6; i++) f.handle([0xf8], (now += tickMs(120)));
+    expect(f.playing).toBe(true);
+    f.handle([0xfc], now);
+    f.handle([0xfa], (now += 10));
+    now += 2000; // a Start, then no ticks at all
+    f.check();
+    expect(f.playing).toBe(false);
   });
 
   it('notices when the clock goes away', () => {

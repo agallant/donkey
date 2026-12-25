@@ -274,11 +274,13 @@ export class Arp {
         this.toNext = this.repeatLen;
         // On a clock, each repeat runs to its own beat, wherever the clock is now.
         if (synced) this.toNext = Math.max(0, (this.target - this.repeats * this.repeatBeats - (grid + (n - left) * bps)) / bps);
+        // The gate is a share of this repeat's own length (on a clock, as long as it is now).
+        const len = synced ? this.toNext : this.repeatLen;
         // The last repeat of a tied step stays open across the step boundary.
         this.toOff =
           this.repeats === 0 && this.tied
             ? -1
-            : Math.min(this.repeatLen - 1, Math.max(MIN_GATE, this.repeatLen * this.repeatGate - 1));
+            : Math.min(len - 1, Math.max(MIN_GATE, len * this.repeatGate - 1));
         if (this.toOff >= this.toNext) this.toOff = Math.max(0, this.toNext - 1);
         continue;
       }

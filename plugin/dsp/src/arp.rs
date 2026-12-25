@@ -387,10 +387,12 @@ impl Arp {
                 if synced {
                     self.to_next = ((self.target - self.repeats as f64 * self.repeat_beats - (grid + (n - left) * bps)) / bps).max(0.0);
                 }
+                // The gate is a share of this repeat's own length (on a clock, as long as it is now).
+                let len = if synced { self.to_next } else { self.repeat_len };
                 self.to_off = if self.repeats == 0 && self.tied {
                     -1.0
                 } else {
-                    (self.repeat_len - 1.0).min(MIN_GATE.max(self.repeat_len * self.repeat_gate - 1.0))
+                    (len - 1.0).min(MIN_GATE.max(len * self.repeat_gate - 1.0))
                 };
                 if self.to_off >= self.to_next {
                     self.to_off = (self.to_next - 1.0).max(0.0);
