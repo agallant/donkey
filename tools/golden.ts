@@ -236,6 +236,36 @@ add('arp on a clock', ms(1400), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.swi
   { at: ms(700), t: 'param', id: 'global.tempo', v: 97 },
   { at: ms(1000), t: 'transport', beat: null },
 ]);
+// A chain on a clock: its first pattern's grid decides the first step, steps (ratchets too) stay
+// on their beats while the tempo moves under them, and the clock jumps back.
+add('arp chain on a clock through tempo changes', ms(1500), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.chain.on': 1, 'arp.chain.len': 2, 'arp.chain.s1.pat': 20, 'arp.chain.s2.pat': 5, 'global.tempo': 140, 'arp.s3.rat': 3 }), [
+  { at: 0, t: 'transport', beat: 2.3 },
+  ...chord([50, 57, 62], ms(5), ms(1200)),
+  { at: ms(330), t: 'param', id: 'global.tempo', v: 70 },
+  { at: ms(700), t: 'param', id: 'global.tempo', v: 190 },
+  { at: ms(900), t: 'transport', beat: 1.05 },
+]);
+// A clock that joins notes already playing, ratchets through a tempo change, and short jumps
+// back and forward.
+add('arp joining a clock, ratchets and jumps', ms(1400), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.s1.rat': 3, 'arp.s3.rat': 2, 'arp.swing': 0.2, 'global.tempo': 120 }), [
+  ...chord([48, 55, 60], 0, ms(1300)),
+  { at: ms(150), t: 'transport', beat: 3.1 },
+  { at: ms(420), t: 'param', id: 'global.tempo', v: 230 },
+  { at: ms(700), t: 'transport', beat: 3.5 },
+  { at: ms(1000), t: 'transport', beat: 6.4 },
+]);
+add('arp gates on a clock through tempo changes', ms(1400), values({ 'arp.mode': 1, 'arp.rate': 10, 'arp.gate': 0.8, 'arp.s1.rat': 3, 'arp.s2.gate': 0.5, 'arp.swing': 0.1, 'global.tempo': 90 }), [
+  ...chord([48, 55, 60], 0, ms(1300)),
+  { at: ms(20), t: 'transport', beat: 0 },
+  ...[110, 260, 330, 470, 610, 690, 820, 950, 1080].map((t, i) => ({ at: ms(t), t: 'param' as const, id: 'global.tempo', v: i % 2 ? 70 : 170 })),
+]);
+add('arp shortest gates on a clock through tempo rises', ms(900), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.gate': 0.05, 'arp.s2.rat': 4, 'global.tempo': 60 }), [
+  ...chord([48, 55, 60], 0, ms(850)),
+  { at: ms(5), t: 'transport', beat: 0 },
+  // Tempo changes at every ms() step (they land on 128-sample quanta, so each block takes the last
+  // one), alternating 100 and the knob's 240 BPM maximum.
+  ...Array.from({ length: 700 }, (_, i) => ({ at: ms(100 + i), t: 'param' as const, id: 'global.tempo', v: i % 2 ? 100 : 240 })),
+]);
 // Arpeggiator: every mode, with the step pattern's extras.
 const steps: Record<string, number> = { 'arp.steps': 6, 'arp.s2.on': 0, 'arp.s3.tr': 12, 'arp.s4.rat': 3, 'arp.s5.tie': 1, 'arp.s6.prob': 0.5, 'arp.s6.vel': 0.4, 'arp.s1.gate': 0.5 };
 for (let mode = 1; mode <= 7; mode++) {
