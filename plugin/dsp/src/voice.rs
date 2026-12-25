@@ -416,7 +416,7 @@ impl Voice {
             let mut v;
             if p(lp.mode) == 1.0 {
                 v = free_lfo[l] as f64;
-                self.lfos[l].advance(dt, 0.0, rng);
+                self.lfos[l].advance(dt, 0.0, false, rng);
             } else {
                 let beats = sync_beats(p(lp.sync));
                 let mut rate = if beats > 0.0 { tempo / 60.0 / beats } else { p(lp.rate) };
@@ -424,8 +424,9 @@ impl Voice {
                 if m != 0.0 {
                     rate *= 2f64.powf(m * lfo_rate_octaves());
                 }
-                v = self.lfos[l].value(p(lp.shape));
-                self.lfos[l].advance(dt, rate, rng);
+                let once = p(lp.mode) == 2.0;
+                v = self.lfos[l].value(p(lp.shape), params, lp, once);
+                self.lfos[l].advance(dt, rate, once, rng);
             }
             if p(lp.polarity) == 1.0 {
                 v = (v + 1.0) * 0.5;

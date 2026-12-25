@@ -9,6 +9,33 @@ export enum LfoShape {
   Square,
   SampleHold,
   SmoothRandom,
+  Drawn,
+}
+
+/** Where a Drawn shape's settings are in the parameter array. */
+export interface DrawnLayout {
+  readonly steps: number;
+  readonly smooth: number;
+  readonly points: readonly number[];
+}
+
+/**
+ * A Drawn shape at phase `phase` (0..1; 1 is its end): its steps' levels, held (smooth 0) or
+ * gliding into the next with a cosine for the last `smooth` of each step (1: a curve through them).
+ * Looping, the last step glides back to the first; `once` (One Shot), it stays on the last.
+ */
+export function drawnValue(p: ArrayLike<number>, d: DrawnLayout, phase: number, once: boolean): number {
+  const n = Math.max(2, Math.min(d.points.length, Math.round(p[d.steps])));
+  const pos = phase * n;
+  const i = Math.floor(pos);
+  if (i >= n) return p[d.points[n - 1]];
+  const a = p[d.points[i]];
+  const smooth = p[d.smooth];
+  const f = pos - i;
+  if (smooth <= 0 || f < 1 - smooth) return a;
+  const b = i + 1 < n ? p[d.points[i + 1]] : once ? a : p[d.points[0]];
+  const x = (f - (1 - smooth)) / smooth;
+  return a + (b - a) * (0.5 - 0.5 * Math.cos(Math.PI * x));
 }
 
 export class Lfo {
@@ -31,10 +58,12 @@ export class Lfo {
     this.held = this.rnd() * 2 - 1;
   }
 
-  /** Bipolar output (-1..1) for the current phase. */
-  value(shape: number): number {
+  /** Bipolar output (-1..1) for the current phase. A Drawn shape reads its steps from `params`. */
+  value(shape: number, params?: ArrayLike<number>, drawn?: DrawnLayout, once = false): number {
     const p = this.phase;
     switch (shape) {
+      case LfoShape.Drawn:
+        return params && drawn ? drawnValue(params, drawn, p, once) : 0;
       case LfoShape.Sine:
         return Math.sin(2 * Math.PI * p);
       case LfoShape.Triangle:
@@ -47,18 +76,21 @@ export class Lfo {
         return p < 0.5 ? 1 : -1;
       case LfoShape.SampleHold:
         return this.held;
-      default: {
+      case LfoShape.SmoothRandom: {
         const x = 0.5 - 0.5 * Math.cos(Math.PI * p);
         return this.prev + (this.next - this.prev) * x;
       }
+      default:
+        return 0;
     }
   }
 
-  /** Advances by dt seconds at the given rate (Hz). */
-  advance(dt: number, rate: number): void {
+  /** Advances by dt seconds at the given rate (Hz). `once` (One Shot) stops at the shape's end. */
+  advance(dt: number, rate: number, once = false): void {
     this.age += dt;
     this.phase += rate * dt;
-    if (this.phase >= 1) {
+    if (this.phase >= 1 && once) this.phase = 1;
+    else if (this.phase >= 1) {
       this.phase -= Math.floor(this.phase);
       this.held = this.rnd() * 2 - 1;
       this.prev = this.next;

@@ -1,7 +1,7 @@
 // Parameter and modulation-destination indices, resolved once so the audio loop reads values
 // from a flat array instead of looking names up.
 
-import { ARP_STEPS, CHAIN_SLOTS, DESTS, ENV_COUNT, FILTER_COUNT, LFO_COUNT, MACRO_COUNT, MOD_SLOTS, OSC_COUNT, PART_COUNT, pi } from './params';
+import { ARP_STEPS, CHAIN_SLOTS, DESTS, DRAWN_STEPS, ENV_COUNT, FILTER_COUNT, LFO_COUNT, MACRO_COUNT, MOD_SLOTS, OSC_COUNT, PART_COUNT, pi } from './params';
 
 const range = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
 
@@ -98,6 +98,9 @@ export const P = {
     phase: pi(`lfo${l}.phase`),
     mode: pi(`lfo${l}.mode`),
     polarity: pi(`lfo${l}.polarity`),
+    steps: pi(`lfo${l}.steps`),
+    smooth: pi(`lfo${l}.smooth`),
+    points: range(DRAWN_STEPS).map((s) => pi(`lfo${l}.pt${s}`)),
   })),
   mod: range(MOD_SLOTS).map((m) => ({
     src: pi(`mod${m}.src`),

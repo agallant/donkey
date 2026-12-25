@@ -31,7 +31,10 @@ the app's About screen)
 - **2 filters**, serial or parallel: LP 12/24 (ladder), BP, HP 12/24, Notch, Peak, Comb ±
   and a vowel Formant filter, with drive, key tracking and a dedicated envelope amount.
 - **4 DAHDSR envelopes** with curve and velocity, **4 LFOs** (7 shapes, tempo sync, delay,
-  fade-in, retrigger or free-running).
+  fade-in, retrigger, free-running or one shot). **Draw your own shape**: pick *Drawn* and draw
+  up to 16 steps with a finger, then turn *Smooth* from stepped to a curve through them. In *One
+  Shot* mode an LFO plays its shape once per note and holds the end, so a drawn shape is an
+  envelope.
 - **16-slot modulation matrix**: 29 sources (envelopes, LFOs, velocity, key, mod wheel, pitch
   bend, pressure, slide, aux, two XY pads, four macro knobs, per-note random, alternate, gate…) to 42
   targets, each slot with a second "scaled by" source. Knobs show a teal ring for how far the

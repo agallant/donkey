@@ -236,6 +236,24 @@ add('arp on a clock', ms(1400), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.swi
   { at: ms(700), t: 'param', id: 'global.tempo', v: 97 },
   { at: ms(1000), t: 'transport', beat: null },
 ]);
+// Drawn LFO shapes: stepped, gliding, looping and One Shot (a drawn envelope), and free-running.
+const pts = (l: number, levels: number[]) => Object.fromEntries(levels.map((v, i) => [`lfo${l}.pt${i + 1}`, v]));
+add(
+  'drawn lfo shapes',
+  ms(900),
+  values({
+    ...mod(1, 'LFO 1', 'F1 Cutoff', 0.6),
+    ...mod(2, 'LFO 2', 'Osc 1 Pitch', 0.3),
+    ...mod(3, 'LFO 3', 'Amp Pan', 0.8),
+    ...mod(4, 'LFO 4', 'Osc 1 Warp', 0.5),
+    'osc1.warpMode': 1,
+    'lfo1.shape': 7, 'lfo1.rate': 6, 'lfo1.steps': 5, 'lfo1.smooth': 0, ...pts(1, [1, -0.5, 0.25, -1, 0.6]),
+    'lfo2.shape': 7, 'lfo2.rate': 3, 'lfo2.steps': 3, 'lfo2.smooth': 0.6, 'lfo2.mode': 2, ...pts(2, [0, 1, -0.4]),
+    'lfo3.shape': 7, 'lfo3.sync': 10, 'lfo3.steps': 16, 'lfo3.smooth': 1, 'lfo3.mode': 1, 'lfo3.polarity': 1,
+    'lfo4.shape': 3, 'lfo4.rate': 4, 'lfo4.mode': 2, 'lfo4.delay': 0.05,
+  }),
+  [...chord([52, 59], 0, ms(300)), ...chord([57], ms(350), ms(700)), { at: ms(500), t: 'param', id: 'lfo1.smooth', v: 0.5 }],
+);
 // Arpeggiator: every mode, with the step pattern's extras.
 const steps: Record<string, number> = { 'arp.steps': 6, 'arp.s2.on': 0, 'arp.s3.tr': 12, 'arp.s4.rat': 3, 'arp.s5.tie': 1, 'arp.s6.prob': 0.5, 'arp.s6.vel': 0.4, 'arp.s1.gate': 0.5 };
 for (let mode = 1; mode <= 7; mode++) {

@@ -1,7 +1,37 @@
 //! Low-frequency oscillator (src/dsp/lfo.ts).
 
+use crate::generated::PLfo;
+use crate::js::round;
 use crate::rng::Rng;
 use std::f64::consts::PI;
+
+/// The Drawn shape (LfoShape.Drawn).
+pub const DRAWN: i32 = 7;
+
+/// A Drawn shape at `phase` (0..1; 1 is its end): see drawnValue in src/dsp/lfo.ts.
+pub fn drawn_value(p: &[f32], d: &PLfo, phase: f64, once: bool) -> f64 {
+    let n = (round(p[d.steps] as f64) as i64).clamp(2, d.points.len() as i64) as usize;
+    let pos = phase * n as f64;
+    let i = pos.floor() as usize;
+    if i >= n {
+        return p[d.points[n - 1]] as f64;
+    }
+    let a = p[d.points[i]] as f64;
+    let smooth = p[d.smooth] as f64;
+    let f = pos - i as f64;
+    if smooth <= 0.0 || f < 1.0 - smooth {
+        return a;
+    }
+    let b = if i + 1 < n {
+        p[d.points[i + 1]] as f64
+    } else if once {
+        a
+    } else {
+        p[d.points[0]] as f64
+    };
+    let x = (f - (1.0 - smooth)) / smooth;
+    a + (b - a) * (0.5 - 0.5 * (PI * x).cos())
+}
 
 #[derive(Clone, Debug)]
 pub struct Lfo {
@@ -27,10 +57,11 @@ impl Lfo {
         self.held = rng.next() * 2.0 - 1.0;
     }
 
-    /// Bipolar output (-1..1) for the current phase.
-    pub fn value(&self, shape: f64) -> f64 {
+    /// Bipolar output (-1..1) for the current phase. A Drawn shape reads its steps from `params`.
+    pub fn value(&self, shape: f64, params: &[f32], drawn: &PLfo, once: bool) -> f64 {
         let p = self.phase;
         match shape as i32 {
+            DRAWN => drawn_value(params, drawn, p, once),
             0 => (2.0 * PI * p).sin(),
             1 => {
                 if p < 0.25 {
@@ -51,18 +82,21 @@ impl Lfo {
                 }
             }
             5 => self.held,
-            _ => {
+            6 => {
                 let x = 0.5 - 0.5 * (PI * p).cos();
                 self.prev + (self.next - self.prev) * x
             }
+            _ => 0.0,
         }
     }
 
-    /// Advances by dt seconds at the given rate (Hz).
-    pub fn advance(&mut self, dt: f64, rate: f64, rng: &mut Rng) {
+    /// Advances by dt seconds at the given rate (Hz). `once` (One Shot) stops at the shape's end.
+    pub fn advance(&mut self, dt: f64, rate: f64, once: bool, rng: &mut Rng) {
         self.age += dt;
         self.phase += rate * dt;
-        if self.phase >= 1.0 {
+        if self.phase >= 1.0 && once {
+            self.phase = 1.0;
+        } else if self.phase >= 1.0 {
             self.phase -= self.phase.floor();
             self.held = rng.next() * 2.0 - 1.0;
             self.prev = self.next;

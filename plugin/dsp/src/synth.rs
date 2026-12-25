@@ -807,10 +807,10 @@ impl Synth {
             for l in 0..LFO_COUNT {
                 let lp = &P.lfo[l];
                 let p = &self.ctx.params;
-                self.ctx.free_lfo[l] = self.free_lfos[l].value(p[lp.shape] as f64) as f32;
+                self.ctx.free_lfo[l] = self.free_lfos[l].value(p[lp.shape] as f64, p, lp, false) as f32;
                 let beats = sync_beats(p[lp.sync] as f64);
                 let rate = if beats > 0.0 { p[P.tempo] as f64 / 60.0 / beats } else { p[lp.rate] as f64 };
-                self.free_lfos[l].advance(dt, rate, &mut self.ctx.rng);
+                self.free_lfos[l].advance(dt, rate, false, &mut self.ctx.rng);
             }
             for v in self.alloc.voices.iter_mut() {
                 if v.active {

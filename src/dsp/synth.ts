@@ -721,7 +721,7 @@ export class Synth implements AllocHost {
       for (let l = 0; l < LFO_COUNT; l++) {
         const lp = P.lfo[l];
         const lfo = this.freeLfos[l];
-        this.freeLfo[l] = lfo.value(p[lp.shape]);
+        this.freeLfo[l] = lfo.value(p[lp.shape], p, lp);
         const beats = syncBeats(p[lp.sync]);
         lfo.advance(dt, beats > 0 ? p[P.tempo] / 60 / beats : p[lp.rate]);
       }

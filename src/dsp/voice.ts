@@ -316,8 +316,9 @@ export class Voice {
         let rate = beats > 0 ? tempo / 60 / beats : p[lp.rate];
         const m = mod[D.lfoRate[l]];
         if (m !== 0) rate *= Math.pow(2, m * LFO_RATE_OCTAVES);
-        v = lfo.value(p[lp.shape]);
-        lfo.advance(dt, rate);
+        const once = p[lp.mode] === 2;
+        v = lfo.value(p[lp.shape], p, lp, once);
+        lfo.advance(dt, rate, once);
       }
       // Polarity first, then fade, so both polarities sit at 0 during the delay.
       if (p[lp.polarity] === 1) v = (v + 1) * 0.5;

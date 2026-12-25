@@ -200,6 +200,48 @@ input {
   text-align: center;
 }
 
+/* The Drawn LFO shape: bars up and down from a middle line, with the played shape traced over */
+.drawn-section {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.drawn-section[hidden] {
+  display: none;
+}
+
+.drawn-bars {
+  position: relative;
+  background: linear-gradient(to bottom, transparent calc(50% - 0.5px), var(--line) calc(50% - 0.5px), var(--line) calc(50% + 0.5px), transparent calc(50% + 0.5px));
+}
+
+.drawn-bars .bar[hidden] {
+  display: none;
+}
+
+.drawn-fill {
+  bottom: auto;
+  opacity: 0.75;
+}
+
+.drawn-trace {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.drawn-trace polyline {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  stroke-linejoin: round;
+}
+
 /* Segmented choice (oscillator type, basic shape) */
 .seg {
   display: flex;
