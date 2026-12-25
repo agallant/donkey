@@ -110,6 +110,9 @@ export class Arp {
   private repeatLen = 0;
   /** On a clock, the beat the sounding gate ends on (-1 for none), so the gate follows the clock's tempo. */
   private offBeat = -1;
+  /** Samples processed so far, and the sample a sounding gate's minimum length runs to. */
+  private elapsed = 0;
+  private floorEnd = 0;
   private repeatGate = 0;
   private repeatNotes: Held[] = [];
   /** Notes held through the step boundary by a tie. */
@@ -214,6 +217,8 @@ export class Arp {
       return;
     }
     // Read once: onCycle may refill the settings partway through.
+    const start = this.elapsed;
+    this.elapsed += n;
     const grid = s.grid ?? -1;
     const synced = grid >= 0;
     /** Beats per sample, for finding the grid. */
@@ -246,7 +251,8 @@ export class Arp {
       // the clock's tempo.
       this.toNext = Math.max(0, (this.target - this.repeats * this.repeatBeats - grid) / bps);
       // And the sounding gate to its beat, so it stays the same share of the step.
-      if (this.toOff >= 0 && this.offBeat >= 0) this.toOff = Math.max(0, (this.offBeat - grid) / bps);
+      // (never shorter than the minimum it was given at note-on).
+      if (this.toOff >= 0 && this.offBeat >= 0) this.toOff = Math.max(0, (this.offBeat - grid) / bps, this.floorEnd - start);
       if (this.toOff >= this.toNext) this.toOff = Math.max(0, this.toNext - 1);
       this.expect = grid + n * bps;
     }
@@ -288,6 +294,7 @@ export class Arp {
             : Math.min(len - 1, Math.max(MIN_GATE, len * this.repeatGate - 1));
         if (this.toOff >= this.toNext) this.toOff = Math.max(0, this.toNext - 1);
         this.offBeat = synced && this.toOff >= 0 ? grid + (n - left + this.toOff) * bps : -1;
+        this.floorEnd = start + n - left + Math.min(MIN_GATE, this.toOff);
         continue;
       }
       if (this.pos % Math.max(1, s.steps) === 0) {
@@ -319,6 +326,7 @@ export class Arp {
       // A tied step keeps sounding until the next step decides what to do with it.
       this.toOff = fired && this.tied ? -1 : Math.min(slice - 1, Math.max(MIN_GATE, slice * gate - 1));
       this.offBeat = synced && this.toOff >= 0 ? grid + (n - left + this.toOff) * bps : -1;
+      this.floorEnd = start + n - left + Math.min(MIN_GATE, this.toOff);
     }
   }
 

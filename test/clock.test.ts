@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Arp, ArpMode, type ArpSettings, GRID_GRACE, gridBoundary, gridPrevious } from '../src/dsp/arp';
+import { Arp, ArpMode, type ArpSettings, GRID_GRACE, MIN_GATE, gridBoundary, gridPrevious } from '../src/dsp/arp';
 import { ClockFollower, ClockLink, ClockSender, LOOKAHEAD_MS, PPQN } from '../src/ui/clock';
 import { P } from '../src/dsp/layout';
 import { makeSynth, render } from './helpers';
@@ -141,6 +141,27 @@ describe('arpeggiator on a clock', () => {
     expect(ons[0]).toBeCloseTo(0, 3);
     expect(offs[0]).toBeCloseTo(0.125, 3);
     expect(ons[1]).toBeCloseTo(0.25, 3);
+  });
+
+  it('keeps a clocked gate\'s minimum length when the tempo rises just after note-on', () => {
+    // A gate so short it gets the minimum (64 samples), then 120 to 300 BPM one sample later.
+    const s = settings({ gate: 0.001 });
+    const a = new Arp(() => 0.5);
+    a.keyDown(60, 1, false);
+    const ons: number[] = [];
+    const offs: number[] = [];
+    let t = 0;
+    const host = { on: () => ons.push(t), off: () => offs.push(t) };
+    const b1 = (1 / SR) * 2;
+    for (; t < 2000; t++) {
+      const c = t < 1 ? { tempo: 120, beat: 0 } : { tempo: 300, beat: b1 + ((t - 1) / SR) * 5 };
+      s.tempo = c.tempo;
+      s.grid = c.beat;
+      a.process(1, SR, s, host);
+    }
+    expect(ons[0]).toBe(0);
+    expect(offs[0] - ons[0]).toBeGreaterThanOrEqual(MIN_GATE - 1);
+    expect(offs[0] - ons[0]).toBeLessThanOrEqual(MIN_GATE + 1);
   });
 
   it('keeps a step on its beat when the tempo changes before it', () => {

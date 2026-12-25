@@ -259,6 +259,12 @@ add('arp gates on a clock through tempo changes', ms(1400), values({ 'arp.mode':
   { at: ms(20), t: 'transport', beat: 0 },
   ...[110, 260, 330, 470, 610, 690, 820, 950, 1080].map((t, i) => ({ at: ms(t), t: 'param' as const, id: 'global.tempo', v: i % 2 ? 70 : 170 })),
 ]);
+add('arp shortest gates on a clock through tempo rises', ms(900), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.gate': 0.01, 'arp.s2.rat': 4, 'global.tempo': 60 }), [
+  ...chord([48, 55, 60], 0, ms(850)),
+  { at: ms(5), t: 'transport', beat: 0 },
+  // A tempo change every millisecond, so some land just after a note-on, inside its minimum gate.
+  ...Array.from({ length: 700 }, (_, i) => ({ at: ms(100 + i), t: 'param' as const, id: 'global.tempo', v: i % 2 ? 100 : 300 })),
+]);
 // Arpeggiator: every mode, with the step pattern's extras.
 const steps: Record<string, number> = { 'arp.steps': 6, 'arp.s2.on': 0, 'arp.s3.tr': 12, 'arp.s4.rat': 3, 'arp.s5.tie': 1, 'arp.s6.prob': 0.5, 'arp.s6.vel': 0.4, 'arp.s1.gate': 0.5 };
 for (let mode = 1; mode <= 7; mode++) {

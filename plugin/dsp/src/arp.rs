@@ -156,6 +156,9 @@ pub struct Arp {
     expect: f64,
     /// On a clock, the beat the sounding gate ends on (-1 for none), so the gate follows the clock's tempo.
     off_beat: f64,
+    /// Samples processed so far, and the sample a sounding gate's minimum length runs to.
+    elapsed: f64,
+    floor_end: f64,
     /// The first pattern (a chain's first slot) is already loaded for the first step.
     primed: bool,
     cache: Option<(usize, usize)>,
@@ -185,6 +188,8 @@ impl Default for Arp {
             repeat_beats: 0.0,
             expect: -1.0,
             off_beat: -1.0,
+            elapsed: 0.0,
+            floor_end: 0.0,
             primed: false,
             cache: None,
             seq: Vec::with_capacity(256),
@@ -315,6 +320,8 @@ impl Arp {
             return;
         }
         // Read once: on_cycle may refill the settings partway through.
+        let start = self.elapsed;
+        self.elapsed += n;
         let grid = s.grid;
         let synced = grid >= 0.0;
         let bps = s.tempo / 60.0 / sr;
@@ -349,7 +356,8 @@ impl Arp {
             self.to_next = ((self.target - self.repeats as f64 * self.repeat_beats - grid) / bps).max(0.0);
             // And the sounding gate to its beat, so it stays the same share of the step.
             if self.to_off >= 0.0 && self.off_beat >= 0.0 {
-                self.to_off = ((self.off_beat - grid) / bps).max(0.0);
+                // (never shorter than the minimum it was given at note-on).
+                self.to_off = ((self.off_beat - grid) / bps).max(0.0).max(self.floor_end - start);
             }
             if self.to_off >= self.to_next {
                 self.to_off = (self.to_next - 1.0).max(0.0);
@@ -406,6 +414,7 @@ impl Arp {
                     self.to_off = (self.to_next - 1.0).max(0.0);
                 }
                 self.off_beat = if synced && self.to_off >= 0.0 { grid + (n - left + self.to_off) * bps } else { -1.0 };
+                self.floor_end = start + n - left + MIN_GATE.min(self.to_off);
                 continue;
             }
             if self.pos % s.steps.max(1) == 0 {
@@ -438,6 +447,7 @@ impl Arp {
             self.to_next = slice;
             self.to_off = if fired && self.tied { -1.0 } else { (slice - 1.0).min(MIN_GATE.max(slice * gate - 1.0)) };
             self.off_beat = if synced && self.to_off >= 0.0 { grid + (n - left + self.to_off) * bps } else { -1.0 };
+            self.floor_end = start + n - left + MIN_GATE.min(self.to_off);
         }
     }
 
@@ -614,5 +624,50 @@ mod tests {
             a.process(5_000.0, 48_000.0, &mut s, &mut out);
             assert_eq!(out.ons, [left, left].concat());
         }
+    }
+
+    struct Times {
+        t: f64,
+        ons: Vec<f64>,
+        offs: Vec<f64>,
+        rng: Rng,
+    }
+    impl ArpHost for Times {
+        fn on(&mut self, _note: i32, _velocity: f64, _channel: i32, _key: i32) {
+            self.ons.push(self.t);
+        }
+        fn off(&mut self, _note: i32, _channel: i32) {
+            self.offs.push(self.t);
+        }
+        fn rng(&mut self) -> &mut Rng {
+            &mut self.rng
+        }
+    }
+
+    #[test]
+    fn a_clocked_gate_keeps_its_minimum_length_when_the_tempo_rises_just_after_note_on() {
+        let mut s = ArpSettings::new(mode::CHORD);
+        s.steps = 1;
+        s.step_on[0] = 1.0;
+        s.step_velocity[0] = 1.0;
+        s.step_gate[0] = 1.0;
+        s.step_prob[0] = 1.0;
+        s.step_ratchet[0] = 1.0;
+        s.gate = 0.001; // short enough to get the minimum gate
+        let mut a = Arp::default();
+        let mut out = Times { t: 0.0, ons: Vec::new(), offs: Vec::new(), rng: Rng::new(1) };
+        a.key_down(60, 1.0, false, 0);
+        let sr = 48_000.0;
+        for t in 0..2000 {
+            out.t = t as f64;
+            // 120 BPM for the first sample, then 300.
+            let (tempo, beat) = if t < 1 { (120.0, 0.0) } else { (300.0, 2.0 / sr + (t - 1) as f64 / sr * 5.0) };
+            s.tempo = tempo;
+            s.grid = beat;
+            a.process(1.0, sr, &mut s, &mut out);
+        }
+        assert_eq!(out.ons[0], 0.0);
+        let held = out.offs[0] - out.ons[0];
+        assert!((MIN_GATE - 1.0..=MIN_GATE + 1.0).contains(&held), "held {held}");
     }
 }
