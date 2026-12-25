@@ -7,10 +7,11 @@ const TEMPO = pi('global.tempo');
 import { slotValues } from '../dsp/voice';
 import { Synth } from '../dsp/synth';
 import type { ToWorklet, WorkletStats } from './messages';
+import { WasmSynth, instantiate } from './wasm';
 
 // AudioWorkletGlobalScope isn't in TypeScript's DOM lib.
 declare const sampleRate: number;
-declare function registerProcessor(name: string, ctor: new () => AudioWorkletProcessorBase): void;
+declare function registerProcessor(name: string, ctor: new (options?: never) => AudioWorkletProcessorBase): void;
 declare class AudioWorkletProcessorBase {
   readonly port: MessagePort;
 }
@@ -24,8 +25,20 @@ const STATS_EVERY = 12; // render quanta (~32 ms at 48 kHz)
 const fineClock = typeof performance !== 'undefined' && typeof performance.now === 'function';
 const clock: () => number = fineClock ? () => performance.now() : () => Date.now();
 
+/** The Rust engine from the compiled bytes the page passes in, or the TypeScript one without. */
+function makeSynth(bytes: unknown): Synth | WasmSynth {
+  if (bytes instanceof ArrayBuffer) {
+    try {
+      return new WasmSynth(instantiate(new WebAssembly.Module(bytes)), sampleRate);
+    } catch (err) {
+      console.warn('Donkey: playing the TypeScript engine;', err);
+    }
+  }
+  return new Synth(sampleRate);
+}
+
 class DonkeyProcessor extends Base {
-  private synth = new Synth(sampleRate);
+  private synth: Synth | WasmSynth;
   private quanta = 0;
   private stats: WorkletStats = { t: 'stats', voices: 0, mods: [0, 0, 0, 0, 0, 0, 0, 0], slots: new Array<number>(MOD_SLOTS).fill(0), load: 0, cap: 0 };
   private guard = new LoadGuard(!fineClock);
@@ -34,10 +47,13 @@ class DonkeyProcessor extends Base {
   private frames = 0;
   /** An outside clock's tempo (null for none), and the tempo knob's own value to go back to. */
   private clockTempo: number | null = null;
-  private knobTempo = this.synth.params[TEMPO];
+  private knobTempo: number;
 
-  constructor() {
+  constructor(options?: { processorOptions?: { engine?: unknown } }) {
     super();
+    this.synth = makeSynth(options?.processorOptions?.engine);
+    this.stats.engine = this.synth instanceof WasmSynth ? 'rust' : 'typescript';
+    this.knobTempo = this.tempo();
     this.port.onmessage = (e: MessageEvent<ToWorklet>) => this.handle(e.data);
   }
 
@@ -137,8 +153,21 @@ class DonkeyProcessor extends Base {
     return true;
   }
 
+  private tempo(): number {
+    const s = this.synth;
+    return s instanceof WasmSynth ? s.param(TEMPO) : s.params[TEMPO];
+  }
+
   private postStats(): void {
     const s = this.synth;
+    if (s instanceof WasmSynth) {
+      this.stats.voices = s.activeVoices;
+      this.stats.load = this.guard.load;
+      this.stats.cap = s.voiceCap;
+      s.stats(this.stats.mods, this.stats.slots!);
+      this.port.postMessage(this.stats);
+      return;
+    }
     let newest = null;
     for (const v of s.voices) if (v.active && (!newest || v.started > newest.started)) newest = v;
     this.stats.voices = s.activeVoices;

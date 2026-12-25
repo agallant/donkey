@@ -120,3 +120,6 @@ floats, so the two can be compared sample by sample:
   signal-to-error ratio. CI runs it on Linux with the runner's Chrome.
 
 A change to the TypeScript engine needs the same change in `dsp`, or the golden tests fail.
+The web app plays `dsp` too, compiled to WebAssembly by `wasm` (`npm run engine:wasm`, which
+writes `src/audio/donkey.wasm`); `test/wasm.test.ts` plays every factory preset through that
+build and the TypeScript engine and fails until the build is redone.

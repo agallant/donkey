@@ -1,8 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["dsp", "donkey", "webview"]
+members = ["dsp", "donkey", "webview", "wasm"]
 # The Linux window helper needs WebKitGTK's development files: built only when asked for (-p donkey-webview).
-default-members = ["dsp", "donkey"]
+default-members = ["dsp", "donkey", "wasm"]
+# The browser's copy of the engine (src/audio/donkey.wasm) is built with `npm run engine:wasm`.
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,3 @@
+# The browser's copy of the engine (npm run engine:wasm): no symbol names, which only add size.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "strip=symbols"]

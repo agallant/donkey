@@ -15,7 +15,8 @@
     "plugin:spec": "rolldown tools/plugin-spec.ts --file node_modules/.cache/plugin-spec.mjs --format esm --platform node && node node_modules/.cache/plugin-spec.mjs",
     "plugin:golden": "rolldown tools/golden.ts --file node_modules/.cache/golden.mjs --format esm --platform node && node node_modules/.cache/golden.mjs",
     "plugin:fx-golden": "rolldown tools/fx-golden-page.ts --file node_modules/.cache/fx-golden-page.js --format iife && rolldown tools/fx-golden.ts --file node_modules/.cache/fx-golden.mjs --format esm --platform node && node node_modules/.cache/fx-golden.mjs",
-    "plugin:bundle": "rolldown tools/plugin-bundle.ts --file node_modules/.cache/plugin-bundle.mjs --format esm --platform node && node node_modules/.cache/plugin-bundle.mjs"
+    "plugin:bundle": "rolldown tools/plugin-bundle.ts --file node_modules/.cache/plugin-bundle.mjs --format esm --platform node && node node_modules/.cache/plugin-bundle.mjs",
+    "engine:wasm": "cd plugin && cargo build -p donkey-wasm --target wasm32-unknown-unknown --release --locked && cp target/wasm32-unknown-unknown/release/donkey_wasm.wasm ../src/audio/donkey.wasm"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

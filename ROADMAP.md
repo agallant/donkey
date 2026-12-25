@@ -28,7 +28,7 @@ updated as they merge.
     instead of recording it live.
 11. **Drawable modulation shapes.** *(Done.)* Draw your own LFO or envelope shape, step by step or as a
     curve, in both the web and plugin sound engines.
-12. **Morph between two presets.** *(This PR.)* One slider (and a mod target) blends every setting from one
+12. **Morph between two presets.** *(Done.)* One slider (and a mod target) blends every setting from one
     sound to another.
-13. **One sound engine for the app and the plugin.** The plugin's Rust engine compiled to
+13. **One sound engine for the app and the plugin.** *(This PR.)* The plugin's Rust engine compiled to
     WebAssembly for the browser too, so each sound feature is written once.
