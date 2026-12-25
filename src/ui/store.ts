@@ -3,7 +3,7 @@
 import { isSample } from '../dsp/grains';
 import { CUSTOM_TABLE, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, PERFORMANCE_PARAMS, defaultValues, pi, sanitize } from '../dsp/params';
 import { INIT } from '../presets/factory';
-import { type Patch, cleanMacros, cleanTags, patchTables, patchToValues, valuesToPatchValues } from '../presets/patch';
+import { type Patch, cleanMacros, cleanMorph, cleanTags, patchTables, patchToValues, valuesToPatchValues } from '../presets/patch';
 import { storage } from './storage';
 
 type Listener = (value: number) => void;
@@ -20,7 +20,20 @@ interface Snapshot {
   tags: string[];
   macros: string[];
   tables: string[];
+  morph: Morph | null;
   dirty: boolean;
+}
+
+/** A sound to morph into (Patch.morph), with every setting. */
+export interface Morph {
+  name: string;
+  values: Float32Array;
+}
+
+/** A patch's morph target, with every setting, or null for none. */
+export function patchMorph(patch: Pick<Patch, 'morph'>): Morph | null {
+  const m = cleanMorph(patch.morph);
+  return m ? { name: m.name, values: patchToValues(m) } : null;
 }
 
 /** Indices of the settings for how you play (scale and chord keys), which presets leave alone. */
@@ -36,6 +49,8 @@ export class Store {
   macroNames: string[] = [];
   /** Each oscillator's custom wavetable (resynth.ts), '' for none. */
   userTables: string[] = noTables();
+  /** The sound this one morphs into, or null. */
+  morph: Morph | null = null;
   /** Edited since load/save. */
   dirty = false;
   private subs = new Map<number, Set<Listener>>();
@@ -53,6 +68,7 @@ export class Store {
   private tableHooks = new Set<(osc: number) => void>();
   private saveHooks = new Set<(patch: Patch & { dirty: boolean }) => void>();
   private changeHooks = new Set<() => void>();
+  private morphHooks = new Set<() => void>();
 
   constructor() {
     const saved = storage.get<Patch>(CURRENT_KEY);
@@ -63,6 +79,7 @@ export class Store {
       this.tags = cleanTags(saved.tags);
       this.macroNames = cleanMacros(saved.macros);
       this.userTables = patchTables(saved);
+      this.morph = patchMorph(saved);
       this.dirty = Boolean((saved as Patch & { dirty?: boolean }).dirty);
     } else {
       this.values.set(patchToValues(INIT));
@@ -121,7 +138,7 @@ export class Store {
    * app opens inside it. `values` are the host's and `tables` the plugin's, which win over the
    * patch's own.
    */
-  adopt(patch: Patch & { dirty?: boolean }, values: ArrayLike<number>, tables: string[] = patchTables(patch)): void {
+  adopt(patch: Patch & { dirty?: boolean }, values: ArrayLike<number>, tables: string[] = patchTables(patch), morph: Morph | null = patchMorph(patch)): void {
     this.past = [];
     this.future = [];
     this.apply({
@@ -131,8 +148,26 @@ export class Store {
       tags: cleanTags(patch.tags),
       macros: cleanMacros(patch.macros),
       tables,
+      morph,
       dirty: Boolean(patch.dirty),
     });
+  }
+
+  /** Called when the morph target changes (loads, undo and redo included). */
+  onMorph(h: () => void): void {
+    this.morphHooks.add(h);
+  }
+
+  /** Makes `values` (a blend) the sound itself, without a morph target: one undoable edit. */
+  keepMorph(values: ArrayLike<number>): void {
+    this.checkpoint(false);
+    this.apply({ ...this.capture(), values: Float32Array.from(values), morph: null, dirty: true });
+  }
+
+  /** Sets the sound to morph into (null for none), as an undoable edit. */
+  setMorph(morph: Morph | null): void {
+    this.checkpoint(false);
+    this.apply({ ...this.capture(), morph: morph ? { name: morph.name, values: morph.values.slice() } : null, dirty: true });
   }
 
   /** Called with the state each time it is saved (shortly after changes settle). */
@@ -150,21 +185,21 @@ export class Store {
   }
 
   load(patch: Patch): void {
-    this.loadValues(patchToValues(patch), patch.name, patch.category, patch.tags, patch.macros, patchTables(patch));
+    this.loadValues(patchToValues(patch), patch.name, patch.category, patch.tags, patch.macros, patchTables(patch), patchMorph(patch));
   }
 
   /** Replaces every value at once (one engine update instead of hundreds). Undoable. */
-  loadValues(values: ArrayLike<number>, name: string, category: string, tags: string[] = [], macros: string[] = [], tables: string[] = noTables()): void {
+  loadValues(values: ArrayLike<number>, name: string, category: string, tags: string[] = [], macros: string[] = [], tables: string[] = noTables(), morph: Morph | null = null): void {
     this.checkpoint(false);
     const next = Float32Array.from(values);
     for (const i of PERFORMANCE) next[i] = this.values[i];
-    this.apply({ values: next, name, category, tags: cleanTags(tags), macros: cleanMacros(macros), tables: tables.slice(), dirty: false });
+    this.apply({ values: next, name, category, tags: cleanTags(tags), macros: cleanMacros(macros), tables: tables.slice(), morph, dirty: false });
   }
 
   /** Replaces every value as one undoable edit that leaves the preset marked as changed. */
   edit(values: ArrayLike<number>, name = this.name, category = this.category): void {
     this.checkpoint(false);
-    this.apply({ values: Float32Array.from(values), name, category, tags: this.tags, macros: this.macroNames, tables: this.userTables, dirty: true });
+    this.apply({ values: Float32Array.from(values), name, category, tags: this.tags, macros: this.macroNames, tables: this.userTables, morph: this.morph, dirty: true });
   }
 
   onTables(h: (osc: number) => void): void {
@@ -262,7 +297,7 @@ export class Store {
   }
 
   private capture(): Snapshot {
-    return { values: this.values.slice(), name: this.name, category: this.category, tags: this.tags, macros: this.macroNames, tables: this.userTables, dirty: this.dirty };
+    return { values: this.values.slice(), name: this.name, category: this.category, tags: this.tags, macros: this.macroNames, tables: this.userTables, morph: this.morph, dirty: this.dirty };
   }
 
   /**
@@ -329,11 +364,14 @@ export class Store {
     this.macroNames = snap.macros;
     const tablesChanged = snap.tables.some((t, o) => t !== this.userTables[o]);
     this.userTables = snap.tables;
+    const morphChanged = snap.morph !== this.morph;
+    this.morph = snap.morph;
     this.dirty = snap.dirty;
     this.historyHooks.forEach((h) => h());
     for (let i = 0; i < PARAM_COUNT; i++) this.subs.get(i)?.forEach((l) => l(this.values[i]));
     this.patchHooks.forEach((h) => h());
     if (tablesChanged) for (let o = 0; o < OSC_COUNT; o++) this.tableHooks.forEach((h) => h(o));
+    if (morphChanged) this.morphHooks.forEach((h) => h());
     this.scheduleSave();
   }
 
@@ -352,6 +390,7 @@ export class Store {
       if (t && used) tables[k] = t;
     }
     if (Object.keys(tables).length) patch.tables = tables;
+    if (this.morph) patch.morph = { name: this.morph.name, values: valuesToPatchValues(this.morph.values) };
     return patch;
   }
 

@@ -143,6 +143,7 @@ impl Donkey {
         let Some(engine) = self.engine.as_mut() else { return };
         engine.apply(Msg::Guard(!extra.guard_off));
         engine.apply(Msg::Tuning(extra.tuning.as_ref().filter(|t| t.len() == 128).map(|t| t.clone().into_boxed_slice())));
+        engine.apply(Msg::Morph(extra.morph.as_ref().map(|m| m.clone().into_boxed_slice())));
         for o in 0..OSC_COUNT {
             let gen = self.user_gen[o].fetch_add(1, Ordering::AcqRel).wrapping_add(1);
             let data = extra.user_tables.get(o).filter(|s| !s.is_empty()).and_then(|s| user_table(s));

@@ -3,7 +3,7 @@
 // a user gesture (browsers, iOS Safari above all, keep audio locked until then).
 
 import { decodeSample, isSample } from '../dsp/grains';
-import { CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, additiveIndex, pi, userIndex } from '../dsp/params';
+import { CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, additiveIndex, morphKeeps, morphValue, pi, userIndex } from '../dsp/params';
 import { type AdditiveSpec, additiveSpec, sineTable } from '../dsp/wavetables';
 import type { TuningSetting } from '../ui/tuning';
 import { FxChain } from './fx';
@@ -64,6 +64,8 @@ export interface SoundEngine {
    * arpeggiators land on its beats. Ignored inside the plugin, which follows the DAW.
    */
   clock(bpm: number | null, beat: number | null): void;
+  /** The sound to morph into (every setting), or null for none: see Synth.setMorph. */
+  morph(values: ArrayLike<number> | null): void;
 }
 
 /** Builds wavetables and impulse responses in a worker and caches the tables. */
@@ -280,7 +282,31 @@ export class Engine implements SoundEngine {
 
   /** An outside clock's tempo, which the delay's sync follows too (null for none). */
   private clockBpm: number | null = null;
-  private read = (id: string): number => (id === 'global.tempo' && this.clockBpm !== null ? this.clockBpm : this.values[pi(id)]);
+  private read = (id: string): number => {
+    if (id === 'global.tempo' && this.clockBpm !== null) return this.clockBpm;
+    const i = pi(id);
+    const a = this.values[i];
+    // The effects run here, not in the worklet: they blend into the morph target as the synth does.
+    return this.morphTo && !morphKeeps(id) ? morphValue(PARAMS[i], a, this.morphTo[i], this.morphAt()) : a;
+  };
+
+  /** The sound to morph into, and the controls Morph By can follow (as last sent to the worklet). */
+  private morphTo: Float32Array | null = null;
+  private controls = { wheel: 0, aux: 0, xy: [0.5, 0.5] };
+
+  /** How far into the morph target the synth is: see Synth.updateMorph. */
+  private morphAt(): number {
+    const v = this.values;
+    const src = v[pi('morph.src')];
+    const c = this.controls;
+    const add = src === 1 ? c.wheel : src >= 2 && src <= 5 ? v[pi(`macro${src - 1}`)] : src === 6 ? c.xy[0] : src === 7 ? c.xy[1] : src === 8 ? c.aux : 0;
+    return Math.max(0, Math.min(1, v[pi('morph.amount')] + add));
+  }
+
+  /** A control Morph By may follow moved: the effects follow it too. */
+  private morphControl(src: number): void {
+    if (this.morphTo && this.values[pi('morph.src')] === src) this.fx.update(this.read);
+  }
 
   get sampleRate(): number {
     return this.ctx.sampleRate;
@@ -423,7 +449,9 @@ export class Engine implements SoundEngine {
       if (SYNC_PARAMS.has(index)) this.syncTables();
       const addOsc = ADDITIVE_PARAMS.get(index);
       if (addOsc !== undefined) this.syncAdditive(addOsc);
-      if (PARAMS[index].id === 'global.tempo') this.fx.update(this.read);
+      const id = PARAMS[index].id;
+      // The tempo, and with a morph target what moves the morph, change what the effects hear.
+      if (id === 'global.tempo' || (this.morphTo && (id.startsWith('morph.') || /^macro\d$/.test(id)))) this.fx.update(this.read);
     } else {
       this.fx.update(this.read);
     }
@@ -448,6 +476,8 @@ export class Engine implements SoundEngine {
   }
   wheel(v: number): void {
     this.post({ t: 'wheel', v });
+    this.controls.wheel = v;
+    this.morphControl(1);
   }
   pressure(v: number): void {
     this.post({ t: 'pressure', v });
@@ -461,15 +491,41 @@ export class Engine implements SoundEngine {
   }
   aux(v: number): void {
     this.post({ t: 'aux', v });
+    this.controls.aux = v;
+    this.morphControl(8);
   }
   xy(i: number, v: number): void {
     this.post({ t: 'xy', i, v });
+    if (i < 2) {
+      this.controls.xy[i] = v;
+      this.morphControl(6 + i);
+    }
   }
   sustain(on: boolean): void {
     this.post({ t: 'sustain', on });
   }
   panic(): void {
     this.post({ t: 'panic' });
+  }
+
+  /** The sound to morph into: see SoundEngine.morph. */
+  morph(values: ArrayLike<number> | null): void {
+    this.morphTo = values ? Float32Array.from(values) : null;
+    this.post({ t: 'morph', values: this.morphTo ? this.morphTo.slice() : null });
+    // Its built-in wavetables, which its oscillators play from halfway.
+    if (this.morphTo) {
+      for (let o = 0; o < OSC_COUNT; o++) {
+        if (this.morphTo[TYPE_PARAMS[o]] !== OSC_TYPE.table) continue;
+        const index = this.morphTo[TABLE_PARAMS[o]];
+        if (index === CUSTOM_TABLE || this.sentTables.has(index)) continue;
+        this.sentTables.add(index);
+        this.compute.table(index).then(
+          (data) => this.post({ t: 'table', i: index, data }),
+          () => this.sentTables.delete(index),
+        );
+      }
+    }
+    this.fx.update(this.read);
   }
   /** Starts recording what plays. */
   record(): Recorder {

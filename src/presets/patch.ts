@@ -22,6 +22,29 @@ export interface Patch {
    * by resynth.ts) or a recorded sound for the Sample type (packed by grains.ts).
    */
   tables?: Record<string, string>;
+  /**
+   * The sound this one morphs into (Morph and Morph By say how far): its name and its settings,
+   * listed as `values` are. Its custom tables and recorded sounds aren't kept: the morph plays this
+   * patch's own.
+   */
+  morph?: PatchMorph;
+}
+
+export interface PatchMorph {
+  name: string;
+  values: PatchValues;
+}
+
+/** A morph target from untrusted input, or undefined for none (or a malformed one). */
+export function cleanMorph(m: unknown): PatchMorph | undefined {
+  if (!m || typeof m !== 'object') return undefined;
+  const o = m as Record<string, unknown>;
+  if (!o.values || typeof o.values !== 'object') return undefined;
+  const values: PatchValues = {};
+  for (const [k, v] of Object.entries(o.values as Record<string, unknown>)) {
+    if ((typeof v === 'number' || typeof v === 'string') && hasParam(k)) values[k] = v;
+  }
+  return { name: typeof o.name === 'string' ? o.name.slice(0, 60) : 'Morph', values };
 }
 
 export const CATEGORIES = ['Init', 'Multi', 'Bass', 'Lead', 'Keys', 'Pad', 'Pluck', 'Brass & Strings', 'Sequence', 'FX & Drums', 'User'] as const;
@@ -138,6 +161,8 @@ export function parseBank(text: string): Patch[] {
     if (tags.length) patch.tags = tags;
     if (macros.some(Boolean)) patch.macros = macros;
     if (Object.keys(tables).length) patch.tables = tables;
+    const morph = cleanMorph(o.morph);
+    if (morph) patch.morph = morph;
     return patch;
   };
   const d = data as Record<string, unknown>;

@@ -4,8 +4,8 @@ import { Compute, Engine, type SoundEngine } from './audio/engine';
 import { PluginEngine, type PluginInit, pluginEvents, pluginTables, projectSettings, projectUi, savedUi, sendControls } from './audio/plugin';
 import { CLASSIC_INDEX, PERFORMANCE_PARAMS, pi } from './dsp/params';
 import { Library } from './presets/library';
-import type { Patch } from './presets/patch';
-import { INIT } from './presets/factory';
+import { CATEGORIES, type Patch } from './presets/patch';
+import { FACTORY, INIT } from './presets/factory';
 import { PresetBrowser } from './ui/browser';
 import { ShareSheet, shareBase } from './ui/share';
 import { soundInHash, unpackSound } from './presets/share';
@@ -120,7 +120,8 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     pluginEvents.onStats = (s) => pe.onStats?.(s);
     // The project's sound: the host's values and the plugin's custom tables, with the name, tags
     // and macro names the interface kept alongside them (a new instance has none: Init).
-    store.adopt(savedUi<Patch & { dirty?: boolean }>(init) ?? INIT, init.values, tables);
+    const morph = Array.isArray(init.morph) ? { name: savedUi<{ morphName?: string }>(init)?.morphName ?? 'Morph', values: Float32Array.from(init.morph) } : null;
+    store.adopt(savedUi<Patch & { dirty?: boolean }>(init) ?? INIT, init.values, tables, morph);
     // Those go to the plugin with every change, so a project saved at any moment has them (the
     // values and tables it holds itself).
     let sentUi = init.ui;
@@ -174,6 +175,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
         if (!plugin) {
           e.guard(guardOn);
           if (tuning) e.tuning(tuning);
+          if (store.morph) e.morph(store.morph.values);
         } else {
           // Anything the project's state differs in from what the plugin holds.
           pluginEngine?.sync();
@@ -228,6 +230,8 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
   }
 
   store.onParam((i) => engine?.paramChanged(i));
+  // The morph target goes with the sound: to the engine (and inside the plugin, into the project).
+  store.onMorph(() => engine?.morph(store.morph?.values ?? null));
   store.onTables((o) => {
     engine?.userTableChanged(o);
     // A new table can change no parameter (Custom at Position 0 already), but the preset has changed.
@@ -478,7 +482,19 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     ['mod', 'Mod', () => mod.el],
     ['matrix', 'Matrix', () => matrixView(store)],
     ['fx', 'FX', () => fxView(store, { canvas: bigScope.el, modes: scopeModeButtons(pickScope) })],
-    ['play', 'Play', () => playView(store, xy, () => patterns.open(), () => midiExport.open())],
+    [
+      'play',
+      'Play',
+      () =>
+        playView(
+          store,
+          xy,
+          () => patterns.open(),
+          () => midiExport.open(),
+          // The presets a sound can morph into: yours, then the factory's by category.
+          () => [{ group: 'Your presets', patches: library.all }, ...CATEGORIES.map((c) => ({ group: c, patches: FACTORY.filter((p) => p.category === c) }))],
+        ),
+    ],
   ];
   const tablist = h('nav', { class: 'tabs', role: 'tablist', 'aria-label': 'Sections' });
   const pages = h('main', { class: 'pages' });

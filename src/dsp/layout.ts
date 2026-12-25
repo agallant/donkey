@@ -6,6 +6,8 @@ import { ARP_STEPS, CHAIN_SLOTS, DESTS, DRAWN_STEPS, ENV_COUNT, FILTER_COUNT, LF
 const range = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
 
 export const P = {
+  morphAmount: pi('morph.amount'),
+  morphSrc: pi('morph.src'),
   voiceMode: pi('voice.mode'),
   voiceCount: pi('voice.count'),
   glide: pi('voice.glide'),

@@ -27,6 +27,8 @@ enum FromPage {
     Ui { data: String },
     /// `setting` is the interface's own description of the tuning (the scale and its root).
     Tuning { pitches: Option<Vec<f64>>, setting: Option<String> },
+    /// The sound the patch morphs into (every setting, by index), or null for none.
+    Morph { values: Option<Vec<f64>> },
     Midi { mpe: String, aux: u8 },
     Guard { on: bool },
     On { note: i32, vel: f64, ch: Option<i32> },
@@ -586,6 +588,13 @@ impl Bridge {
                     e.ui = data;
                 }
             }
+            FromPage::Morph { values } => {
+                let values: Option<Vec<f32>> = values.map(|v| v.iter().take(PARAMS.len()).map(|&x| x as f32).collect());
+                if let Ok(mut e) = self.params.extra.lock() {
+                    e.morph = values.clone();
+                }
+                self.inbox.morph(values.map(Vec::into_boxed_slice));
+            }
             FromPage::Tuning { pitches, setting } => {
                 let pitches = pitches.filter(|p| p.len() == 128);
                 if let Ok(mut e) = self.params.extra.lock() {
@@ -668,7 +677,7 @@ impl Bridge {
         });
         // The custom tables as the plugin holds them: they win over any copy in `ui`.
         let tables: Vec<&str> = (0..OSC_COUNT).map(|o| extra.user_tables.get(o).map_or("", String::as_str)).collect();
-        json!({ "t": "init", "sampleRate": sr, "values": values, "ui": extra.ui, "tables": tables, "settings": settings }).to_string()
+        json!({ "t": "init", "sampleRate": sr, "values": values, "ui": extra.ui, "tables": tables, "settings": settings, "morph": extra.morph }).to_string()
     }
 
     /// Writes a file the page sent on a thread of its own (a slow disk mustn't hold up the host's

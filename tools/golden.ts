@@ -44,7 +44,8 @@ type Event =
   | { at: number; t: 'tuning'; pitches: number[] | null }
   | { at: number; t: 'cap'; n: number }
   | { at: number; t: 'panic' }
-  | { at: number; t: 'transport'; beat: number | null };
+  | { at: number; t: 'transport'; beat: number | null }
+  | { at: number; t: 'morph'; values: number[] | null };
 
 interface Scenario {
   name: string;
@@ -254,6 +255,30 @@ add(
   }),
   [...chord([52, 59], 0, ms(300)), ...chord([57], ms(350), ms(700)), { at: ms(500), t: 'param', id: 'lfo1.smooth', v: 0.5 }],
 );
+// Morph: knobs glide (exponential ones by the knob), switches change halfway, the macros and the
+// mod wheel move it, and a setting changed during it changes the sound's own side.
+const morphTo = Array.from(
+  values({
+    'f1.cutoff': 400, 'f1.res': 0.7, 'osc1.pos': 0.9, 'osc1.semi': 7, 'osc2.on': 1, 'env1.attack': 0.3, 'amp.pan': -0.6,
+    'lfo1.rate': 9, 'voice.glide': 0.2, 'macro1': 1, 'global.tempo': 90,
+    ...mod(1, 'LFO 1', 'F1 Cutoff', 0.5),
+  }),
+);
+add(
+  'morph between two sounds',
+  ms(1200),
+  values({ 'f1.cutoff': 6000, 'morph.amount': 0.3, 'morph.src': 1, 'osc1.pos': 0.1 }),
+  [
+    { at: 0, t: 'morph', values: morphTo },
+    ...chord([48, 55], 0, ms(1000)),
+    { at: ms(200), t: 'wheel', v: 0.15 },
+    { at: ms(400), t: 'wheel', v: 0.6 },
+    { at: ms(500), t: 'param', id: 'osc1.pos', v: 0.5 },
+    { at: ms(600), t: 'param', id: 'morph.src', v: 2 },
+    { at: ms(700), t: 'param', id: 'macro1', v: 0.2 },
+    { at: ms(900), t: 'morph', values: null },
+  ],
+);
 // Arpeggiator: every mode, with the step pattern's extras.
 const steps: Record<string, number> = { 'arp.steps': 6, 'arp.s2.on': 0, 'arp.s3.tr': 12, 'arp.s4.rat': 3, 'arp.s5.tie': 1, 'arp.s6.prob': 0.5, 'arp.s6.vel': 0.4, 'arp.s1.gate': 0.5 };
 for (let mode = 1; mode <= 7; mode++) {
@@ -365,6 +390,7 @@ scenarios.forEach((sc, k) => {
         case 'cap': s.setVoiceCap(ev.n); break;
         case 'panic': s.allNotesOff(true); s.resetExpression(); break;
         case 'transport': s.setTransport(ev.beat); break;
+        case 'morph': s.setMorph(ev.values); break;
       }
     }
     s.process(L, R, QUANTUM, dL, dR);

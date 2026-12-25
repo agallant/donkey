@@ -25,7 +25,8 @@ export type ToWorklet =
    * An outside clock (MIDI clock): its tempo, which overrides the tempo knob while it's set, and
    * where it is in beats right now while it runs (null for stopped).
    */
-  | { t: 'clock'; bpm: number | null; beat: number | null };
+  | { t: 'clock'; bpm: number | null; beat: number | null }
+  | { t: 'morph'; values: Float32Array | null };
 
 export interface WorkletStats {
   t: 'stats';

@@ -22,11 +22,16 @@ import {
   PARAM_COUNT,
   userIndex,
   defaultValues,
+  morphKeeps,
+  morphValue,
   sanitize,
   syncBeats,
   toNorm,
   STEP_LANES,
 } from './params';
+
+/** Settings a morph leaves alone (morphKeeps), by index. */
+const MORPH_KEEP = Uint8Array.from(PARAMS, (d) => (morphKeeps(d.id) ? 1 : 0));
 import { PATTERN_NAMES, type PatternData, patternData } from './patterns';
 import { BLOCK, type NoteSource, type Voice, VoiceScratch } from './voice';
 import { KEYS, tuningTable } from './tuning';
@@ -41,7 +46,16 @@ function has(xs: readonly number[], n: number, m: number): boolean {
 }
 
 export class Synth implements AllocHost {
+  /** The settings it plays: the sound's own (`base`), blended into its morph target when it has one. */
   readonly params: Float32Array = defaultValues();
+  /** The sound's own settings, as set. */
+  private readonly base: Float32Array = defaultValues();
+  /** The morph target's settings, or null for none. */
+  private morphTo: Float32Array | null = null;
+  /** How far into the target the settings are now (0..1). */
+  private morphAt = 0;
+  /** Something changed that the blend has to take in. */
+  private morphDirty = false;
   readonly norm = new Float32Array(PARAM_COUNT);
   readonly samples: (Float32Array | null)[] = Array.from({ length: OSC_COUNT }, () => null);
   readonly tables: Float32Array[];
@@ -199,7 +213,18 @@ export class Synth implements AllocHost {
     const def = PARAMS[index];
     if (!def) return;
     const v = sanitize(def, value);
+    this.base[index] = v;
+    if (this.morphTo && !MORPH_KEEP[index]) this.apply(index, morphValue(def, v, this.morphTo[index], this.morphAt));
+    else this.apply(index, v);
+    if (index === P.morphAmount || index === P.morphSrc) this.morphDirty = true;
+  }
+
+  /** Puts a setting into what the synth plays, with what changing it does. */
+  private apply(index: number, value: number): void {
+    const def = PARAMS[index];
     const prev = this.params[index];
+    const v = Math.fround(value); // as the array holds it, so an unchanged blend compares equal
+    if (prev === v) return;
     this.params[index] = v;
     this.norm[index] = toNorm(def, v);
     if (def.id.startsWith('mod')) this.updateSlots();
@@ -232,10 +257,64 @@ export class Synth implements AllocHost {
     this.allNotesOff(true);
     for (let i = 0; i < PARAM_COUNT && i < values.length; i++) {
       const def = PARAMS[i];
-      this.params[i] = sanitize(def, values[i]);
+      this.base[i] = this.params[i] = sanitize(def, values[i]);
       this.norm[i] = toNorm(def, this.params[i]);
     }
     this.updateSlots();
+    this.morphDirty = true;
+    this.updateMorph();
+  }
+
+  /**
+   * The sound to morph into (every setting, as for setAll), or null for none. Morph and Morph By
+   * say how far into it the sound is; a setting changed later changes the sound's own side.
+   */
+  setMorph(values: ArrayLike<number> | null): void {
+    if (values) {
+      const to = (this.morphTo ??= new Float32Array(PARAM_COUNT));
+      for (let i = 0; i < PARAM_COUNT; i++) to[i] = i < values.length ? sanitize(PARAMS[i], values[i]) : this.base[i];
+    } else this.morphTo = null;
+    this.morphDirty = true;
+    this.updateMorph();
+  }
+
+  /** How far into the morph target the settings are now (0 without one). */
+  get morph(): number {
+    return this.morphTo ? this.morphAt : 0;
+  }
+
+  /** What Morph By adds to the Morph knob. */
+  private morphControl(): number {
+    switch (this.base[P.morphSrc]) {
+      case 1:
+        return this.modWheel;
+      case 2:
+      case 3:
+      case 4:
+      case 5:
+        return this.base[P.macro[this.base[P.morphSrc] - 2]];
+      case 6:
+        return this.xy[0];
+      case 7:
+        return this.xy[1];
+      case 8:
+        return this.aux;
+      default:
+        return 0;
+    }
+  }
+
+  /** Blends the settings again if the morph moved or something it blends changed. */
+  private updateMorph(): void {
+    const at = this.morphTo ? Math.max(0, Math.min(1, this.base[P.morphAmount] + this.morphControl())) : 0;
+    if (at === this.morphAt && !this.morphDirty) return;
+    this.morphAt = at;
+    this.morphDirty = false;
+    const to = this.morphTo;
+    for (let i = 0; i < PARAM_COUNT; i++) {
+      if (MORPH_KEEP[i]) continue;
+      this.apply(i, to ? morphValue(PARAMS[i], this.base[i], to[i], at) : this.base[i]);
+    }
   }
 
   /** Some active routing moves the noise level, so noise can sound even with its knob at zero. */
@@ -698,6 +777,7 @@ export class Synth implements AllocHost {
    * everything goes to outL/outR.
    */
   process(outL: Float32Array, outR: Float32Array, n: number, dryL?: Float32Array, dryR?: Float32Array): void {
+    if (this.morphTo || this.morphDirty) this.updateMorph();
     outL.fill(0, 0, n);
     outR.fill(0, 0, n);
     dryL?.fill(0, 0, n);

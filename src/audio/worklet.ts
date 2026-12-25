@@ -100,6 +100,9 @@ class DonkeyProcessor extends Base {
         this.guard.setEnabled(m.on);
         if (!m.on) s.setVoiceCap(0);
         break;
+      case 'morph':
+        s.setMorph(m.values);
+        break;
       case 'tuning':
         s.setTuning(Array.isArray(m.pitches) ? m.pitches : null);
         break;

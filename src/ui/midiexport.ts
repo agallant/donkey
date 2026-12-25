@@ -165,7 +165,8 @@ export class MidiExportSheet {
     const title = this.store.name;
     const name = `${title.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'pattern'}.${wav ? 'wav' : 'mid'}`;
     const tuning = this.tuning();
-    const key = JSON.stringify([wav, Array.from(values), keys, bars, title, wav ? this.store.userTables : null, wav && tuning ? Array.from(tuning) : null]);
+    const morphTo = wav && this.store.morph ? Array.from(this.store.morph.values) : null;
+    const key = JSON.stringify([wav, Array.from(values), keys, bars, title, wav ? this.store.userTables : null, wav && tuning ? Array.from(tuning) : null, morphTo]);
     let file = this.made?.key === key ? this.made.file : null;
     if (!file) {
       const session = this.session;
@@ -175,7 +176,10 @@ export class MidiExportSheet {
       const progress = (f: number) => (this.status.textContent = `Making the file… ${Math.round(f * 100)}%`);
       let bytes: BlobPart | null;
       try {
-        bytes = wav ? await bounce(values, this.store.userTables, tuning, keys, bars, this.compute, progress, () => session !== this.session) : await this.midi(values, keys, bars, title, progress, session);
+        const morph = this.store.morph?.values ?? null;
+        bytes = wav
+          ? await bounce(values, this.store.userTables, tuning, keys, bars, this.compute, progress, () => session !== this.session, 48000, morph)
+          : await this.midi(values, keys, bars, title, progress, session);
       } catch (e) {
         if (session !== this.session) return;
         this.busy = false;

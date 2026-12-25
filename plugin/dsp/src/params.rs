@@ -124,3 +124,33 @@ mod tests {
         }
     }
 }
+
+/// Settings a morph leaves as the sound has them: see morphKeeps in src/dsp/params.ts.
+pub fn morph_keeps(id: &str) -> bool {
+    let is_macro = id.len() == 6 && id.starts_with("macro") && id.as_bytes()[5].is_ascii_digit();
+    id.starts_with("morph.") || is_macro || id.starts_with("key.") || id == "global.tempo"
+}
+
+/// A setting `x` (0..1) of the way from `a` to `b`: see morphValue in src/dsp/params.ts.
+pub fn morph_value(d: &ParamDef, a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 || a == b {
+        return a;
+    }
+    if x >= 1.0 {
+        return b;
+    }
+    match d.kind {
+        ParamKind::Lin => a + (b - a) * x,
+        ParamKind::Exp | ParamKind::Pow => {
+            let na = to_norm(d, a);
+            from_norm(d, na + (to_norm(d, b) - na) * x)
+        }
+        _ => {
+            if x < 0.5 {
+                a
+            } else {
+                b
+            }
+        }
+    }
+}

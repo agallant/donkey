@@ -44,6 +44,8 @@ export interface PluginInit {
   tables: string[];
   /** What a browser keeps as device settings, which the plugin keeps with the project instead. */
   settings: { mpe: string; auxCc: number; guard: boolean; tuning: string };
+  /** The sound the patch morphs into (every setting), as the plugin holds it, or null. */
+  morph?: number[] | null;
 }
 
 type FromPlugin =
@@ -55,8 +57,9 @@ type FromPlugin =
   | { t: 'saved'; id: number; path?: string; error?: string };
 
 type ToPlugin =
-  | Exclude<ToWorklet, { t: 'tuning' } | { t: 'patch' }>
+  | Exclude<ToWorklet, { t: 'tuning' } | { t: 'patch' } | { t: 'morph' }>
   | { t: 'patch'; values: number[] }
+  | { t: 'morph'; values: number[] | null }
   | { t: 'tuning'; pitches: number[] | null; setting: string | null }
   | { t: 'midi'; mpe: string; aux: number }
   | { t: 'ready' }
@@ -289,8 +292,11 @@ export function pluginTables(init: PluginInit): string[] {
  * What the interface keeps with the project (JSON): the patch's name, category, tags, macro names
  * and whether it was edited. The plugin holds the values and custom tables itself.
  */
-export function projectUi(s: { name: string; category: string; tags: string[]; macroNames: string[]; dirty: boolean }): string {
-  return JSON.stringify({ name: s.name, category: s.category, tags: s.tags, macros: s.macroNames, dirty: s.dirty });
+export function projectUi(s: { name: string; category: string; tags: string[]; macroNames: string[]; dirty: boolean; morph?: { name: string } | null }): string {
+  const ui: Record<string, unknown> = { name: s.name, category: s.category, tags: s.tags, macros: s.macroNames, dirty: s.dirty };
+  // The morph target's settings are kept by the plugin itself; its name, here.
+  if (s.morph) ui.morphName = s.morph.name;
+  return JSON.stringify(ui);
 }
 
 /** The on-screen controls (wheels, pads, the pedal) as the page has them. */
@@ -435,6 +441,11 @@ export class PluginEngine implements SoundEngine {
   /** `setting` is the scale and root behind `pitches`, so the panel shows them when the project reopens. */
   /** The DAW is the clock inside the plugin. */
   clock(): void {}
+
+  /** The plugin keeps the morph target with the project, and plays it with the window closed. */
+  morph(values: ArrayLike<number> | null): void {
+    send({ t: 'morph', values: values ? Array.from(values) : null });
+  }
 
   tuning(pitches: ArrayLike<number> | null, setting?: TuningSetting): void {
     send({ t: 'tuning', pitches: pitches ? Array.from(pitches) : null, setting: setting?.scale ? JSON.stringify(setting) : null });

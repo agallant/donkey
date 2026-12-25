@@ -9,7 +9,7 @@
 use donkey_dsp::fx::{reverb_ir, Convolver, FxChain, ReverbRequest, QUANTUM};
 use donkey_dsp::generated::{src, CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, MOD_SLOTS, OSC_COUNT, P, PARAMS, PARAM_COUNT, TABLE_SLOTS};
 use donkey_dsp::guard::LoadGuard;
-use donkey_dsp::params::{index_of, sanitize, to_norm};
+use donkey_dsp::params::{index_of, morph_keeps, morph_value, sanitize, to_norm};
 use donkey_dsp::rng::Rng;
 use donkey_dsp::synth::Synth;
 use donkey_dsp::voice::{slot_values, BLOCK};
@@ -55,6 +55,9 @@ pub enum Garbage {
     Patch(Box<[f32]>),
 }
 
+/// A morph target on its way to the audio thread: Some(values), or None for none.
+type MorphTarget = Option<Box<[f32]>>;
+
 /// Messages to the audio thread: finished background work, and changes from the main thread.
 pub enum Msg {
     Table(usize, Arc<[f32]>),
@@ -66,6 +69,8 @@ pub enum Msg {
     User { osc: usize, gen: u32, data: Option<UserSound> },
     /// 128 key pitches in semitones, or None for equal temperament.
     Tuning(Option<Box<[f64]>>),
+    /// The sound to morph into (every setting), or None for none.
+    Morph(MorphTarget),
     /// Every parameter at once (a patch load): resets the voices, like the web app.
     Patch(Box<[f32]>),
     Guard(bool),
@@ -91,6 +96,7 @@ const OVERFLOW: u32 = GUARD << 4;
 /// holds back its notes until the audio thread has dealt with it, so none sent after it is caught
 /// up in it.
 const GATE: u32 = GUARD << 5;
+const MORPH: u32 = GUARD << 6;
 
 /// What the interface sends that must not be lost to a full queue (the audio thread may not be
 /// running to empty it): the latest value of each continuous control, the latest patch, tuning
@@ -105,6 +111,8 @@ pub struct Inbox {
     patch: Mutex<Option<Box<[f32]>>>,
     /// Some(tuning) when a change is waiting (the tuning itself None for equal temperament).
     tuning: Mutex<Option<Option<Box<[f64]>>>>,
+    /// Some(target) when a change is waiting (the target itself None for no morph).
+    morph: Mutex<Option<MorphTarget>>,
 }
 
 impl Inbox {
@@ -144,6 +152,14 @@ impl Inbox {
             *t = Some(pitches);
         }
         self.flag(TUNING);
+    }
+
+    /// The sound to morph into; a newer one takes the place of one not yet taken up.
+    pub fn morph(&self, values: MorphTarget) {
+        if let Ok(mut m) = self.morph.lock() {
+            *m = Some(values);
+        }
+        self.flag(MORPH);
     }
 
     /// A panic that couldn't wait for room in the queue. Closes the gate.
@@ -187,12 +203,15 @@ impl Inbox {
     /// Drops a patch, tuning or overload setting not yet taken up: they were for a project the
     /// host has since replaced with another.
     pub fn forget_settings(&self) {
-        self.dirty.fetch_and(!(PATCH | TUNING | GUARD), Ordering::AcqRel);
+        self.dirty.fetch_and(!(PATCH | TUNING | GUARD | MORPH), Ordering::AcqRel);
         if let Ok(mut p) = self.patch.lock() {
             p.take();
         }
         if let Ok(mut t) = self.tuning.lock() {
             t.take();
+        }
+        if let Ok(mut m) = self.morph.lock() {
+            m.take();
         }
     }
 
@@ -297,8 +316,13 @@ pub struct Engine {
     fx: FxChain,
     /// Every parameter as last set (the tempo param keeps its own value under host tempo).
     values: Vec<f32>,
-    /// What the effects rack sees: `values` with the tempo in effect.
+    /// What the effects rack sees: `values` with the tempo in effect, blended into the morph target.
     fx_values: Vec<f32>,
+    /// The morph target (allocated once), whether there is one, and how far into it the effects
+    /// were last blended.
+    morph_to: Vec<f32>,
+    morph_on: bool,
+    fx_morph_at: f64,
     roles: Vec<Role>,
     additive_ids: Vec<AdditiveIds>,
     host_tempo: Option<f64>,
@@ -385,6 +409,9 @@ impl Engine {
             synth,
             fx: FxChain::new(sr),
             fx_values: v.clone(),
+            morph_to: vec![0.0; PARAM_COUNT],
+            morph_on: false,
+            fx_morph_at: 0.0,
             values: v,
             roles,
             additive_ids,
@@ -460,7 +487,7 @@ impl Engine {
         self.values[index] = v;
         let role = self.roles[index];
         if role.fx {
-            self.fx_values[index] = v;
+            self.fx_values[index] = self.fx_value(index);
             self.fx_dirty = true;
             return;
         }
@@ -487,6 +514,7 @@ impl Engine {
         }
         self.fx_values.copy_from_slice(&self.values);
         self.synth.set_all(&self.values);
+        self.blend_fx();
         if let Some(t) = self.host_tempo {
             self.apply_tempo(t);
         }
@@ -573,6 +601,17 @@ impl Engine {
                 }
                 // The main thread is putting a newer one there: take it next time.
                 Err(_) => inbox.flag(PATCH),
+            }
+        }
+        if dirty & MORPH != 0 {
+            match inbox.morph.try_lock() {
+                Ok(mut m) => {
+                    if let Some(target) = m.take() {
+                        drop(m);
+                        self.apply(Msg::Morph(target));
+                    }
+                }
+                Err(_) => inbox.flag(MORPH),
             }
         }
         if dirty & TUNING != 0 {
@@ -665,6 +704,21 @@ impl Engine {
                 self.set_all(&values);
                 self.discard(Garbage::Patch(values));
             }
+            Msg::Morph(target) => {
+                self.morph_on = target.is_some();
+                if let Some(t) = &target {
+                    for i in 0..PARAM_COUNT {
+                        self.morph_to[i] = if i < t.len() { sanitize(&PARAMS[i], t[i] as f64) as f32 } else { self.values[i] };
+                    }
+                }
+                self.synth.set_morph(target.as_deref());
+                if let Some(t) = target {
+                    self.discard(Garbage::Patch(t));
+                }
+                // Its wavetables, and the effects as far into it as the synth is.
+                self.tables_dirty = true;
+                self.blend_fx();
+            }
             Msg::Guard(on) => {
                 self.guard.set_enabled(on);
                 if !on {
@@ -752,11 +806,16 @@ impl Engine {
         }
         if self.tables_dirty {
             self.tables_dirty = false;
-            for o in 0..OSC_COUNT {
+            for (o, from) in (0..OSC_COUNT * 2).map(|i| (i % OSC_COUNT, i / OSC_COUNT)) {
+                // The morph target's oscillators need theirs too (they take over halfway).
+                if from == 1 && !self.morph_on {
+                    break;
+                }
+                let v = if from == 0 { &self.values } else { &self.morph_to };
                 // Basic and FM oscillators share one small table; only Table oscillators need
                 // their wavetable. Additive and custom tables have slots of their own.
-                let kind = self.values[P.osc[o].kind];
-                let table = self.values[P.osc[o].table];
+                let kind = v[P.osc[o].kind];
+                let table = v[P.osc[o].table];
                 if kind == OSC_TYPE_ADDITIVE || (kind == OSC_TYPE_TABLE && table as usize == CUSTOM_TABLE) {
                     continue;
                 }
@@ -785,6 +844,27 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// What the effects rack sees for setting `index`: its value, blended as far into the morph
+    /// target as the synth is (the tempo and the other settings a morph keeps stay as they are).
+    fn fx_value(&self, index: usize) -> f32 {
+        let a = self.values[index];
+        if !self.morph_on || index == P.tempo || morph_keeps(PARAMS[index].id) {
+            return a;
+        }
+        morph_value(&PARAMS[index], a as f64, self.morph_to[index] as f64, self.synth.morph()) as f32
+    }
+
+    /// Blends every effect setting again (the morph moved, or a new target or patch came).
+    fn blend_fx(&mut self) {
+        self.fx_morph_at = self.synth.morph();
+        for i in 0..PARAM_COUNT {
+            if self.roles[i].fx {
+                self.fx_values[i] = self.fx_value(i);
+            }
+        }
+        self.fx_dirty = true;
     }
 
     /// Builds everything the current settings need right here (before playback starts, so the
@@ -873,6 +953,10 @@ impl Engine {
                 BLOCK,
                 Some((&mut self.dry_l[f..f + BLOCK], &mut self.dry_r[f..f + BLOCK])),
             );
+            // The effects follow the morph wherever it is moved from (the knob, the wheel, ...).
+            if self.synth.morph() != self.fx_morph_at {
+                self.blend_fx();
+            }
             self.fill += BLOCK;
             if self.fill == QUANTUM {
                 self.fill = 0;
@@ -1123,6 +1207,33 @@ mod tests {
         e.receive();
         assert_eq!(e.values[cutoff], 1234.0);
         assert!(!e.inbox.has_patch(), "taken up");
+    }
+
+    #[test]
+    fn a_morph_target_blends_the_synth_and_the_effects() {
+        let mut e = engine(512);
+        let (cutoff, mix, amount) = (index_of("f1.cutoff").unwrap(), index_of("fx.reverb.mix").unwrap(), index_of("morph.amount").unwrap());
+        e.set_param(cutoff, 200.0);
+        e.set_param(mix, 0.2);
+        e.set_param(amount, 0.5);
+        let mut to = donkey_dsp::params::default_values();
+        to[cutoff] = 2000.0;
+        to[mix] = 0.6;
+        e.inbox.morph(Some(to.into_boxed_slice()));
+        e.receive();
+        e.render(BLOCK);
+        assert_eq!(e.synth.morph(), 0.5);
+        assert!((e.synth.params()[cutoff] as f64 - (200.0f64 * 2000.0).sqrt()).abs() < 0.5);
+        assert!((e.fx_values[mix] - 0.4).abs() < 1e-6, "the effects follow: {}", e.fx_values[mix]);
+        // The knob moves both; no target gives both their own settings back.
+        e.set_param(amount, 1.0);
+        e.render(BLOCK);
+        assert!((e.fx_values[mix] - 0.6).abs() < 1e-6);
+        e.inbox.morph(None);
+        e.receive();
+        e.render(BLOCK);
+        assert_eq!(e.synth.params()[cutoff], 200.0);
+        assert!((e.fx_values[mix] - 0.2).abs() < 1e-6);
     }
 
     #[test]
