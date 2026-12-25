@@ -125,6 +125,41 @@ describe('arpeggiator on a clock', () => {
     expect(on[1]).toBeCloseTo(1, 4);
   });
 
+  it('keeps ratchet repeats on their beats when the tempo changes during the step', () => {
+    // The first step plays twice (ratchet 2); just after it starts the tempo goes from 120 to 300.
+    const ratchet = new Array(16).fill(1);
+    ratchet[0] = 2;
+    const change = 0.01 * (60 / 120) * SR;
+    const clock = (t: number) =>
+      t < change ? { tempo: 120, beat: (t / SR) * 2 } : { tempo: 300, beat: 0.01 + ((t - change) / SR) * 5 };
+    const on = onsetsOn(settings({ stepRatchet: ratchet }), 0.3, clock);
+    expect(on[0]).toBeCloseTo(0, 4);
+    // Within a sample or two at 300 BPM (0.0001 beats each).
+    expect(on[1]).toBeCloseTo(0.125, 3); // the repeat, halfway to the next step
+    expect(on[2]).toBeCloseTo(0.25, 3); // the next step, not lost
+    expect(on[3]).toBeCloseTo(0.5, 3);
+    expect(on.some((b) => b > 0.27 && b < 0.4)).toBe(false); // no stray repeat after it
+  });
+
+  it('joins a clock that starts while notes are already playing', () => {
+    // Running free for 0.1 s, then a clock starts at beat 0.1.
+    const start = 0.1 * SR;
+    const on = onsetsOn(settings(), 0.5, (t) => ({ tempo: 120, beat: t < start ? -1 : 0.1 + ((t - start) / SR) * 2 }));
+    const clocked = on.filter((b) => b >= 0);
+    expect(clocked[0]).toBeCloseTo(0.25, 4); // the next step on its grid, not 0.225
+    expect(clocked[1]).toBeCloseTo(0.5, 4);
+  });
+
+  it('finds the next step after a short jump back, and after a jump forward', () => {
+    const at = 0.4 * (60 / 120) * SR;
+    const back = onsetsOn(settings(), 0.5, (t) => ({ tempo: 120, beat: t < at ? (t / SR) * 2 : 0.1 + ((t - at) / SR) * 2 }));
+    expect(back.slice(0, 3).map((b) => +b.toFixed(4))).toEqual([0, 0.25, 0.25]); // then 0.25 again, not 0.5
+    expect(back[3]).toBeCloseTo(0.5, 4);
+    const fwd = onsetsOn(settings(), 0.5, (t) => ({ tempo: 120, beat: t < at ? (t / SR) * 2 : 0.9 + ((t - at) / SR) * 2 }));
+    expect(fwd[2]).toBeCloseTo(1, 4); // not at once at 0.9, nor 1.25
+    expect(fwd[3]).toBeCloseTo(1.25, 4);
+  });
+
   it('runs free as before with no clock', () => {
     const on = onsets(settings(), null, 1);
     expect(on[0]).toBe(0);
@@ -189,6 +224,22 @@ describe('MIDI clock', () => {
     for (let i = 24; i < 31; i++) f.handle([0xf8], (now = i * tickMs(90)));
     const beats = reports.map(([, b]) => b).filter((b): b is number => b !== null);
     expect(beats[0]).toBeCloseTo(4, 3);
+  });
+
+  it('takes a clock that went quiet and came back without a Start as stopped', () => {
+    let now = 0;
+    const reports: [number | null, number | null][] = [];
+    const f = new ClockFollower((bpm, beat) => reports.push([bpm, beat]), () => now);
+    f.handle([0xfa], 0);
+    for (let i = 0; i < 24; i++) f.handle([0xf8], (now = i * tickMs(120)));
+    expect(f.playing).toBe(true);
+    now += 3000; // unplugged, and nobody was checking (not following)
+    for (let i = 0; i < 12; i++) f.handle([0xf8], (now += tickMs(120)));
+    expect(f.playing).toBe(false);
+    expect(reports[reports.length - 1][1]).toBe(null);
+    f.handle([0xfa], now); // a Start after a long silence still starts
+    f.handle([0xf8], (now += 2000));
+    expect(f.playing).toBe(true);
   });
 
   it('notices when the clock goes away', () => {

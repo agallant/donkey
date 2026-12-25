@@ -48,6 +48,8 @@ export class ClockFollower {
   private last = -1;
   private gaps: number[] = [];
   private sinceReport = 0;
+  /** A Start or Continue since the last tick: the next tick begins a run, however long since. */
+  private fresh = false;
   bpm: number | null = null;
 
   constructor(
@@ -64,10 +66,12 @@ export class ClockFollower {
       case 0xfa: // Start: from the top; the next tick is the first beat
         this.pos = 0;
         this.running = true;
+        this.fresh = true;
         this.sinceReport = REPORT_TICKS; // say where it is on the first tick
         break;
       case 0xfb: // Continue: from where it stopped (or the song position since)
         this.running = true;
+        this.fresh = true;
         this.sinceReport = REPORT_TICKS;
         break;
       case 0xfc: // Stop
@@ -89,6 +93,10 @@ export class ClockFollower {
   private tick(at: number): void {
     const gap = this.last >= 0 ? at - this.last : Infinity;
     this.last = at;
+    // Ticks after a silence long enough to call the clock gone, with no Start or Continue: it went
+    // away (unplugged, say) and came back stopped. In Follow, check() would have said so already.
+    if (gap > LOST_MS && gap !== Infinity && !this.fresh) this.running = false;
+    this.fresh = false;
     if (gap > GAP_MS) this.gaps = [];
     else if (gap > 0) {
       this.gaps.push(gap);

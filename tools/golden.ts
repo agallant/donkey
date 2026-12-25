@@ -245,6 +245,15 @@ add('arp chain on a clock through tempo changes', ms(1500), values({ 'arp.mode':
   { at: ms(700), t: 'param', id: 'global.tempo', v: 190 },
   { at: ms(900), t: 'transport', beat: 1.05 },
 ]);
+// A clock that joins notes already playing, ratchets through a tempo change, and short jumps
+// back and forward.
+add('arp joining a clock, ratchets and jumps', ms(1400), values({ 'arp.mode': 1, 'arp.rate': 12, 'arp.s1.rat': 3, 'arp.s3.rat': 2, 'arp.swing': 0.2, 'global.tempo': 120 }), [
+  ...chord([48, 55, 60], 0, ms(1300)),
+  { at: ms(150), t: 'transport', beat: 3.1 },
+  { at: ms(420), t: 'param', id: 'global.tempo', v: 230 },
+  { at: ms(700), t: 'transport', beat: 3.5 },
+  { at: ms(1000), t: 'transport', beat: 6.4 },
+]);
 // Arpeggiator: every mode, with the step pattern's extras.
 const steps: Record<string, number> = { 'arp.steps': 6, 'arp.s2.on': 0, 'arp.s3.tr': 12, 'arp.s4.rat': 3, 'arp.s5.tie': 1, 'arp.s6.prob': 0.5, 'arp.s6.vel': 0.4, 'arp.s1.gate': 0.5 };
 for (let mode = 1; mode <= 7; mode++) {
