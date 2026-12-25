@@ -4,7 +4,7 @@
 // end are laid back over the start, as they'd sound with the loop going round.
 
 import { decodeSample, isSample } from '../dsp/grains';
-import { CLASSIC_INDEX, CUSTOM_TABLE, OSC_COUNT, OSC_TYPE, additiveIndex, pi, userIndex } from '../dsp/params';
+import { CLASSIC_INDEX, CUSTOM_TABLE, OSC_COUNT, OSC_TYPE, additiveIndex, pi, syncBeats, userIndex } from '../dsp/params';
 import { Synth } from '../dsp/synth';
 import { additiveSpec } from '../dsp/wavetables';
 import type { Compute } from './engine';
@@ -45,7 +45,15 @@ export function bounceLength(values: ArrayLike<number>, bars: number, sampleRate
   let release = 0;
   for (let e = 1; e <= 4; e++) release = Math.max(release, values[pi(`env${e}.release`)]);
   const reverb = values[pi('fx.reverb.on')] > 0.5 ? values[pi('fx.reverb.size')] + values[pi('fx.reverb.predelay')] / 1000 : 0;
-  const delay = values[pi('fx.delay.on')] > 0.5 ? 2 + 6 * values[pi('fx.delay.feedback')] : 0;
+  // The delay time as the effects rack sets it, and enough repeats for its feedback to fall 60 dB.
+  let delay = 0;
+  if (values[pi('fx.delay.on')] > 0.5) {
+    const beats = syncBeats(values[pi('fx.delay.sync')]);
+    const time = beats > 0 ? (60 / tempo) * beats : values[pi('fx.delay.time')] / 1000;
+    const fb = values[pi('fx.delay.feedback')];
+    const repeats = fb > 0.001 ? Math.max(1, Math.log(0.001) / Math.log(fb)) : 1;
+    delay = time * (1 + repeats);
+  }
   const tail = Math.min(MAX_TAIL_SECONDS, 0.25 + Math.max(release, reverb, delay));
   return { loop, tail: Math.round(tail * sampleRate) };
 }
@@ -73,7 +81,9 @@ export function* renderSynthSteps(synth: Synth, keys: readonly number[], loop: n
       // Render up to the loop's end exactly, then let go.
       const head = loop - at;
       if (head > 0) synth.process(out.left.subarray(at, loop), out.right.subarray(at, loop), head, out.dryLeft.subarray(at, loop), out.dryRight.subarray(at, loop));
-      for (const k of keys) synth.noteOff(k);
+      // Let go of every arp too, latched ones included, so no new notes start in the tail; voices
+      // still sounding fade with their releases.
+      synth.allNotesOff(false);
       const n = Math.min(BLOCK - head, total - loop);
       if (n > 0) synth.process(out.left.subarray(loop, loop + n), out.right.subarray(loop, loop + n), n, out.dryLeft.subarray(loop, loop + n), out.dryRight.subarray(loop, loop + n));
     } else {
