@@ -2,7 +2,7 @@
 
 import { Compute, Engine, type SoundEngine } from './audio/engine';
 import { PluginEngine, type PluginInit, pluginEvents, pluginTables, projectSettings, projectUi, savedUi, sendControls } from './audio/plugin';
-import { CLASSIC_INDEX, pi } from './dsp/params';
+import { CLASSIC_INDEX, PERFORMANCE_PARAMS, pi } from './dsp/params';
 import { Library } from './presets/library';
 import type { Patch } from './presets/patch';
 import { INIT } from './presets/factory';
@@ -27,6 +27,7 @@ import { TakeSheet, formatSeconds, takeFileName } from './ui/take';
 import type { Recorder } from './audio/recorder';
 import { type InputSink, type MidiStatus, computerKeyboard, connectMidi } from './ui/input';
 import { Keyboard, wheel, xyPad } from './ui/keyboard';
+import { ScaleSheet, keysSummary } from './ui/scalekeys';
 import { ExpressionMirror, type MidiSettings, loadMidiSettings, midiSettingsPanel } from './ui/midi';
 import { storage } from './ui/storage';
 import { ModMap, modMap, setModMap } from './ui/modmap';
@@ -521,6 +522,19 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     savePrefs();
   };
   octLabel.textContent = `C${keyboard.octave}`;
+  // Scale and chord keys: the button names what's on, and the keys shade what's off the scale.
+  const scaleSheet = new ScaleSheet(store);
+  const scaleFull = h('span', { class: 'scale-full' });
+  const scaleBtn = h('button', { type: 'button', class: 'btn scale-btn', 'aria-haspopup': 'dialog', onclick: () => scaleSheet.open() }, scaleFull, h('span', { class: 'scale-short', 'aria-hidden': 'true' }, 'Key'));
+  const showKeys = () => {
+    const v = store.values;
+    const summary = keysSummary(v);
+    scaleFull.textContent = summary;
+    scaleBtn.setAttribute('aria-label', summary === 'Scale' ? 'Key, scale and chords: off' : `Key, scale and chords: ${summary}`);
+    scaleBtn.classList.toggle('is-on', v[pi('key.scale')] > 0 || v[pi('key.chord')] > 0);
+    keyboard.setScale(v[pi('key.root')], v[pi('key.scale')]);
+  };
+  for (const id of PERFORMANCE_PARAMS) store.watch(pi(id), showKeys);
   const holdBtn = h('button', { type: 'button', class: 'toggle', 'aria-pressed': 'false' }, 'Hold');
   holdBtn.addEventListener('click', () => sink.sustain(!perf.sustain));
   const hideBtn = h('button', { type: 'button', class: 'btn', 'aria-expanded': 'true' }, 'Hide');
@@ -611,6 +625,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
       octLabel,
       h('button', { type: 'button', class: 'btn btn-icon', 'aria-label': 'Octave up', onclick: () => setOctave(keyboard.octave + 1) }, '+'),
       holdBtn,
+      scaleBtn,
       h('button', { type: 'button', class: 'btn', onclick: () => withEngine((e) => e.panic()) }, 'Panic'),
       recBtn,
       h('span', { class: 'spacer' }),
@@ -638,7 +653,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
 
   const releaseKeys = computerKeyboard(sink, () => keyboard.octave, setOctave, (n, on) => keyboard.light(n, on));
 
-  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog, share.dialog, midiExport.dialog, learnBar(midiLearn, root));
+  root.replaceChildren(header, tablist, pages, perform, browser.dialog, randomizer.dialog, patterns.dialog, aboutDialog, takes.dialog, soundTables.dialog, share.dialog, midiExport.dialog, scaleSheet.dialog, learnBar(midiLearn, root));
 
   // ---- A shared sound: a link with #sound=… opens it -----------------------------------------
   // Not inside the plugin, whose page has no address of its own to follow a link to.

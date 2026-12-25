@@ -35,6 +35,7 @@ pub mod synth;
 pub mod arp;
 pub mod grains;
 pub mod guard;
+pub mod keys;
 pub mod wavetables;
 
 pub use generated::{D, P, PARAMS, PARAM_COUNT};

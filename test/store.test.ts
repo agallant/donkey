@@ -136,3 +136,28 @@ describe('Store inside the plugin', () => {
     expect(s.userTables).toEqual(['fresh', '', '', '']);
   });
 });
+
+describe('Store scale and chord keys', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('keeps them through preset loads and undo, without marking the preset edited', () => {
+    vi.useFakeTimers();
+    const s = new Store();
+    s.load(FACTORY[1]);
+    s.setId('key.scale', 2);
+    s.setId('key.chord', 3);
+    expect(s.dirty).toBe(false);
+    expect(s.canUndo).toBe(true); // only the preset load
+    s.load(FACTORY[2]);
+    expect(s.get('key.scale')).toBe(2);
+    expect(s.get('key.chord')).toBe(3);
+    s.undo();
+    expect(s.name).toBe(FACTORY[1].name);
+    expect(s.get('key.scale')).toBe(2);
+    s.setId('key.scale', 0);
+    s.redo();
+    expect(s.name).toBe(FACTORY[2].name);
+    expect(s.get('key.scale')).toBe(0);
+    expect(s.get('key.chord')).toBe(3);
+  });
+});

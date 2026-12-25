@@ -1,7 +1,7 @@
 // The patch being edited: values, change notifications and auto-save to localStorage.
 
 import { isSample } from '../dsp/grains';
-import { CUSTOM_TABLE, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, defaultValues, pi, sanitize } from '../dsp/params';
+import { CUSTOM_TABLE, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, PERFORMANCE_PARAMS, defaultValues, pi, sanitize } from '../dsp/params';
 import { INIT } from '../presets/factory';
 import { type Patch, cleanMacros, cleanTags, patchTables, patchToValues, valuesToPatchValues } from '../presets/patch';
 import { storage } from './storage';
@@ -23,6 +23,8 @@ interface Snapshot {
   dirty: boolean;
 }
 
+/** Indices of the settings for how you play (scale and chord keys), which presets leave alone. */
+const PERFORMANCE = new Set(PERFORMANCE_PARAMS.map(pi));
 const noTables = (): string[] => Array.from({ length: OSC_COUNT }, () => '');
 
 export class Store {
@@ -74,6 +76,8 @@ export class Store {
   set(index: number, value: number): void {
     const v = sanitize(PARAMS[index], value);
     if (this.values[index] === v) return;
+    // How you play (scale and chord keys) isn't part of the sound: no undo step, no edited preset.
+    if (PERFORMANCE.has(index)) return this.setFromHost(index, v);
     this.checkpoint(true);
     this.values[index] = v;
     this.dirty = true;
@@ -152,7 +156,9 @@ export class Store {
   /** Replaces every value at once (one engine update instead of hundreds). Undoable. */
   loadValues(values: ArrayLike<number>, name: string, category: string, tags: string[] = [], macros: string[] = [], tables: string[] = noTables()): void {
     this.checkpoint(false);
-    this.apply({ values: Float32Array.from(values), name, category, tags: cleanTags(tags), macros: cleanMacros(macros), tables: tables.slice(), dirty: false });
+    const next = Float32Array.from(values);
+    for (const i of PERFORMANCE) next[i] = this.values[i];
+    this.apply({ values: next, name, category, tags: cleanTags(tags), macros: cleanMacros(macros), tables: tables.slice(), dirty: false });
   }
 
   /** Replaces every value as one undoable edit that leaves the preset marked as changed. */
@@ -237,7 +243,7 @@ export class Store {
     if (!prev) return;
     this.endGesture();
     this.future.push(this.capture());
-    this.apply(prev);
+    this.apply(this.keepPerformance(prev));
   }
 
   redo(): void {
@@ -245,7 +251,14 @@ export class Store {
     if (!next) return;
     this.endGesture();
     this.past.push(this.capture());
-    this.apply(next);
+    this.apply(this.keepPerformance(next));
+  }
+
+  /** A snapshot with the scale and chord keys as they are now (they aren't undone). */
+  private keepPerformance(snap: Snapshot): Snapshot {
+    const values = snap.values.slice();
+    for (const i of PERFORMANCE) values[i] = this.values[i];
+    return { ...snap, values };
   }
 
   private capture(): Snapshot {

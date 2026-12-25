@@ -13,6 +13,9 @@ export const P = {
   transpose: pi('voice.transpose'),
   tune: pi('voice.tune'),
   drift: pi('voice.drift'),
+  keyRoot: pi('key.root'),
+  keyScale: pi('key.scale'),
+  keyChord: pi('key.chord'),
   tempo: pi('global.tempo'),
   osc: range(OSC_COUNT).map((o) => ({
     on: pi(`osc${o}.on`),

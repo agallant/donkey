@@ -2,6 +2,7 @@
 // Shared by the audio worklet (which reads values by index) and the UI (which builds controls
 // from these definitions), so the two can't drift apart.
 
+import { CHORD_NAMES, KEY_NAMES, SCALE_NAMES } from './keys';
 import { PATTERN_NAMES } from './patterns';
 
 export type ParamKind = 'lin' | 'exp' | 'pow' | 'int' | 'choice' | 'bool';
@@ -343,6 +344,10 @@ function buildParams(): ParamDef[] {
   out.push(p('voice.transpose', 'Transpose', 'int', -24, 24, 0, { unit: 'st', bipolar: true }));
   out.push(p('voice.tune', 'Fine Tune', 'lin', -100, 100, 0, { unit: 'ct', bipolar: true }));
   out.push(p('voice.drift', 'Drift', 'lin', 0, 1, 0.1));
+  // Scale and chord keys (keys.ts): how you play rather than the sound, so presets leave them alone.
+  out.push(choice('key.root', 'Key', KEY_NAMES, 0));
+  out.push(choice('key.scale', 'Scale', SCALE_NAMES, 0));
+  out.push(choice('key.chord', 'Chord', CHORD_NAMES, 0));
   out.push(p('global.tempo', 'Tempo', 'int', 40, 240, 120, { unit: 'bpm' }));
 
   for (let o = 1; o <= OSC_COUNT; o++) {
@@ -532,6 +537,8 @@ function buildParams(): ParamDef[] {
 }
 
 export const PARAMS: readonly ParamDef[] = buildParams();
+/** Settings for how you play, kept when a preset is loaded and not saved in presets. */
+export const PERFORMANCE_PARAMS: readonly string[] = ['key.root', 'key.scale', 'key.chord'];
 export const PARAM_COUNT = PARAMS.length;
 const INDEX = new Map(PARAMS.map((d, i) => [d.id, i]));
 

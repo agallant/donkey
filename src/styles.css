@@ -955,6 +955,22 @@ a.btn {
   white-space: nowrap;
 }
 
+.perform-bar .scale-btn {
+  flex-shrink: 0;
+  max-width: 11em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scale-btn .scale-short {
+  display: none;
+}
+
+.perform-bar .scale-btn.is-on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .perform-bar .btn-icon {
   font-size: 22px;
 }
@@ -1063,6 +1079,32 @@ a.btn {
 
 .key.black.down {
   background: linear-gradient(#b87a22, #8c5a12);
+}
+
+/* Scale keys: keys outside the scale are shaded (they play the scale note below). */
+.key.white.off-scale:not(.down) {
+  background: linear-gradient(#bcb9b2, #a19e97);
+}
+
+.key.black.off-scale:not(.down) {
+  background: linear-gradient(#5d5e66, #4a4b52);
+}
+
+.key.root::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.key.black.root::after {
+  bottom: 8px;
 }
 
 .key-name {
@@ -1355,6 +1397,23 @@ a.btn {
   .perform-bar .btn:not(.btn-icon),
   .perform-bar .toggle {
     padding: 0 9px;
+  }
+  /* The keys name their Cs ("C3"), so the octave needn't be shown twice; screen readers still
+     hear it. That leaves room for the Scale button, which says just "Key" here. */
+  .perform-bar .oct-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-width: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .perform-bar .scale-btn .scale-full {
+    display: none;
+  }
+  .perform-bar .scale-btn .scale-short {
+    display: inline;
   }
 }
 

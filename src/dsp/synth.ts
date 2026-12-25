@@ -6,6 +6,7 @@ import { Allocator, type AllocHost } from './alloc';
 import { Arp, ArpMode, type ArpOutput, type ArpSettings } from './arp';
 import type { PlayedNote } from './midifile';
 import { D, P } from './layout';
+import { MAX_CHORD, keyNotes } from './keys';
 import { Lfo } from './lfo';
 import {
   ARP_MODES,
@@ -32,6 +33,12 @@ import { KEYS, tuningTable } from './tuning';
 import { sineTable } from './wavetables';
 
 const OUTPUT_GAIN = 0.35;
+
+/** Is `m` among the first `n` of `xs`? */
+function has(xs: readonly number[], n: number, m: number): boolean {
+  for (let i = 0; i < n; i++) if (xs[i] === m) return true;
+  return false;
+}
 
 export class Synth implements AllocHost {
   readonly params: Float32Array = defaultValues();
@@ -249,12 +256,56 @@ export class Synth implements AllocHost {
 
   // ---- Note input -------------------------------------------------------------------------
 
+  // Scale and chord keys (keys.ts): a key can play other notes than its own. What each held key
+  // plays is kept from when it was pressed, so changing the scale or chord while keys are down
+  // can't leave a note stuck, and a note two held keys play lasts until both are let go.
+  /** How many notes each held key plays (channel * 128 + note); 0 when it isn't held. */
+  private readonly keyCount = new Uint8Array(17 * 128);
+  /** The notes each held key plays, MAX_CHORD to a key. */
+  private readonly keyPlays = new Uint8Array(17 * 128 * MAX_CHORD);
+  /** How many held keys play each note (channel * 128 + note). */
+  private readonly noteRefs = new Uint8Array(17 * 128);
+  private readonly chordScratch: number[] = new Array<number>(MAX_CHORD).fill(0);
+
   /** `channel` is the MIDI channel (1–16); 0 means it didn't come from MIDI and matches every part. */
   noteOn(note: number, velocity: number, channel = 0): void {
     if (velocity <= 0) {
       this.noteOff(note, channel);
       return;
     }
+    if (!(note >= 0 && note <= 127 && channel >= 0 && channel <= 16)) return this.keyOn(note, velocity, channel);
+    const k = channel * 128 + note;
+    const p = this.params;
+    const out = this.chordScratch;
+    const n = keyNotes(note, p[P.keyRoot], p[P.keyScale], p[P.keyChord], out);
+    // Pressed again without being let go: what it played before, and doesn't now, ends.
+    for (let i = 0; i < this.keyCount[k]; i++) {
+      const m = this.keyPlays[k * MAX_CHORD + i];
+      if (this.noteRefs[channel * 128 + m] > 0 && --this.noteRefs[channel * 128 + m] === 0 && !has(out, n, m)) this.keyOff(m, channel);
+    }
+    this.keyCount[k] = n;
+    for (let i = 0; i < n; i++) {
+      this.keyPlays[k * MAX_CHORD + i] = out[i];
+      this.noteRefs[channel * 128 + out[i]]++;
+      this.keyOn(out[i], velocity, channel);
+    }
+  }
+
+  /** `channel` is the one the note-on came in on (0 for keys that didn't come from MIDI). */
+  noteOff(note: number, channel = 0): void {
+    if (!(note >= 0 && note <= 127 && channel >= 0 && channel <= 16)) return this.keyOff(note, channel);
+    const k = channel * 128 + note;
+    const n = this.keyCount[k];
+    // A key that isn't held (it was let go by a panic, say) is passed on as it is.
+    if (n === 0) return this.keyOff(note, channel);
+    this.keyCount[k] = 0;
+    for (let i = 0; i < n; i++) {
+      const m = this.keyPlays[k * MAX_CHORD + i];
+      if (this.noteRefs[channel * 128 + m] > 0 && --this.noteRefs[channel * 128 + m] === 0) this.keyOff(m, channel);
+    }
+  }
+
+  private keyOn(note: number, velocity: number, channel: number): void {
     this.sustained.delete(channel * 128 + note);
     this.keyExpr.delete(channel * 128 + note); // a fresh press starts without the last one's expression
     // Keys go to each arp whose parts accept them (a key no arpeggiated part takes would only
@@ -302,8 +353,7 @@ export class Synth implements AllocHost {
     return mask;
   }
 
-  /** `channel` is the one the note-on came in on (0 for keys that didn't come from MIDI). */
-  noteOff(note: number, channel = 0): void {
+  private keyOff(note: number, channel: number): void {
     if (this.sustain) {
       this.sustained.add(channel * 128 + note);
       return;
@@ -359,6 +409,8 @@ export class Synth implements AllocHost {
   }
 
   allNotesOff(hard = false): void {
+    this.keyCount.fill(0);
+    this.noteRefs.fill(0);
     this.arp.clear(this.arpOut);
     for (let q = 0; q < PART_COUNT; q++) this.partArps[q].clear(this.partArpOut[q]);
     this.sustained.clear();
@@ -402,6 +454,14 @@ export class Synth implements AllocHost {
   expression(kind: 'bend' | 'pressure' | 'slide', channel: number, value: number, note = -1): void {
     if (!(channel >= 1 && channel <= 16) || !Number.isFinite(value)) return;
     const v = kind === 'bend' ? Math.max(-96, Math.min(96, value)) : Math.max(0, Math.min(1, value));
+    // A key's own expression goes to every note it plays (scale and chord keys).
+    const k = channel * 128 + note;
+    const n = note >= 0 && note <= 127 ? this.keyCount[k] : 0;
+    if (n === 0) this.express(kind, channel, v, note);
+    for (let i = 0; i < n; i++) this.express(kind, channel, v, this.keyPlays[k * MAX_CHORD + i]);
+  }
+
+  private express(kind: 'bend' | 'pressure' | 'slide', channel: number, v: number, note: number): void {
     if (note < 0) {
       this.chanExpr[channel][kind] = v;
       // A channel-wide value replaces the per-note ones on its channel (they drive the same value).
