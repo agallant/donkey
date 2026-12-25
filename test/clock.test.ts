@@ -141,6 +141,17 @@ describe('arpeggiator on a clock', () => {
     expect(on.some((b) => b > 0.27 && b < 0.4)).toBe(false); // no stray repeat after it
   });
 
+  it('keeps a four-repeat step to its beat when the tempo rises after its start', () => {
+    // 0.25-beat steps, the first ratcheted 4 times; 120 BPM for 1000 samples, then 300.
+    const ratchet = new Array(16).fill(1);
+    ratchet[0] = 4;
+    const b0 = (1000 / SR) * 2;
+    const clock = (t: number) => (t < 1000 ? { tempo: 120, beat: (t / SR) * 2 } : { tempo: 300, beat: b0 + ((t - 1000) / SR) * 5 });
+    const on = onsetsOn(settings({ stepRatchet: ratchet }), 0.2, clock);
+    // Repeats at 1/16-beat spacing, then the next step at 0.25 (not 0.406).
+    expect(on.slice(0, 5).map((b) => Math.round(b * 1000) / 1000)).toEqual([0, 0.063, 0.125, 0.188, 0.25]);
+  });
+
   it('joins a clock that starts while notes are already playing', () => {
     // Running free for 0.1 s, then a clock starts at beat 0.1.
     const start = 0.1 * SR;
