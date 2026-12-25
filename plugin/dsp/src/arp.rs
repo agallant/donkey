@@ -154,6 +154,8 @@ pub struct Arp {
     repeat_beats: f64,
     /// On a clock: where it should be at the next span if it runs on (-1 for none), to spot jumps.
     expect: f64,
+    /// On a clock, the beat the sounding gate ends on (-1 for none), so the gate follows the clock's tempo.
+    off_beat: f64,
     /// The first pattern (a chain's first slot) is already loaded for the first step.
     primed: bool,
     cache: Option<(usize, usize)>,
@@ -182,6 +184,7 @@ impl Default for Arp {
             target: -1.0,
             repeat_beats: 0.0,
             expect: -1.0,
+            off_beat: -1.0,
             primed: false,
             cache: None,
             seq: Vec::with_capacity(256),
@@ -333,6 +336,7 @@ impl Arp {
         if !synced {
             self.target = -1.0;
             self.expect = -1.0;
+            self.off_beat = -1.0;
         } else {
             // A clock that has just started (or joined notes already playing), or one that has jumped
             // (more than a few clock corrections would move it): the next step is the next on its grid.
@@ -343,6 +347,10 @@ impl Arp {
             // Count down to the next step (or ratchet repeat) from where the clock is now, so it follows
             // the clock's tempo.
             self.to_next = ((self.target - self.repeats as f64 * self.repeat_beats - grid) / bps).max(0.0);
+            // And the sounding gate to its beat, so it stays the same share of the step.
+            if self.to_off >= 0.0 && self.off_beat >= 0.0 {
+                self.to_off = ((self.off_beat - grid) / bps).max(0.0);
+            }
             if self.to_off >= self.to_next {
                 self.to_off = (self.to_next - 1.0).max(0.0);
             }
@@ -397,6 +405,7 @@ impl Arp {
                 if self.to_off >= self.to_next {
                     self.to_off = (self.to_next - 1.0).max(0.0);
                 }
+                self.off_beat = if synced && self.to_off >= 0.0 { grid + (n - left + self.to_off) * bps } else { -1.0 };
                 continue;
             }
             if self.pos % s.steps.max(1) == 0 {
@@ -428,6 +437,7 @@ impl Arp {
             self.repeat_gate = gate;
             self.to_next = slice;
             self.to_off = if fired && self.tied { -1.0 } else { (slice - 1.0).min(MIN_GATE.max(slice * gate - 1.0)) };
+            self.off_beat = if synced && self.to_off >= 0.0 { grid + (n - left + self.to_off) * bps } else { -1.0 };
         }
     }
 
@@ -438,6 +448,8 @@ impl Arp {
         self.target = if late > GRID_GRACE * s.beats { grid_boundary(grid, s.beats, s.swing, 1e-9) } else { grid };
         self.repeats = 0;
         self.repeat_beats = 0.0;
+        // A gate sounding across a jump keeps its own length.
+        self.off_beat = -1.0;
     }
 
     /// Releases the sounding notes, except those in `self.keep`.

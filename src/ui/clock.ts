@@ -124,7 +124,10 @@ export class ClockFollower {
 
   /** Call now and then: notices a clock that has gone quiet. */
   check(): void {
-    if (this.bpm !== null && this.last >= 0 && this.now() - Math.max(this.last, this.woke) > LOST_MS) {
+    // Timed from the last tick or Start/Continue, whichever came later: a Start with no ticks after
+    // it runs out too, even before the follower has found a tempo.
+    const since = Math.max(this.last, this.woke);
+    if ((this.bpm !== null || this.running) && since >= 0 && this.now() - since > LOST_MS) {
       this.bpm = null;
       this.running = false;
       this.gaps = [];

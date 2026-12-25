@@ -108,6 +108,8 @@ export class Arp {
   /** Repeats still to come in the current step (ratchets), and what they replay. */
   private repeats = 0;
   private repeatLen = 0;
+  /** On a clock, the beat the sounding gate ends on (-1 for none), so the gate follows the clock's tempo. */
+  private offBeat = -1;
   private repeatGate = 0;
   private repeatNotes: Held[] = [];
   /** Notes held through the step boundary by a tie. */
@@ -234,6 +236,7 @@ export class Arp {
     if (!synced) {
       this.target = -1;
       this.expect = -1;
+      this.offBeat = -1;
     } else {
       // A clock that has just started (or joined notes already playing), or one that has jumped
       // (more than a few clock corrections would move it): the next step is the next on its grid.
@@ -242,6 +245,8 @@ export class Arp {
       // Count down to the next step (or ratchet repeat) from where the clock is now, so it follows
       // the clock's tempo.
       this.toNext = Math.max(0, (this.target - this.repeats * this.repeatBeats - grid) / bps);
+      // And the sounding gate to its beat, so it stays the same share of the step.
+      if (this.toOff >= 0 && this.offBeat >= 0) this.toOff = Math.max(0, (this.offBeat - grid) / bps);
       if (this.toOff >= this.toNext) this.toOff = Math.max(0, this.toNext - 1);
       this.expect = grid + n * bps;
     }
@@ -282,6 +287,7 @@ export class Arp {
             ? -1
             : Math.min(len - 1, Math.max(MIN_GATE, len * this.repeatGate - 1));
         if (this.toOff >= this.toNext) this.toOff = Math.max(0, this.toNext - 1);
+        this.offBeat = synced && this.toOff >= 0 ? grid + (n - left + this.toOff) * bps : -1;
         continue;
       }
       if (this.pos % Math.max(1, s.steps) === 0) {
@@ -312,6 +318,7 @@ export class Arp {
       this.toNext = slice;
       // A tied step keeps sounding until the next step decides what to do with it.
       this.toOff = fired && this.tied ? -1 : Math.min(slice - 1, Math.max(MIN_GATE, slice * gate - 1));
+      this.offBeat = synced && this.toOff >= 0 ? grid + (n - left + this.toOff) * bps : -1;
     }
   }
 
@@ -324,6 +331,8 @@ export class Arp {
     this.target = late > GRID_GRACE * s.beats ? gridBoundary(grid, s.beats, s.swing, 1e-9) : grid;
     this.repeats = 0;
     this.repeatBeats = 0;
+    // A gate sounding across a jump keeps its own length.
+    this.offBeat = -1;
   }
 
   /** Releases the sounding notes, except any the next step keeps going because of a tie. */
