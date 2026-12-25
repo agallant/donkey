@@ -87,6 +87,12 @@ the app's About screen)
   Controls that already have a job can't be learned: mod wheel (CC1), sustain (CC64), slide
   (CC74), bank select and RPN data (CC0, 6, 32, 38, 98–101), channel-mode messages (CC120 and
   up), and whichever CC is set as Aux. Moving one of those while learning leaves the knob waiting.
+- **Scale and chord keys**: the *Scale* button in the keyboard bar (*Key* on narrow phones, and
+  the Play tab's Voice panel) locks the keys to a key and scale (major, minor, the modes, harmonic
+  minor, pentatonics, blues), so there are no wrong notes: shaded keys play the scale note below.
+  A chord (octave, fifth, triad, seventh, sus 2, sus 4, ninth) plays from one finger and fits the
+  scale; the arpeggiator runs through it. It's applied in the sound engine, so a MIDI keyboard
+  and, in the plugin, your DAW's notes follow it too. It stays as it is when you change presets.
 - **A quick tour** on the first visit: six cards pointing at the keys, the presets, the dice, the
   sections and the menu. Skip it any time; *Take the tour* in the menu (☰) starts it again.
 

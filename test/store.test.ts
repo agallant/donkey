@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CHORD_NAMES, SCALE_NAMES } from '../src/dsp/keys';
 import { pi } from '../src/dsp/params';
+import type { Patch } from '../src/presets/patch';
 import { FACTORY } from '../src/presets/factory';
 import { Store } from '../src/ui/store';
 
@@ -134,5 +136,60 @@ describe('Store inside the plugin', () => {
     const patch = { ...FACTORY[0], tables: { osc1: 'stale' } };
     s.adopt(patch, s.values, ['fresh', '', '', '']);
     expect(s.userTables).toEqual(['fresh', '', '', '']);
+  });
+});
+
+describe('Store scale and chord keys', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('keeps them through preset loads and undo, without marking the preset edited', () => {
+    vi.useFakeTimers();
+    const s = new Store();
+    s.load(FACTORY[1]);
+    s.setId('key.scale', 2);
+    s.setId('key.chord', 3);
+    expect(s.dirty).toBe(false);
+    expect(s.canUndo).toBe(true); // only the preset load
+    s.load(FACTORY[2]);
+    expect(s.get('key.scale')).toBe(2);
+    expect(s.get('key.chord')).toBe(3);
+    s.undo();
+    expect(s.name).toBe(FACTORY[1].name);
+    expect(s.get('key.scale')).toBe(2);
+    s.setId('key.scale', 0);
+    s.redo();
+    expect(s.name).toBe(FACTORY[2].name);
+    expect(s.get('key.scale')).toBe(0);
+    expect(s.get('key.chord')).toBe(3);
+  });
+
+  it('leaves them out of presets, files and links, but reopens the session with them', () => {
+    vi.useFakeTimers();
+    const s = new Store();
+    s.setId('key.root', 2);
+    s.setId('key.scale', 2);
+    s.setId('key.chord', 3);
+    const patch = s.snapshot();
+    expect(Object.keys(patch.values).filter((k) => k.startsWith('key.'))).toEqual([]);
+    // The session's own save (what reopens the app as it was) keeps them.
+    let saved: Patch | null = null;
+    s.onSave((state) => (saved = state));
+    s.setId('key.chord', 4);
+    vi.advanceTimersByTime(1000);
+    expect(saved!.values).toMatchObject({ 'key.root': 'D', 'key.scale': SCALE_NAMES[2], 'key.chord': CHORD_NAMES[4] });
+    // And a new session opens with them (Node has no localStorage: a stand-in for this test).
+    const kept = new Map<string, string>();
+    const local = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) };
+    vi.stubGlobal('localStorage', local);
+    try {
+      s.setId('key.chord', 3);
+      vi.advanceTimersByTime(1000);
+      const reopened = new Store();
+      expect(reopened.get('key.root')).toBe(2);
+      expect(reopened.get('key.scale')).toBe(2);
+      expect(reopened.get('key.chord')).toBe(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

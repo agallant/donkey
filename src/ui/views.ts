@@ -24,6 +24,7 @@ import { harmonicBars } from './additive';
 import { partsPanel } from './parts';
 import { chainPanel } from './patterns';
 import { stepsEditor } from './steps';
+import { keysRow } from './scalekeys';
 import type { Store } from './store';
 
 /** One-tap FM starting points (ratio, index and feedback together). */
@@ -475,6 +476,7 @@ export function playView(store: Store, xyPads: HTMLElement, openPatterns: () => 
         row(select(store, 'voice.mode', { group: g })),
         row(knob(store, 'voice.count', { group: g }), knob(store, 'voice.glide', { group: g }), knob(store, 'voice.bend', { group: g }), knob(store, 'voice.drift', { group: g })),
         row(knob(store, 'voice.transpose', { group: g }), knob(store, 'voice.tune', { group: g }), knob(store, 'global.tempo', { group: g }), tapTempo(store)),
+        keysRow(store, g),
       ),
     ),
   );

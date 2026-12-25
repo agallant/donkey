@@ -211,6 +211,21 @@ add('microtuning', ms(400), values({}), [
   { at: ms(200), t: 'tuning', pitches: null },
   ...chord([60, 64], ms(200), ms(100)),
 ]);
+// Scale and chord keys: chords that fit the scale, a key pressed twice, a shared note held by
+// two keys, the chord changing while keys are down, per-note expression and an arpeggiated chord.
+add('scale and chord keys', ms(900), values({ 'key.root': 2, 'key.scale': 1, 'key.chord': 4 }), [
+  ...chord([62, 63], 0, ms(200)),
+  { at: ms(250), t: 'on', note: 64, vel: 0.7, ch: 3 },
+  { at: ms(300), t: 'expr', k: 1, ch: 3, v: 0.8, note: 64 },
+  { at: ms(320), t: 'param', id: 'key.chord', v: 3 },
+  { at: ms(340), t: 'param', id: 'key.scale', v: 9 },
+  { at: ms(360), t: 'on', note: 64, vel: 0.5, ch: 3 },
+  { at: ms(450), t: 'off', note: 64, ch: 3 },
+  { at: ms(500), t: 'sustain', on: true },
+  ...chord([0, 1, 127], ms(500), ms(100)),
+  { at: ms(700), t: 'sustain', on: false },
+]);
+add('arpeggiated chord keys', ms(900), values({ 'key.scale': 2, 'key.chord': 7, 'arp.mode': 3, 'arp.rate': 12, 'global.tempo': 160 }), chord([57], 0, ms(700)));
 // Arpeggiator: every mode, with the step pattern's extras.
 const steps: Record<string, number> = { 'arp.steps': 6, 'arp.s2.on': 0, 'arp.s3.tr': 12, 'arp.s4.rat': 3, 'arp.s5.tie': 1, 'arp.s6.prob': 0.5, 'arp.s6.vel': 0.4, 'arp.s1.gate': 0.5 };
 for (let mode = 1; mode <= 7; mode++) {

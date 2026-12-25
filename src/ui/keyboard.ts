@@ -2,6 +2,7 @@
 // strike a key at sets velocity; sliding up after striking adds pressure), pitch bend and mod
 // wheels, octave shift and a hold (sustain) button. Also the XY pads.
 
+import { inScale } from '../dsp/keys';
 import { h } from './dom';
 
 export interface NoteSink {
@@ -54,6 +55,23 @@ export class Keyboard {
     this.layout(true);
   }
 
+  private root = 0;
+  private scale = 0;
+
+  /** Shades keys outside the scale (they play the scale note below) and marks the key's root. */
+  setScale(root: number, scale: number): void {
+    this.root = root;
+    this.scale = scale;
+    this.shade();
+  }
+
+  private shade(): void {
+    for (const [note, el] of this.keyEls) {
+      el.classList.toggle('off-scale', !inScale(note, this.root, this.scale));
+      el.classList.toggle('root', this.scale > 0 && (note - this.root) % 12 === 0);
+    }
+  }
+
   /** Lights a key from any source (MIDI, computer keyboard, touch). */
   light(note: number, on: boolean): void {
     const n = (this.lit.get(note) ?? 0) + (on ? 1 : -1);
@@ -88,6 +106,7 @@ export class Keyboard {
       this.keys.append(k);
     }
     for (const [note] of this.lit) this.keyEls.get(note)?.classList.add('down');
+    this.shade();
   }
 
   private whiteNote(i: number): number {

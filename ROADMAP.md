@@ -17,5 +17,18 @@ updated as they merge.
    of it, with position, grain size and spray. In both the web and plugin sound engines.
 6. **A short guided tour on first launch** *(Done.)*: oscillators, filter, mod matrix and saving a preset,
    skippable and available again from the menu.
-7. **Presets shared between the app and the plugin** *(This PR.)*: the same files and an easy way to move
+7. **Presets shared between the app and the plugin** *(Done.)*: the same files and an easy way to move
    sounds from the browser into the DAW plugin and back.
+8. **Scale and chord keys.** *(This PR.)* Lock the keys to a key and scale so there are no wrong
+   notes, and play a chord that fits the scale from one finger. In the sound engine, so a MIDI
+   keyboard and a DAW's notes follow it too.
+9. **Sync to other gear (MIDI clock).** The arpeggiator and sequencer follow the tempo of a drum
+   machine, DAW or another app, and can send it.
+10. **Bounce a pattern to WAV.** Render a pattern or chain into a seamless loop in a second or two,
+    instead of recording it live.
+11. **Drawable modulation shapes.** Draw your own LFO or envelope shape, step by step or as a
+    curve, in both the web and plugin sound engines.
+12. **Morph between two presets.** One slider (and a mod target) blends every setting from one
+    sound to another.
+13. **One sound engine for the app and the plugin.** The plugin's Rust engine compiled to
+    WebAssembly for the browser too, so each sound feature is written once.
