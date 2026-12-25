@@ -111,6 +111,35 @@ describe('scale and chord keys', () => {
     expect([...heard].sort((a, b) => a - b)).toEqual([48, 52, 55]);
   });
 
+  it('records a pattern as the keys play live: snapped and as chords', () => {
+    const s = makeSynth({ 'key.scale': S('Major'), 'key.chord': C('Triad'), 'arp.mode': 1, 'global.tempo': 240, 'arp.rate': 12 });
+    const steps = s.recordArpSteps([49], 1);
+    let r = steps.next();
+    while (!r.done) r = steps.next();
+    // C♯ snaps down to C, which plays C–E–G.
+    expect([...new Set(r.value.map((n) => n.note))].sort((a, b) => a - b)).toEqual([48, 52, 55]);
+    // Only what the arpeggiator's part takes, as live: a part over C–D plays just the C.
+    const narrow = makeSynth({ 'key.scale': S('Major'), 'key.chord': C('Triad'), 'arp.mode': 1, 'global.tempo': 240, 'arp.rate': 12, 'part1.lo': 48, 'part1.hi': 50 });
+    const steps2 = narrow.recordArpSteps([48], 1);
+    let r2 = steps2.next();
+    while (!r2.done) r2 = steps2.next();
+    expect([...new Set(r2.value.map((n) => n.note))]).toEqual([48]);
+    // On the arp's grid: a step every 1/16 at 240 bpm (62.5 ms), each ending before the next.
+    const starts = r2.value.map((n) => n.start);
+    expect(starts[0]).toBe(0);
+    for (let i = 1; i < starts.length; i++) expect(starts[i] - starts[i - 1]).toBeCloseTo(0.0625, 3);
+    for (const n of r2.value) expect(n.end).toBeGreaterThan(n.start);
+  });
+
+  it('leaves out of a recording an arp step transposed outside the part’s range', () => {
+    // An octave pattern climbs 48 → 60; a part over C–D takes only the 48.
+    const s = makeSynth({ 'arp.mode': 1, 'arp.octaves': 2, 'global.tempo': 240, 'arp.rate': 12, 'part1.lo': 48, 'part1.hi': 50 });
+    const steps = s.recordArpSteps([48], 1);
+    let r = steps.next();
+    while (!r.done) r = steps.next();
+    expect([...new Set(r.value.map((n) => n.note))]).toEqual([48]);
+  });
+
   it('sends a key’s own expression to each note it plays', () => {
     const s = makeSynth({ 'key.chord': C('Fifth') });
     s.noteOn(60, 0.8, 2);
@@ -127,6 +156,17 @@ describe('scale and chord keys', () => {
     s.setParam(pi('key.chord'), 0);
     s.noteOn(60, 0.8);
     s.noteOff(60);
+    expect(sounding(s)).toEqual([]);
+  });
+
+  it('leaves a newer key’s note when a key from before a panic is let go', () => {
+    const s = makeSynth({ 'key.scale': 1 }); // C major: C# plays C
+    s.noteOn(60, 0.8);
+    s.allNotesOff(true);
+    s.noteOn(61, 0.8);
+    s.noteOff(60);
+    expect(sounding(s)).toEqual([60]);
+    s.noteOff(61);
     expect(sounding(s)).toEqual([]);
   });
 });
