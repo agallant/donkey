@@ -462,6 +462,14 @@ impl Synth {
         }
     }
 
+    /// Brings the blend up to date now rather than at the next block (`morph` then says where it
+    /// will play), as a new engine does before anything has rendered.
+    pub fn refresh_morph(&mut self) {
+        if self.morph_on || self.morph_dirty {
+            self.update_morph();
+        }
+    }
+
     /// What Morph By adds to the Morph knob.
     fn morph_control(&self) -> f64 {
         match self.base[P.morph_src] as usize {
