@@ -33,7 +33,10 @@ function seeded(seed: number) {
   };
 }
 
-type Either = Pick<Synth, 'setTable' | 'setSample' | 'setAll' | 'noteOn' | 'noteOff' | 'setMorph' | 'process'>;
+type Either = Pick<
+  Synth,
+  'setTable' | 'setSample' | 'setAll' | 'noteOn' | 'noteOff' | 'setMorph' | 'process' | 'bend' | 'modWheel' | 'pressure' | 'aux'
+>;
 
 function load(s: Either, v: ArrayLike<number>, tables: string[]): void {
   builtins.forEach((t, i) => s.setTable(i, t));
@@ -45,7 +48,10 @@ function load(s: Either, v: ArrayLike<number>, tables: string[]): void {
   }
 }
 
-/** A chord held for 0.2 s and let go, 0.3 s in all: [left, right, dry left, dry right]. */
+/**
+ * A chord held for 0.2 s, with bend, mod wheel, pressure and Aux moved halfway, and let go;
+ * 0.3 s in all: [left, right, dry left, dry right].
+ */
 function play(s: Either, values: Float32Array, tables: string[], morph: Float32Array | null): Float32Array[] {
   s.setAll(values);
   load(s, values, tables);
@@ -55,6 +61,13 @@ function play(s: Either, values: Float32Array, tables: string[], morph: Float32A
   const bufs = [0, 1, 2, 3].map(() => new Float32Array(Q));
   for (let f = 0; f < frames; f += Q) {
     if (f === 0) [48, 55, 64].forEach((n) => s.noteOn(n, 0.8, 0));
+    if (f === Math.round((0.1 * SR) / Q) * Q) {
+      // The controllers move while the chord holds: whatever they modulate is compared too.
+      s.bend = 0.3;
+      s.modWheel = 0.6;
+      s.pressure = 0.4;
+      s.aux = 0.5;
+    }
     if (f === Math.round((0.2 * SR) / Q) * Q) [48, 55, 64].forEach((n) => s.noteOff(n, 0));
     s.process(bufs[0], bufs[1], Q, bufs[2], bufs[3]);
     out.forEach((o, c) => o.set(bufs[c], f));

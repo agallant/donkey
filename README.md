@@ -175,8 +175,11 @@ npm run build      # static site in dist/
   `rustup target add wasm32-unknown-unknown`). Control-rate modulation runs every 32 samples,
   audio sample-accurately. The TypeScript engine in `src/dsp/` is the reference the Rust one is
   tested against sample by sample, and what plays in a browser that can't run WebAssembly; About
-  shows which one is playing. After a sound change, redo the WebAssembly build:
-  `test/wasm.test.ts` fails while it's out of date.
+  shows which one is playing. If the engine can't be fetched within a few seconds, sound starts
+  on the TypeScript engine. After any sound change, redo the WebAssembly build:
+  `test/wasm.test.ts` compares the committed build with the TypeScript engine on every factory
+  preset, with bend, mod wheel, pressure and Aux moving, so it catches most stale builds, but
+  not a change those presets and controllers never reach.
 - **Wavetables and reverb impulse responses** are computed in a Web Worker
   (`src/audio/compute.worker.ts`) so the UI never stalls. Each table is stored at 10 mip levels
   so high notes don't alias.

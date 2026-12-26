@@ -31,4 +31,6 @@ updated as they merge.
 12. **Morph between two presets.** *(Done.)* One slider (and a mod target) blends every setting from one
     sound to another.
 13. **One sound engine for the app and the plugin.** *(This PR.)* The plugin's Rust engine compiled to
-    WebAssembly for the browser too, so each sound feature is written once.
+    WebAssembly for the browser too, so the app and the plugin play the same code. The TypeScript
+    engine stays, as the reference the Rust one is tested against and the fallback for browsers
+    without WebAssembly, so a sound change is still made in both until it's retired.

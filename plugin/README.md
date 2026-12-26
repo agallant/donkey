@@ -121,5 +121,6 @@ floats, so the two can be compared sample by sample:
 
 A change to the TypeScript engine needs the same change in `dsp`, or the golden tests fail.
 The web app plays `dsp` too, compiled to WebAssembly by `wasm` (`npm run engine:wasm`, which
-writes `src/audio/donkey.wasm`); `test/wasm.test.ts` plays every factory preset through that
-build and the TypeScript engine and fails until the build is redone.
+writes `src/audio/donkey.wasm`). Redo that build after any change to `dsp`: `test/wasm.test.ts`
+plays every factory preset through it and through the TypeScript engine, with the controllers
+moving, which catches most stale builds but not every one.
