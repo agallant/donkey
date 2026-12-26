@@ -26,9 +26,9 @@ updated as they merge.
    machine, DAW or another app, and can send it.
 10. **Bounce a pattern to WAV.** *(Done.)* Render a pattern or chain into a seamless loop in a second or two,
     instead of recording it live.
-11. **Drawable modulation shapes.** *(This PR.)* Draw your own LFO or envelope shape, step by step or as a
+11. **Drawable modulation shapes.** *(Done.)* Draw your own LFO or envelope shape, step by step or as a
     curve, in both the web and plugin sound engines.
-12. **Morph between two presets.** One slider (and a mod target) blends every setting from one
+12. **Morph between two presets.** *(This PR.)* One slider (and a mod target) blends every setting from one
     sound to another.
 13. **One sound engine for the app and the plugin.** The plugin's Rust engine compiled to
     WebAssembly for the browser too, so each sound feature is written once.

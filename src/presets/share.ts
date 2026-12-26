@@ -60,6 +60,7 @@ function sharedFields(patch: Patch): Patch {
   if (patch.tags?.length) p.tags = patch.tags;
   if (patch.macros?.some(Boolean)) p.macros = patch.macros;
   if (patch.tables && Object.keys(patch.tables).length) p.tables = patch.tables;
+  if (patch.morph) p.morph = patch.morph;
   return p;
 }
 

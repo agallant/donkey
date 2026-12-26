@@ -4,7 +4,7 @@
 // end are laid back over the start, as they'd sound with the loop going round.
 
 import { decodeSample, isSample } from '../dsp/grains';
-import { CLASSIC_INDEX, CUSTOM_TABLE, OSC_COUNT, OSC_TYPE, additiveIndex, pi, syncBeats, userIndex } from '../dsp/params';
+import { CLASSIC_INDEX, CUSTOM_TABLE, OSC_COUNT, OSC_TYPE, additiveIndex, morphBlend, pi, syncBeats, userIndex } from '../dsp/params';
 import { Synth } from '../dsp/synth';
 import { additiveSpec } from '../dsp/wavetables';
 import type { Compute } from './engine';
@@ -146,11 +146,35 @@ export async function bounce(
   progress: (f: number) => void = () => undefined,
   cancelled: () => boolean = () => false,
   sampleRate = 48000,
+  morph: ArrayLike<number> | null = null,
 ): Promise<ArrayBuffer | null> {
   const synth = new Synth(sampleRate);
   await loadSynth(synth, values, userTables, compute);
   if (tuning) synth.setTuning(tuning);
-  const { loop, tail } = bounceLength(values, bars, sampleRate);
+  // What plays: with a morph target, the blend as far in as the synth has it (the Morph knob and
+  // whatever Morph By follows), so the effects, the tail and the additive tables are the blend's.
+  let played: ArrayLike<number> = values;
+  if (morph) {
+    synth.setMorph(morph);
+    played = morphBlend(values, morph, synth.morph);
+    // What its oscillators play from halfway: built-in wavetables, and this sound's own
+    // recordings and custom tables (a target plays those, as it does live).
+    const jobs: Promise<void>[] = [];
+    for (let o = 0; o < OSC_COUNT; o++) {
+      const k = `osc${o + 1}`;
+      const type = morph[pi(`${k}.type`)];
+      const t = morph[pi(`${k}.table`)];
+      const raw = userTables[o] ?? '';
+      if (type === OSC_TYPE.sample && isSample(raw)) synth.setSample(o, decodeSample(raw));
+      else if (type === OSC_TYPE.table && t === CUSTOM_TABLE) {
+        if (raw && !isSample(raw)) jobs.push(compute.user(raw).then((d) => synth.setTable(userIndex(o), d)));
+      } else if (type === OSC_TYPE.table) jobs.push(compute.table(t).then((d) => synth.setTable(t, d)));
+      // An oscillator additive in the blend plays the blended spectrum.
+      if (played[pi(`${k}.type`)] === OSC_TYPE.additive) jobs.push(compute.additive(additiveSpec(played, o)).then((d) => synth.setTable(additiveIndex(o), d)));
+    }
+    await Promise.all(jobs);
+  }
+  const { loop, tail } = bounceLength(played, bars, sampleRate);
   const run = renderSynthSteps(synth, keys, loop, tail);
   let slice = performance.now();
   let r = run.next();
@@ -163,7 +187,7 @@ export async function bounce(
     }
     r = run.next();
   }
-  const [l, rt] = await applyEffects(r.value, values, sampleRate, compute);
+  const [l, rt] = await applyEffects(r.value, played, sampleRate, compute);
   if (cancelled()) return null;
   progress(1);
   return encodeWav([wrapLoop(l, loop)], [wrapLoop(rt, loop)], sampleRate);

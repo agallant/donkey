@@ -25,7 +25,8 @@ export type ToWorklet =
    * An outside clock (MIDI clock): its tempo, which overrides the tempo knob while it's set, and
    * where it is in beats right now while it runs (null for stopped).
    */
-  | { t: 'clock'; bpm: number | null; beat: number | null };
+  | { t: 'clock'; bpm: number | null; beat: number | null }
+  | { t: 'morph'; values: Float32Array | null };
 
 export interface WorkletStats {
   t: 'stats';
@@ -41,6 +42,11 @@ export interface WorkletStats {
   load: number;
   /** The voice limit overload protection imposes, or 0 for none. */
   cap: number;
+  /**
+   * From the plugin: how far into the morph target it plays, with the host's mod wheel and Aux
+   * that Morph By can follow. Absent from older plugins and the app's own engine.
+   */
+  morph?: number;
 }
 
 export type FromWorklet = WorkletStats;

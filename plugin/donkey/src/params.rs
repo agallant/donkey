@@ -233,6 +233,8 @@ pub struct Extra {
     pub guard_off: bool,
     /// Whatever the interface keeps with a project (patch name, macro names, ...), as JSON.
     pub ui: String,
+    /// The sound the patch morphs into (every setting), or None for none.
+    pub morph: Option<Vec<f32>>,
 }
 
 pub struct DonkeyParams {

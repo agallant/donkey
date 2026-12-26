@@ -9,7 +9,7 @@ use crate::generated::{
 };
 use crate::keys::{key_notes, MAX_CHORD};
 use crate::lfo::Lfo;
-use crate::params::{default_values, sanitize, sync_beats, to_norm};
+use crate::params::{default_values, morph_keeps, morph_value, sanitize, sync_beats, to_norm};
 use crate::patterns::PatternData;
 use crate::rng::Rng;
 use crate::tuning::{equal_table, KEYS};
@@ -219,6 +219,18 @@ pub struct Synth {
     /// Scale and chord keys: how many notes each held key plays (channel * 128 + note), 0 when
     /// it isn't held; the notes themselves; and how many held keys play each note.
     key_count: Vec<u8>,
+    /// The sound's own settings, as set (`ctx.params` is what plays: these, blended into the morph target).
+    base: Vec<f32>,
+    /// The morph target's settings (allocated once, so setting one never allocates), and whether
+    /// there is one.
+    morph_to: Vec<f32>,
+    morph_on: bool,
+    /// How far into the target the settings are now (0..1).
+    morph_at: f64,
+    /// Something changed that the blend has to take in.
+    morph_dirty: bool,
+    /// Settings a morph leaves alone (morph_keeps), by index.
+    morph_keep: Vec<bool>,
     key_plays: Vec<[i32; MAX_CHORD]>,
     /// How many notes each key played the last time it was pressed, kept after it's let go (when
     /// `key_count` is 0) while the pedal, a latched arp or a release can still be sounding them:
@@ -276,6 +288,12 @@ impl Synth {
             chain: Chain::default(),
             held: Vec::with_capacity(64),
             key_count: vec![0; 17 * 128],
+            base: default_values(),
+            morph_to: vec![0.0; PARAM_COUNT],
+            morph_on: false,
+            morph_at: 0.0,
+            morph_dirty: false,
+            morph_keep: PARAMS.iter().map(|d| morph_keeps(d.id)).collect(),
             key_plays: vec![[0; MAX_CHORD]; 17 * 128],
             key_played: vec![0; 17 * 128],
             note_refs: vec![0; 17 * 128],
@@ -345,8 +363,27 @@ impl Synth {
 
     pub fn set_param(&mut self, index: usize, value: f64) {
         let Some(def) = PARAMS.get(index) else { return };
-        let v = sanitize(def, value) as f32;
+        let v = sanitize(def, value);
+        self.base[index] = v as f32;
+        if self.morph_on && !self.morph_keep[index] {
+            let b = self.morph_to[index] as f64;
+            self.apply(index, morph_value(def, self.base[index] as f64, b, self.morph_at));
+        } else {
+            self.apply(index, v);
+        }
+        if index == P.morph_amount || index == P.morph_src {
+            self.morph_dirty = true;
+        }
+    }
+
+    /// Puts a setting into what the synth plays, with what changing it does.
+    fn apply(&mut self, index: usize, value: f64) {
+        let def = &PARAMS[index];
+        let v = value as f32;
         let prev = self.ctx.params[index];
+        if prev == v {
+            return;
+        }
         self.ctx.params[index] = v;
         self.ctx.norm[index] = to_norm(def, v as f64) as f32;
         if def.id.starts_with("mod") {
@@ -395,9 +432,72 @@ impl Synth {
         for i in 0..PARAM_COUNT.min(values.len()) {
             let def = &PARAMS[i];
             self.ctx.params[i] = sanitize(def, values[i] as f64) as f32;
+            self.base[i] = self.ctx.params[i];
             self.ctx.norm[i] = to_norm(def, self.ctx.params[i] as f64) as f32;
         }
         self.update_slots();
+        self.morph_dirty = true;
+        self.update_morph();
+    }
+
+    /// The sound to morph into (every setting, as for set_all), or None for none: see setMorph in
+    /// src/dsp/synth.ts.
+    pub fn set_morph(&mut self, values: Option<&[f32]>) {
+        self.morph_on = values.is_some();
+        if let Some(values) = values {
+            for i in 0..PARAM_COUNT {
+                self.morph_to[i] = if i < values.len() { sanitize(&PARAMS[i], values[i] as f64) as f32 } else { self.base[i] };
+            }
+        }
+        self.morph_dirty = true;
+        self.update_morph();
+    }
+
+    /// How far into the morph target the settings are now (0 without one).
+    pub fn morph(&self) -> f64 {
+        if self.morph_on {
+            self.morph_at
+        } else {
+            0.0
+        }
+    }
+
+    /// Brings the blend up to date now rather than at the next block (`morph` then says where it
+    /// will play), as a new engine does before anything has rendered.
+    pub fn refresh_morph(&mut self) {
+        if self.morph_on || self.morph_dirty {
+            self.update_morph();
+        }
+    }
+
+    /// What Morph By adds to the Morph knob.
+    fn morph_control(&self) -> f64 {
+        match self.base[P.morph_src] as usize {
+            1 => self.ctx.mod_wheel,
+            s @ 2..=5 => self.base[P.macros[s - 2]] as f64,
+            6 => self.ctx.xy[0] as f64,
+            7 => self.ctx.xy[1] as f64,
+            8 => self.ctx.aux,
+            _ => 0.0,
+        }
+    }
+
+    /// Blends the settings again if the morph moved or something it blends changed.
+    fn update_morph(&mut self) {
+        let at = if self.morph_on { (self.base[P.morph_amount] as f64 + self.morph_control()).clamp(0.0, 1.0) } else { 0.0 };
+        if at == self.morph_at && !self.morph_dirty {
+            return;
+        }
+        self.morph_at = at;
+        self.morph_dirty = false;
+        for i in 0..PARAM_COUNT {
+            if self.morph_keep[i] {
+                continue;
+            }
+            let a = self.base[i] as f64;
+            let v = if self.morph_on { morph_value(&PARAMS[i], a, self.morph_to[i] as f64, at) } else { a };
+            self.apply(i, v);
+        }
     }
 
     fn update_slots(&mut self) {
@@ -428,6 +528,10 @@ impl Synth {
         if velocity <= 0.0 {
             self.note_off(note, channel);
             return;
+        }
+        // As noteOn in synth.ts: start the note under the blend the morph has moved to.
+        if self.morph_on || self.morph_dirty {
+            self.update_morph();
         }
         let Some(k) = Self::held_key(note, channel) else { return self.key_on(note, velocity, channel) };
         let p = &self.ctx.params;
@@ -802,6 +906,9 @@ impl Synth {
     }
 
     pub fn process(&mut self, out_l: &mut [f32], out_r: &mut [f32], n: usize, mut dry: Option<(&mut [f32], &mut [f32])>) {
+        if self.morph_on || self.morph_dirty {
+            self.update_morph();
+        }
         out_l[..n].fill(0.0);
         out_r[..n].fill(0.0);
         if let Some((dl, dr)) = dry.as_mut() {
@@ -881,6 +988,23 @@ impl Synth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_starts_under_the_voice_mode_the_morph_just_moved_to() {
+        // As in test/morph.test.ts: Poly into Mono, the morph moved and a note played before the
+        // next block. The note mustn't start in Poly and be cut off when the block applies Mono.
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        let mut to = crate::params::default_values();
+        to[P.voice_mode] = 1.0;
+        s.set_morph(Some(&to));
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        s.process(&mut l, &mut r, BLOCK, None);
+        s.set_param(P.morph_amount, 1.0);
+        s.note_on(60, 1.0, 0);
+        s.process(&mut l, &mut r, BLOCK, None);
+        assert_eq!(s.params()[P.voice_mode], 1.0);
+        assert_eq!(s.active_voices(), 1);
+    }
 
     #[test]
     fn a_short_wavetable_leaves_the_slot_as_it_was() {

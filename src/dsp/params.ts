@@ -157,6 +157,8 @@ export const FT = {
 } as const;
 export const FILTER_ROUTING = ['Serial', 'Parallel'] as const;
 
+/** What can move the morph, on top of its knob. */
+export const MORPH_SOURCES = ['Knob only', 'Mod Wheel', 'Macro 1', 'Macro 2', 'Macro 3', 'Macro 4', 'X 1', 'Y 1', 'Aux'] as const;
 export const LFO_SHAPES = ['Sine', 'Triangle', 'Saw Up', 'Saw Down', 'Square', 'S & H', 'Smooth Rnd', 'Drawn'] as const;
 /** One Shot runs through the shape once from each note and holds its end: an envelope. */
 export const LFO_MODES = ['Retrigger', 'Free', 'One Shot'] as const;
@@ -543,14 +545,61 @@ function buildParams(): ParamDef[] {
   for (let m = 1; m <= MACRO_COUNT; m++) out.push(p(`macro${m}`, `Macro ${m}`, 'lin', 0, 1, 0));
 
   out.push(p('master.volume', 'Volume', 'lin', 0, 1, 0.7));
+
+  // Morph: how far the sound has blended into its morph target (Patch.morph), and a control that
+  // adds to that.
+  out.push(p('morph.amount', 'Morph', 'lin', 0, 1, 0));
+  out.push(choice('morph.src', 'Morph By', MORPH_SOURCES, 0));
   return out;
 }
 
 export const PARAMS: readonly ParamDef[] = buildParams();
 /** Settings for how you play, kept when a preset is loaded and not saved in presets. */
 export const PERFORMANCE_PARAMS: readonly string[] = ['key.root', 'key.scale', 'key.chord'];
+
+/**
+ * Settings a morph leaves as the sound has them: the morph's own, the macros (which can drive
+ * the morph), the scale keys (a performance setting) and the tempo (which a clock can set).
+ */
+export function morphKeeps(id: string): boolean {
+  return id.startsWith('morph.') || /^macro\d$/.test(id) || id.startsWith('key.') || id === 'global.tempo';
+}
+
+/**
+ * A setting `x` (0..1) of the way from `a` to `b`: knobs glide (exponential ones evenly in pitch
+ * or time, as the knob turns), and switches, choices and whole numbers change halfway.
+ */
+export function morphValue(d: ParamDef, a: number, b: number, x: number): number {
+  if (x <= 0 || a === b) return a;
+  if (x >= 1) return b;
+  if (d.kind === 'lin') return a + (b - a) * x;
+  if (d.kind === 'exp' || d.kind === 'pow') {
+    const na = toNorm(d, a);
+    return fromNorm(d, na + (toNorm(d, b) - na) * x);
+  }
+  return x < 0.5 ? a : b;
+}
 export const PARAM_COUNT = PARAMS.length;
 const INDEX = new Map(PARAMS.map((d, i) => [d.id, i]));
+
+/** Every setting `at` (0..1) of the way from `a` into the morph target `b`, as the synth blends them. */
+export function morphBlend(a: ArrayLike<number>, b: ArrayLike<number>, at: number): Float32Array {
+  return Float32Array.from(a, (x, i) => (morphKeeps(PARAMS[i].id) ? x : morphValue(PARAMS[i], x, b[i], at)));
+}
+
+/** The performance controls Morph By can follow besides the macros (as the synth holds them). */
+export interface MorphControls {
+  wheel: number;
+  aux: number;
+  xy: ArrayLike<number>;
+}
+
+/** How far into its morph target a sound is: the Morph knob plus what Morph By follows (see Synth.updateMorph). */
+export function morphPosition(v: ArrayLike<number>, c: MorphControls): number {
+  const src = v[pi('morph.src')];
+  const add = src === 1 ? c.wheel : src >= 2 && src <= 5 ? v[pi(`macro${src - 1}`)] : src === 6 ? c.xy[0] : src === 7 ? c.xy[1] : src === 8 ? c.aux : 0;
+  return Math.max(0, Math.min(1, v[pi('morph.amount')] + add));
+}
 
 /** Index of a parameter in PARAMS (and in the worklet's value array). Throws on unknown ids. */
 export function pi(id: string): number {

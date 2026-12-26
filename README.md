@@ -64,6 +64,11 @@ the app's About screen)
   different parts playing different patterns.
 - **Effects**: distortion (5 types), chorus, phaser, tempo-synced ping-pong delay, reverb, 3-band
   EQ, compressor and an output limiter.
+- **Morph between two presets** (Play → Morph): pick another preset to morph into, then turn
+  *Morph* to blend every setting from this sound to that one (knobs glide; switches and choices
+  change halfway). *Morph By* adds the mod wheel, a macro, an XY pad or Aux to the knob, and in a
+  DAW *Morph* is automatable. The target is saved with the patch; *Keep this blend* makes the blend
+  a sound of its own.
 - **116 factory presets** (and growing: packs of basses, leads, pads and keys, plucks and drums, and
   a **Multis** section of multi-part ensemble patches, marked with a parts badge), tagged by character (Warm, Wide, Plucky…) with search, tag filters,
   favourites and a recent list, each trimmed to the same loudness (`npm run levels` re-trims after

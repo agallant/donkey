@@ -2,6 +2,8 @@
 
 import { LfoShape } from '../dsp/lfo';
 import { drawnEditor } from './drawn';
+import { morphPanel } from './morph';
+import type { Patch } from '../presets/patch';
 import { isSample } from '../dsp/grains';
 import type { SoundKind } from './soundtable';
 import type { Compute } from '../audio/engine';
@@ -469,7 +471,14 @@ export function fxView(store: Store, output?: { canvas: HTMLElement; modes: HTML
   return wrap;
 }
 
-export function playView(store: Store, xyPads: HTMLElement, openPatterns: () => void = () => undefined, openMidi: () => void = () => undefined): HTMLElement {
+export function playView(
+  store: Store,
+  xyPads: HTMLElement,
+  openPatterns: () => void = () => undefined,
+  openMidi: () => void = () => undefined,
+  presets: () => readonly { group: string; patches: readonly Patch[] }[] = () => [],
+  morphAt?: () => number,
+): HTMLElement {
   const wrap = h('div', { class: 'panels' });
   const g = 'Voice';
   wrap.append(
@@ -528,6 +537,7 @@ export function playView(store: Store, xyPads: HTMLElement, openPatterns: () => 
       ),
     ),
   );
+  wrap.append(morphPanel(store, presets, morphAt));
   wrap.append(xyPads);
   return wrap;
 }

@@ -69,6 +69,8 @@ enum Event {
     Panic { at: usize },
     #[serde(rename = "transport")]
     Transport { at: usize, beat: Option<f64> },
+    #[serde(rename = "morph")]
+    Morph { at: usize, values: Option<Vec<f32>> },
 }
 
 impl Event {
@@ -88,7 +90,8 @@ impl Event {
             | Event::Tuning { at, .. }
             | Event::Cap { at, .. }
             | Event::Panic { at }
-            | Event::Transport { at, .. } => *at,
+            | Event::Transport { at, .. }
+            | Event::Morph { at, .. } => *at,
         }
     }
 }
@@ -192,6 +195,7 @@ fn scenarios_match() {
                         s.reset_expression();
                     }
                     Event::Transport { beat, .. } => s.set_transport(*beat),
+                    Event::Morph { values, .. } => s.set_morph(values.as_deref()),
                 }
                 e += 1;
             }

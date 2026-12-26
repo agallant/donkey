@@ -9,7 +9,7 @@
 use donkey_dsp::fx::{reverb_ir, Convolver, FxChain, ReverbRequest, QUANTUM};
 use donkey_dsp::generated::{src, CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, MOD_SLOTS, OSC_COUNT, P, PARAMS, PARAM_COUNT, TABLE_SLOTS};
 use donkey_dsp::guard::LoadGuard;
-use donkey_dsp::params::{index_of, sanitize, to_norm};
+use donkey_dsp::params::{index_of, morph_keeps, morph_value, sanitize, to_norm};
 use donkey_dsp::rng::Rng;
 use donkey_dsp::synth::Synth;
 use donkey_dsp::voice::{slot_values, BLOCK};
@@ -38,10 +38,17 @@ pub const fn user_index(osc: usize) -> usize {
     CLASSIC_INDEX + 1 + OSC_COUNT + osc
 }
 
+/// Counts the engines made in this process. The background thread outlives an engine (the host
+/// can reinitialize the plugin while a build is on its way), and a new engine starts its build
+/// counters again, so each build says which engine asked for it.
+static ENGINES: AtomicU32 = AtomicU32::new(0);
+
 /// Work for the background thread.
 pub enum Job {
     Table(usize),
-    Additive { osc: usize, seq: u32, spec: Box<AdditiveSpec> },
+    /// `engine` is the engine that asked (see ENGINES), `seq` the edit it was asked for after,
+    /// `step` counts the builds asked for (see `apply`).
+    Additive { engine: u32, osc: usize, seq: u32, step: u32, spec: Box<AdditiveSpec> },
     /// An impulse response at this sample rate.
     Reverb(ReverbRequest, f64),
     /// Something the audio thread let go of, to be freed here instead.
@@ -55,10 +62,13 @@ pub enum Garbage {
     Patch(Box<[f32]>),
 }
 
+/// A morph target on its way to the audio thread: Some(values), or None for none.
+type MorphTarget = Option<Box<[f32]>>;
+
 /// Messages to the audio thread: finished background work, and changes from the main thread.
 pub enum Msg {
     Table(usize, Arc<[f32]>),
-    Additive { osc: usize, seq: u32, data: Arc<[f32]> },
+    Additive { engine: u32, osc: usize, seq: u32, step: u32, data: Arc<[f32]> },
     /// A convolver, and the sample rate its impulse response was built for.
     Reverb(ReverbRequest, f64, Box<Convolver>),
     /// Oscillator `osc`'s own sound (None for the plain sine an empty slot holds), built for the
@@ -66,6 +76,8 @@ pub enum Msg {
     User { osc: usize, gen: u32, data: Option<UserSound> },
     /// 128 key pitches in semitones, or None for equal temperament.
     Tuning(Option<Box<[f64]>>),
+    /// The sound to morph into (every setting), or None for none.
+    Morph(MorphTarget),
     /// Every parameter at once (a patch load): resets the voices, like the web app.
     Patch(Box<[f32]>),
     Guard(bool),
@@ -91,6 +103,7 @@ const OVERFLOW: u32 = GUARD << 4;
 /// holds back its notes until the audio thread has dealt with it, so none sent after it is caught
 /// up in it.
 const GATE: u32 = GUARD << 5;
+const MORPH: u32 = GUARD << 6;
 
 /// What the interface sends that must not be lost to a full queue (the audio thread may not be
 /// running to empty it): the latest value of each continuous control, the latest patch, tuning
@@ -105,6 +118,8 @@ pub struct Inbox {
     patch: Mutex<Option<Box<[f32]>>>,
     /// Some(tuning) when a change is waiting (the tuning itself None for equal temperament).
     tuning: Mutex<Option<Option<Box<[f64]>>>>,
+    /// Some(target) when a change is waiting (the target itself None for no morph).
+    morph: Mutex<Option<MorphTarget>>,
 }
 
 impl Inbox {
@@ -144,6 +159,14 @@ impl Inbox {
             *t = Some(pitches);
         }
         self.flag(TUNING);
+    }
+
+    /// The sound to morph into; a newer one takes the place of one not yet taken up.
+    pub fn morph(&self, values: MorphTarget) {
+        if let Ok(mut m) = self.morph.lock() {
+            *m = Some(values);
+        }
+        self.flag(MORPH);
     }
 
     /// A panic that couldn't wait for room in the queue. Closes the gate.
@@ -187,12 +210,15 @@ impl Inbox {
     /// Drops a patch, tuning or overload setting not yet taken up: they were for a project the
     /// host has since replaced with another.
     pub fn forget_settings(&self) {
-        self.dirty.fetch_and(!(PATCH | TUNING | GUARD), Ordering::AcqRel);
+        self.dirty.fetch_and(!(PATCH | TUNING | GUARD | MORPH), Ordering::AcqRel);
         if let Ok(mut p) = self.patch.lock() {
             p.take();
         }
         if let Ok(mut t) = self.tuning.lock() {
             t.take();
+        }
+        if let Ok(mut m) = self.morph.lock() {
+            m.take();
         }
     }
 
@@ -228,7 +254,7 @@ impl Job {
     pub fn run(self) -> Option<Msg> {
         match self {
             Job::Table(index) => Some(Msg::Table(index, build_table(index).into())),
-            Job::Additive { osc, seq, spec } => Some(Msg::Additive { osc, seq, data: build_additive(&spec).into() }),
+            Job::Additive { engine, osc, seq, step, spec } => Some(Msg::Additive { engine, osc, seq, step, data: build_additive(&spec).into() }),
             Job::Reverb(req, sr) => {
                 let mut rng = Rng::from_time();
                 let (l, r) = reverb_ir::impulse_response(req.size, req.damp, sr, || rng.next());
@@ -269,6 +295,9 @@ pub struct Stats {
     pub mods: [AtomicU32; 8],
     /// f32 bits: what each mod-matrix slot adds right now, for the most recently started voice.
     pub slots: [AtomicU32; MOD_SLOTS],
+    /// f32 bits: how far into the morph target the synth plays (0 without one), with what Morph
+    /// By follows from the host (its mod wheel and Aux), which the interface doesn't see.
+    pub morph: AtomicU32,
     /// Bumped on every update.
     pub seq: AtomicU32,
 }
@@ -297,15 +326,26 @@ pub struct Engine {
     fx: FxChain,
     /// Every parameter as last set (the tempo param keeps its own value under host tempo).
     values: Vec<f32>,
-    /// What the effects rack sees: `values` with the tempo in effect.
+    /// What the effects rack sees: `values` with the tempo in effect, blended into the morph target.
     fx_values: Vec<f32>,
+    /// The morph target (allocated once), whether there is one, and how far into it the effects
+    /// were last blended.
+    morph_to: Vec<f32>,
+    morph_on: bool,
+    fx_morph_at: f64,
     roles: Vec<Role>,
     additive_ids: Vec<AdditiveIds>,
     host_tempo: Option<f64>,
     fx_dirty: bool,
     tables_dirty: bool,
     requested: [bool; TABLE_SLOTS],
+    /// Bumped by an edit, patch or morph target: builds asked for before it are out of date.
     additive_seq: [u32; OSC_COUNT],
+    /// Counts the builds asked for, and the newest one installed, so an older one never replaces it.
+    additive_asked: [u32; OSC_COUNT],
+    additive_installed: [u32; OSC_COUNT],
+    /// This engine's number (see ENGINES).
+    generation: u32,
     /// Frames left before an edited additive table is rebuilt (None = nothing pending).
     additive_wait: [Option<usize>; OSC_COUNT],
     reverb_pending: Option<(i64, i64)>,
@@ -385,6 +425,9 @@ impl Engine {
             synth,
             fx: FxChain::new(sr),
             fx_values: v.clone(),
+            morph_to: vec![0.0; PARAM_COUNT],
+            morph_on: false,
+            fx_morph_at: 0.0,
             values: v,
             roles,
             additive_ids,
@@ -393,6 +436,9 @@ impl Engine {
             tables_dirty: true,
             requested: [false; TABLE_SLOTS],
             additive_seq: [0; OSC_COUNT],
+            additive_asked: [0; OSC_COUNT],
+            additive_installed: [0; OSC_COUNT],
+            generation: ENGINES.fetch_add(1, Ordering::Relaxed).wrapping_add(1),
             additive_wait: [Some(0); OSC_COUNT],
             reverb_pending: None,
             user_gen,
@@ -460,7 +506,7 @@ impl Engine {
         self.values[index] = v;
         let role = self.roles[index];
         if role.fx {
-            self.fx_values[index] = v;
+            self.fx_values[index] = self.fx_value(index);
             self.fx_dirty = true;
             return;
         }
@@ -487,6 +533,7 @@ impl Engine {
         }
         self.fx_values.copy_from_slice(&self.values);
         self.synth.set_all(&self.values);
+        self.blend_fx();
         if let Some(t) = self.host_tempo {
             self.apply_tempo(t);
         }
@@ -539,16 +586,34 @@ impl Engine {
     fn edit_additive(&mut self, osc: usize) {
         // Any edit makes builds already under way out of date.
         self.additive_seq[osc] = self.additive_seq[osc].wrapping_add(1);
-        if self.values[P.osc[osc].kind] == OSC_TYPE_ADDITIVE {
+        if self.synth.params()[P.osc[osc].kind] == OSC_TYPE_ADDITIVE {
             self.additive_wait[osc] = Some((ADDITIVE_DEBOUNCE * self.sr) as usize);
         } else {
             self.additive_wait[osc] = None;
         }
     }
 
+    /// The morph moved: an oscillator that's additive on either side rebuilds its table from the
+    /// blend, at most once per debounce while it keeps moving (a build already waiting stays put).
+    fn morph_moved(&mut self) {
+        if !self.morph_on {
+            return;
+        }
+        for o in 0..OSC_COUNT {
+            let k = P.osc[o].kind;
+            if self.values[k] == OSC_TYPE_ADDITIVE || self.morph_to[k] == OSC_TYPE_ADDITIVE {
+                if self.additive_wait[o].is_none() {
+                    self.additive_wait[o] = Some((ADDITIVE_DEBOUNCE * self.sr) as usize);
+                }
+            }
+        }
+    }
+
+    /// The spectrum oscillator `osc` plays: its own, blended into the morph target as far as the
+    /// synth is (the synth's settings are that blend).
     fn additive_spec(&self, osc: usize) -> AdditiveSpec {
         let ids = &self.additive_ids[osc];
-        let v = &self.values;
+        let v = self.synth.params();
         AdditiveSpec {
             a: std::array::from_fn(|h| v[ids.a[h]] as f64),
             b: std::array::from_fn(|h| v[ids.b[h]] as f64),
@@ -576,6 +641,17 @@ impl Engine {
                 }
                 // The main thread is putting a newer one there: take it next time.
                 Err(_) => inbox.flag(PATCH),
+            }
+        }
+        if dirty & MORPH != 0 {
+            match inbox.morph.try_lock() {
+                Ok(mut m) => {
+                    if let Some(target) = m.take() {
+                        drop(m);
+                        self.apply(Msg::Morph(target));
+                    }
+                }
+                Err(_) => inbox.flag(MORPH),
             }
         }
         if dirty & TUNING != 0 {
@@ -620,9 +696,13 @@ impl Engine {
     pub fn apply(&mut self, m: Msg) {
         match m {
             Msg::Table(i, data) => self.install(i, data),
-            Msg::Additive { osc, seq, data } => {
-                // A newer edit has happened since this build was asked for: this one is out of date.
-                if seq == self.additive_seq[osc] {
+            Msg::Additive { engine, osc, seq, step, data } => {
+                // An edit since this build was asked for makes it out of date. The morph moving
+                // doesn't: each build during a sweep is a step of it, installed unless a later
+                // step already has been (so the table keeps following a sweep that never stops).
+                // A build a previous engine asked for is never this one's.
+                if engine == self.generation && seq == self.additive_seq[osc] && step.wrapping_sub(self.additive_installed[osc]) as i32 > 0 {
+                    self.additive_installed[osc] = step;
                     self.install(additive_index(osc), data);
                 } else {
                     self.discard(Garbage::Table(data));
@@ -667,6 +747,26 @@ impl Engine {
             Msg::Patch(values) => {
                 self.set_all(&values);
                 self.discard(Garbage::Patch(values));
+            }
+            Msg::Morph(target) => {
+                self.morph_on = target.is_some();
+                if let Some(t) = &target {
+                    for i in 0..PARAM_COUNT {
+                        self.morph_to[i] = if i < t.len() { sanitize(&PARAMS[i], t[i] as f64) as f32 } else { self.values[i] };
+                    }
+                }
+                self.synth.set_morph(target.as_deref());
+                if let Some(t) = target {
+                    self.discard(Garbage::Patch(t));
+                }
+                // Its wavetables, its additive tables (built from the blend, or with no target
+                // any more the sound's own), and the effects as far into it as the synth is.
+                self.tables_dirty = true;
+                for o in 0..OSC_COUNT {
+                    self.additive_seq[o] = self.additive_seq[o].wrapping_add(1);
+                    self.additive_wait[o] = Some(0);
+                }
+                self.blend_fx();
             }
             Msg::Guard(on) => {
                 self.guard.set_enabled(on);
@@ -755,11 +855,16 @@ impl Engine {
         }
         if self.tables_dirty {
             self.tables_dirty = false;
-            for o in 0..OSC_COUNT {
+            for (o, from) in (0..OSC_COUNT * 2).map(|i| (i % OSC_COUNT, i / OSC_COUNT)) {
+                // The morph target's oscillators need theirs too (they take over halfway).
+                if from == 1 && !self.morph_on {
+                    break;
+                }
+                let v = if from == 0 { &self.values } else { &self.morph_to };
                 // Basic and FM oscillators share one small table; only Table oscillators need
                 // their wavetable. Additive and custom tables have slots of their own.
-                let kind = self.values[P.osc[o].kind];
-                let table = self.values[P.osc[o].table];
+                let kind = v[P.osc[o].kind];
+                let table = v[P.osc[o].table];
                 if kind == OSC_TYPE_ADDITIVE || (kind == OSC_TYPE_TABLE && table as usize == CUSTOM_TABLE) {
                     continue;
                 }
@@ -780,14 +885,36 @@ impl Engine {
                     continue;
                 }
                 self.additive_wait[o] = None;
-                if self.values[P.osc[o].kind] == OSC_TYPE_ADDITIVE {
-                    let job = Job::Additive { osc: o, seq: self.additive_seq[o], spec: Box::new(self.additive_spec(o)) };
+                if self.synth.params()[P.osc[o].kind] == OSC_TYPE_ADDITIVE {
+                    self.additive_asked[o] = self.additive_asked[o].wrapping_add(1);
+                    let job = Job::Additive { engine: self.generation, osc: o, seq: self.additive_seq[o], step: self.additive_asked[o], spec: Box::new(self.additive_spec(o)) };
                     if jobs(job).is_some() {
                         self.additive_wait[o] = Some(0);
                     }
                 }
             }
         }
+    }
+
+    /// What the effects rack sees for setting `index`: its value, blended as far into the morph
+    /// target as the synth is (the tempo and the other settings a morph keeps stay as they are).
+    fn fx_value(&self, index: usize) -> f32 {
+        let a = self.values[index];
+        if !self.morph_on || index == P.tempo || morph_keeps(PARAMS[index].id) {
+            return a;
+        }
+        morph_value(&PARAMS[index], a as f64, self.morph_to[index] as f64, self.synth.morph()) as f32
+    }
+
+    /// Blends every effect setting again (the morph moved, or a new target or patch came).
+    fn blend_fx(&mut self) {
+        self.fx_morph_at = self.synth.morph();
+        for i in 0..PARAM_COUNT {
+            if self.roles[i].fx {
+                self.fx_values[i] = self.fx_value(i);
+            }
+        }
+        self.fx_dirty = true;
     }
 
     /// Builds everything the current settings need right here (before playback starts, so the
@@ -809,6 +936,10 @@ impl Engine {
         }
         self.garbage.clear();
         self.fx.snap();
+        // A new engine (the host reinitialized the plugin) reports itself at once: a reopened
+        // editor mustn't be told what the previous engine played, the host maybe rendering nothing.
+        self.synth.refresh_morph();
+        self.publish_stats();
     }
 
     // ---- Playing ------------------------------------------------------------------------------
@@ -876,9 +1007,20 @@ impl Engine {
                 BLOCK,
                 Some((&mut self.dry_l[f..f + BLOCK], &mut self.dry_r[f..f + BLOCK])),
             );
+            // The effects (and additive tables) follow the morph wherever it is moved from (the
+            // knob, the wheel, ...).
+            if self.synth.morph() != self.fx_morph_at {
+                self.blend_fx();
+                self.morph_moved();
+            }
             self.fill += BLOCK;
             if self.fill == QUANTUM {
                 self.fill = 0;
+                // Settings changed since the last quantum apply to this one, not the next callback's.
+                if self.fx_dirty {
+                    self.fx_dirty = false;
+                    self.fx.update(&self.fx_values);
+                }
                 self.fx.process(&self.in_l, &self.in_r, &self.dry_l, &self.dry_r, &mut self.out_l, &mut self.out_r);
                 let cap = self.ring_l.len();
                 let mut w = (self.ring_read + self.ring_len) % cap;
@@ -935,6 +1077,11 @@ impl Engine {
         }
         self.busy = 0.0;
         self.frames = 0;
+        self.publish_stats();
+    }
+
+    /// Tells the interface about the engine: voices, load, modulation and where the morph plays.
+    fn publish_stats(&mut self) {
         let s = &self.stats;
         s.voices.store(self.synth.active_voices() as u32, Ordering::Relaxed);
         s.load.store((self.guard.load as f32).to_bits(), Ordering::Relaxed);
@@ -951,6 +1098,7 @@ impl Engine {
         for (a, v) in s.slots.iter().zip(slots) {
             a.store(v.to_bits(), Ordering::Relaxed);
         }
+        s.morph.store((self.synth.morph() as f32).to_bits(), Ordering::Relaxed);
         s.seq.fetch_add(1, Ordering::Release);
     }
 
@@ -1129,6 +1277,35 @@ mod tests {
     }
 
     #[test]
+    fn a_morph_target_blends_the_synth_and_the_effects() {
+        let mut e = engine(512);
+        let (cutoff, mix, amount) = (index_of("f1.cutoff").unwrap(), index_of("fx.reverb.mix").unwrap(), index_of("morph.amount").unwrap());
+        e.set_param(cutoff, 200.0);
+        e.set_param(mix, 0.2);
+        e.set_param(amount, 0.5);
+        let mut to = donkey_dsp::params::default_values();
+        to[cutoff] = 2000.0;
+        to[mix] = 0.6;
+        e.inbox.morph(Some(to.into_boxed_slice()));
+        e.receive();
+        e.render(BLOCK);
+        assert_eq!(e.synth.morph(), 0.5);
+        assert!((e.synth.params()[cutoff] as f64 - (200.0f64 * 2000.0).sqrt()).abs() < 0.5);
+        assert!((e.fx_values[mix] - 0.4).abs() < 1e-6, "the effects follow: {}", e.fx_values[mix]);
+        // The knob moves both; no target gives both their own settings back. The rack takes the
+        // new blend before the quantum it moved in goes through it, not a callback later.
+        e.set_param(amount, 1.0);
+        e.render(QUANTUM);
+        assert!((e.fx_values[mix] - 0.6).abs() < 1e-6);
+        assert!(!e.fx_dirty, "applied to the rack in render");
+        e.inbox.morph(None);
+        e.receive();
+        e.render(BLOCK);
+        assert_eq!(e.synth.params()[cutoff], 200.0);
+        assert!((e.fx_values[mix] - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
     fn settings_for_a_replaced_project_are_forgotten() {
         let mut e = engine(512);
         let cutoff = index_of("f1.cutoff").unwrap();
@@ -1255,6 +1432,92 @@ mod tests {
         e.set_param(e.additive_ids[0].a[3], 0.5);
         e.apply(job.run().unwrap());
         assert!(!e.synth.has_table(additive_index(0)));
+    }
+
+    #[test]
+    fn the_interface_hears_where_the_hosts_mod_wheel_put_the_morph() {
+        // Morph By the mod wheel, the knob at 0, the wheel moved by the DAW's MIDI (which the
+        // interface never sees): the stats tell it how far in the synth plays, for Keep.
+        let mut e = with(&[("morph.src", 1.0)]);
+        e.inbox.morph(Some(donkey_dsp::params::default_values().into_boxed_slice()));
+        e.receive();
+        crate::midi::MidiParser::default().handle(0xB0, 1, 127, &mut e);
+        for _ in 0..STATS_EVERY {
+            e.render(QUANTUM);
+        }
+        assert_eq!(f32::from_bits(e.stats.morph.load(Ordering::Relaxed)), 1.0);
+    }
+
+    #[test]
+    fn a_previous_engines_additive_build_is_never_installed() {
+        // The host reinitializes the plugin while a build is on its way: the new engine starts
+        // its counters again, so the old build's numbers could look current.
+        let mut old = with(&[("osc1.type", OSC_TYPE_ADDITIVE)]);
+        let mut jobs = Vec::new();
+        old.request(48000, &mut |j| {
+            jobs.push(j);
+            None
+        });
+        let late = jobs.into_iter().find(|j| matches!(j, Job::Additive { osc: 0, .. })).expect("a build");
+        let mut new = with(&[("osc1.type", OSC_TYPE_ADDITIVE)]);
+        new.request(48000, &mut |_| None);
+        let installed = new.additive_installed[0];
+        new.apply(late.run().unwrap());
+        assert_eq!(new.additive_installed[0], installed);
+        assert!(!new.synth.has_table(additive_index(0)));
+    }
+
+    #[test]
+    fn a_new_engine_reports_its_own_morph_before_it_renders() {
+        // The previous engine played the target on the host's mod wheel; the new one, made when
+        // the host reinitialized the plugin, sharing the interface's stats, starts with the wheel
+        // at rest and the knob at a quarter.
+        let stats: Arc<Stats> = Arc::new(Stats::default());
+        stats.morph.store(1f32.to_bits(), Ordering::Relaxed);
+        let mut e = with(&[("morph.src", 1.0), ("morph.amount", 0.25)]);
+        e.stats = stats.clone();
+        e.inbox.morph(Some(donkey_dsp::params::default_values().into_boxed_slice()));
+        let seq = stats.seq.load(Ordering::Acquire);
+        e.prepare();
+        assert_eq!(f32::from_bits(stats.morph.load(Ordering::Relaxed)), 0.25);
+        assert_ne!(stats.seq.load(Ordering::Acquire), seq, "sent on to the page");
+    }
+
+    #[test]
+    fn additive_builds_land_while_the_morph_keeps_moving() {
+        // Additive into a brighter additive target, the morph automated without pause: each
+        // build is a step of the sweep and is installed, though the morph has moved on since.
+        let mut e = with(&[("osc1.type", OSC_TYPE_ADDITIVE)]);
+        let amount = index_of("morph.amount").unwrap();
+        let mut to = donkey_dsp::params::default_values();
+        to[P.osc[0].kind] = OSC_TYPE_ADDITIVE;
+        to[e.additive_ids[0].a[3]] = 1.0;
+        e.inbox.morph(Some(to.into_boxed_slice()));
+        e.receive();
+        let mut build = |e: &mut Engine, x: f64| {
+            let mut jobs = Vec::new();
+            e.request(48000, &mut |j| {
+                jobs.push(j);
+                None
+            });
+            let job = jobs.into_iter().find(|j| matches!(j, Job::Additive { osc: 0, .. })).expect("a build for the sweep");
+            e.set_param(amount, x);
+            e.render(QUANTUM);
+            job.run().unwrap()
+        };
+        let first = build(&mut e, 0.3);
+        let second = build(&mut e, 0.6);
+        e.apply(second);
+        assert!(e.synth.has_table(additive_index(0)), "installed though the morph moved on");
+        // The older step, landing late, doesn't replace the newer one.
+        let installed = e.additive_installed[0];
+        e.apply(first);
+        assert_eq!(e.additive_installed[0], installed);
+        // An edit still makes a build under way out of date.
+        let third = build(&mut e, 0.9);
+        e.set_param(e.additive_ids[0].a[3], 0.5);
+        e.apply(third);
+        assert_eq!(e.additive_installed[0], installed);
     }
 
     fn with(ids: &[(&str, f32)]) -> Engine {

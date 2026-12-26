@@ -27,6 +27,8 @@ enum FromPage {
     Ui { data: String },
     /// `setting` is the interface's own description of the tuning (the scale and its root).
     Tuning { pitches: Option<Vec<f64>>, setting: Option<String> },
+    /// The sound the patch morphs into (every setting, by index), or null for none.
+    Morph { values: Option<Vec<f64>> },
     Midi { mpe: String, aux: u8 },
     Guard { on: bool },
     On { note: i32, vel: f64, ch: Option<i32> },
@@ -586,6 +588,13 @@ impl Bridge {
                     e.ui = data;
                 }
             }
+            FromPage::Morph { values } => {
+                let values: Option<Vec<f32>> = values.map(|v| v.iter().take(PARAMS.len()).map(|&x| x as f32).collect());
+                if let Ok(mut e) = self.params.extra.lock() {
+                    e.morph = values.clone();
+                }
+                self.inbox.morph(values.map(Vec::into_boxed_slice));
+            }
             FromPage::Tuning { pitches, setting } => {
                 let pitches = pitches.filter(|p| p.len() == 128);
                 if let Ok(mut e) = self.params.extra.lock() {
@@ -668,7 +677,13 @@ impl Bridge {
         });
         // The custom tables as the plugin holds them: they win over any copy in `ui`.
         let tables: Vec<&str> = (0..OSC_COUNT).map(|o| extra.user_tables.get(o).map_or("", String::as_str)).collect();
-        json!({ "t": "init", "sampleRate": sr, "values": values, "ui": extra.ui, "tables": tables, "settings": settings }).to_string()
+        // A new page hasn't had the latest stats (where the morph plays, say, with the host's mod
+        // wheel), and the host may not be rendering to send more: the next poll sends them again.
+        let seq = self.stats.seq.load(Ordering::Acquire);
+        if seq != 0 {
+            self.stats_seen.store(seq.wrapping_sub(1), Ordering::Release);
+        }
+        json!({ "t": "init", "sampleRate": sr, "values": values, "ui": extra.ui, "tables": tables, "settings": settings, "morph": extra.morph }).to_string()
     }
 
     /// Writes a file the page sent on a thread of its own (a slow disk mustn't hold up the host's
@@ -753,6 +768,7 @@ impl Bridge {
                 "cap": s.cap.load(Ordering::Relaxed),
                 "mods": mods,
                 "slots": slots,
+                "morph": f(&s.morph),
             })
             .to_string());
         }
@@ -904,6 +920,23 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Msg::Live(Live::On { note: 60, .. }))));
         // Malformed messages are ignored.
         assert!(b.handle("{nope", &rec).is_empty());
+    }
+
+    #[test]
+    fn a_reopened_editor_hears_the_latest_stats_with_the_host_stopped() {
+        let (tx, _rx) = sync_channel(16);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        // The audio thread reported the morph where the host's mod wheel put it.
+        b.stats.morph.store(1f32.to_bits(), Ordering::Relaxed);
+        b.stats.seq.fetch_add(1, Ordering::Release);
+        b.handle(r#"{"t":"ready"}"#, &rec);
+        assert!(b.handle(r#"{"t":"poll"}"#, &rec).concat().contains("\"morph\":1.0"));
+        assert!(b.handle(r#"{"t":"poll"}"#, &rec).is_empty(), "sent once");
+        // The editor closes and opens again, the host rendering nothing meanwhile.
+        b.editor_closed();
+        b.handle(r#"{"t":"ready"}"#, &rec);
+        assert!(b.handle(r#"{"t":"poll"}"#, &rec).concat().contains("\"morph\":1.0"));
     }
 
     #[test]
