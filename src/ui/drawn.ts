@@ -3,7 +3,10 @@
 // traced over them. Each bar is also a keyboard slider.
 
 import { type DrawnLayout, drawnValue } from '../dsp/lfo';
-import { DRAWN_STEPS, pi } from '../dsp/params';
+import { DRAWN_STEPS, LFO_MODES, pi } from '../dsp/params';
+
+/** The LFO mode that plays its shape once and holds the end. */
+const LFO_MODE_ONE_SHOT = LFO_MODES.indexOf('One Shot');
 import { h } from './dom';
 import type { Store } from './store';
 
@@ -23,6 +26,7 @@ export const DRAWN_SHAPES: Record<string, (s: number, n: number) => number> = {
 export function drawnEditor(store: Store, l: number, group: string): HTMLElement {
   const k = `lfo${l}`;
   const layout: DrawnLayout = { steps: pi(`${k}.steps`), smooth: pi(`${k}.smooth`), points: Array.from({ length: DRAWN_STEPS }, (_, s) => pi(`${k}.pt${s + 1}`)) };
+  const mode = pi(`${k}.mode`);
   const steps = () => Math.max(2, Math.min(DRAWN_STEPS, Math.round(store.values[layout.steps])));
   const fills: HTMLElement[] = [];
   const bars: HTMLElement[] = [];
@@ -70,30 +74,47 @@ export function drawnEditor(store: Store, l: number, group: string): HTMLElement
       fills[s].style.bottom = `${(50 + Math.min(0, v) * 50).toFixed(2)}%`;
       bars[s].setAttribute('aria-valuenow', String(Math.round(v * 100)));
     }
+    // As the LFO plays it: One Shot holds the last step at the end; looping, the right edge shows
+    // where the shape is heading just before it wraps, not the value at the wrap itself.
+    const once = store.values[mode] === LFO_MODE_ONE_SHOT;
     let pts = '';
-    for (let i = 0; i <= TRACE; i++) pts += `${i},${(50 - 48 * drawnValue(store.values, layout, i / TRACE, false)).toFixed(2)} `;
+    for (let i = 0; i <= TRACE; i++) {
+      const phase = i === TRACE && !once ? 1 - 1e-9 : i / TRACE;
+      pts += `${i},${(50 - 48 * drawnValue(store.values, layout, phase, once)).toFixed(2)} `;
+    }
     line.setAttribute('points', pts);
   };
 
   // Drawing: one gesture (one undo step) across as many steps as the pointer crosses.
   let pointer = -1;
+  /** Where the stroke was at the last pointer event, so a fast stroke fills the steps between. */
+  let last: { s: number; v: number } | null = null;
   const paint = (e: PointerEvent) => {
     const r = track.getBoundingClientRect();
+    // A hidden editor (the shape changed mid-stroke) has no size: nothing to draw on.
+    if (r.width <= 0 || r.height <= 0) return;
     const n = steps();
     const s = Math.max(0, Math.min(n - 1, Math.floor(((e.clientX - r.left) / r.width) * n)));
     let v = 1 - (2 * (e.clientY - r.top)) / r.height;
     // Near the middle means zero, so it's easy to hit.
     if (Math.abs(v) < 0.05) v = 0;
+    if (last && Math.abs(s - last.s) > 1) {
+      const dir = Math.sign(s - last.s);
+      for (let t = last.s + dir; t !== s; t += dir) set(t, last.v + ((v - last.v) * (t - last.s)) / (s - last.s));
+    }
     set(s, v);
+    last = { s, v };
   };
   const end = (e: PointerEvent) => {
     if (e.pointerId !== pointer) return;
     pointer = -1;
+    last = null;
     store.endDrag();
   };
   track.addEventListener('pointerdown', (e) => {
     if (pointer !== -1 || e.button > 0) return;
     pointer = e.pointerId;
+    last = null;
     track.setPointerCapture(e.pointerId);
     store.beginDrag();
     paint(e);
@@ -127,6 +148,6 @@ export function drawnEditor(store: Store, l: number, group: string): HTMLElement
     ),
   );
 
-  for (const id of [layout.steps, layout.smooth, ...layout.points]) store.watch(id, refresh);
+  for (const id of [layout.steps, layout.smooth, mode, ...layout.points]) store.watch(id, refresh);
   return h('div', { class: 'additive drawn' }, shapes, track);
 }
