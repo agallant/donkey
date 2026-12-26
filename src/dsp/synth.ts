@@ -356,6 +356,9 @@ export class Synth implements AllocHost {
       this.noteOff(note, channel);
       return;
     }
+    // A morph moved since the last block plays in the voice mode and routing it blends to, so the
+    // note doesn't start under the old ones and get cut off when the block applies the new.
+    if (this.morphTo || this.morphDirty) this.updateMorph();
     if (!(note >= 0 && note <= 127 && channel >= 0 && channel <= 16)) return this.keyOn(note, velocity, channel);
     const k = channel * 128 + note;
     const p = this.params;

@@ -2,18 +2,24 @@
 // whatever Morph By follows: the mod wheel, a macro, an XY pad, Aux) blends every setting from this
 // sound to that one. "Keep this blend" makes the sound where the knob is into a sound of its own.
 
-import { PARAMS, morphKeeps, morphValue, pi } from '../dsp/params';
+import { morphBlend, morphPosition, pi } from '../dsp/params';
 import { type Patch, patchToValues } from '../presets/patch';
 import { knob, panel, row, select } from './controls';
 import { h } from './dom';
 import type { Store } from './store';
 
 /** Every setting `at` (0..1) of the way from `a` to `b`, as the engine blends them. */
-export function blend(a: ArrayLike<number>, b: ArrayLike<number>, at: number): Float32Array {
-  return Float32Array.from(a, (x, i) => (morphKeeps(PARAMS[i].id) ? x : morphValue(PARAMS[i], x, b[i], at)));
-}
+export const blend = morphBlend;
 
-export function morphPanel(store: Store, presets: () => readonly { group: string; patches: readonly Patch[] }[]): HTMLElement {
+/**
+ * `morphAt` says how far into the target the sound plays now (the Morph knob plus what Morph By
+ * follows); without it, the knob and the macros alone.
+ */
+export function morphPanel(
+  store: Store,
+  presets: () => readonly { group: string; patches: readonly Patch[] }[],
+  morphAt: () => number = () => morphPosition(store.values, { wheel: 0, aux: 0, xy: [0.5, 0.5] }),
+): HTMLElement {
   const g = 'Morph';
   const pick = h('select', { class: 'select', id: 'morph-target' }) as HTMLSelectElement;
   /** What each option stands for, by its value. */
@@ -47,8 +53,8 @@ export function morphPanel(store: Store, presets: () => readonly { group: string
   keep.addEventListener('click', () => {
     const m = store.morph;
     if (!m) return;
-    const at = Math.max(0, Math.min(1, store.get('morph.amount')));
-    const values = blend(store.values, m.values, at);
+    // Where it plays now, Morph By's control included, so what's kept is what's heard.
+    const values = blend(store.values, m.values, morphAt());
     values[pi('morph.amount')] = 0;
     store.keepMorph(values);
   });

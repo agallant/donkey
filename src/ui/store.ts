@@ -392,9 +392,12 @@ export class Store {
     for (let o = 0; o < OSC_COUNT; o++) {
       const k = `osc${o + 1}`;
       const t = this.userTables[o];
-      const type = this.get(`${k}.type`);
-      const used = isSample(t) ? type === OSC_TYPE.sample : type === OSC_TYPE.table && this.get(`${k}.table`) === CUSTOM_TABLE;
-      if (t && used) tables[k] = t;
+      // The morph target plays this sound's own recordings and custom tables too, so one it uses is kept.
+      const uses = (v: ArrayLike<number>) => {
+        const type = v[pi(`${k}.type`)];
+        return isSample(t) ? type === OSC_TYPE.sample : type === OSC_TYPE.table && v[pi(`${k}.table`)] === CUSTOM_TABLE;
+      };
+      if (t && (uses(this.values) || (this.morph && uses(this.morph.values)))) tables[k] = t;
     }
     if (Object.keys(tables).length) patch.tables = tables;
     if (this.morph) patch.morph = { name: this.morph.name, values: valuesToPatchValues(this.morph.values) };

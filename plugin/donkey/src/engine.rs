@@ -567,16 +567,35 @@ impl Engine {
     fn edit_additive(&mut self, osc: usize) {
         // Any edit makes builds already under way out of date.
         self.additive_seq[osc] = self.additive_seq[osc].wrapping_add(1);
-        if self.values[P.osc[osc].kind] == OSC_TYPE_ADDITIVE {
+        if self.synth.params()[P.osc[osc].kind] == OSC_TYPE_ADDITIVE {
             self.additive_wait[osc] = Some((ADDITIVE_DEBOUNCE * self.sr) as usize);
         } else {
             self.additive_wait[osc] = None;
         }
     }
 
+    /// The morph moved: an oscillator that's additive on either side rebuilds its table from the
+    /// blend, at most once per debounce while it keeps moving (a build already waiting stays put).
+    fn morph_moved(&mut self) {
+        if !self.morph_on {
+            return;
+        }
+        for o in 0..OSC_COUNT {
+            let k = P.osc[o].kind;
+            if self.values[k] == OSC_TYPE_ADDITIVE || self.morph_to[k] == OSC_TYPE_ADDITIVE {
+                self.additive_seq[o] = self.additive_seq[o].wrapping_add(1);
+                if self.additive_wait[o].is_none() {
+                    self.additive_wait[o] = Some((ADDITIVE_DEBOUNCE * self.sr) as usize);
+                }
+            }
+        }
+    }
+
+    /// The spectrum oscillator `osc` plays: its own, blended into the morph target as far as the
+    /// synth is (the synth's settings are that blend).
     fn additive_spec(&self, osc: usize) -> AdditiveSpec {
         let ids = &self.additive_ids[osc];
-        let v = &self.values;
+        let v = self.synth.params();
         AdditiveSpec {
             a: std::array::from_fn(|h| v[ids.a[h]] as f64),
             b: std::array::from_fn(|h| v[ids.b[h]] as f64),
@@ -718,8 +737,13 @@ impl Engine {
                 if let Some(t) = target {
                     self.discard(Garbage::Patch(t));
                 }
-                // Its wavetables, and the effects as far into it as the synth is.
+                // Its wavetables, its additive tables (built from the blend, or with no target
+                // any more the sound's own), and the effects as far into it as the synth is.
                 self.tables_dirty = true;
+                for o in 0..OSC_COUNT {
+                    self.additive_seq[o] = self.additive_seq[o].wrapping_add(1);
+                    self.additive_wait[o] = Some(0);
+                }
                 self.blend_fx();
             }
             Msg::Guard(on) => {
@@ -839,7 +863,7 @@ impl Engine {
                     continue;
                 }
                 self.additive_wait[o] = None;
-                if self.values[P.osc[o].kind] == OSC_TYPE_ADDITIVE {
+                if self.synth.params()[P.osc[o].kind] == OSC_TYPE_ADDITIVE {
                     let job = Job::Additive { osc: o, seq: self.additive_seq[o], spec: Box::new(self.additive_spec(o)) };
                     if jobs(job).is_some() {
                         self.additive_wait[o] = Some(0);
@@ -956,13 +980,20 @@ impl Engine {
                 BLOCK,
                 Some((&mut self.dry_l[f..f + BLOCK], &mut self.dry_r[f..f + BLOCK])),
             );
-            // The effects follow the morph wherever it is moved from (the knob, the wheel, ...).
+            // The effects (and additive tables) follow the morph wherever it is moved from (the
+            // knob, the wheel, ...).
             if self.synth.morph() != self.fx_morph_at {
                 self.blend_fx();
+                self.morph_moved();
             }
             self.fill += BLOCK;
             if self.fill == QUANTUM {
                 self.fill = 0;
+                // Settings changed since the last quantum apply to this one, not the next callback's.
+                if self.fx_dirty {
+                    self.fx_dirty = false;
+                    self.fx.update(&self.fx_values);
+                }
                 self.fx.process(&self.in_l, &self.in_r, &self.dry_l, &self.dry_r, &mut self.out_l, &mut self.out_r);
                 let cap = self.ring_l.len();
                 let mut w = (self.ring_read + self.ring_len) % cap;
@@ -1228,10 +1259,12 @@ mod tests {
         assert_eq!(e.synth.morph(), 0.5);
         assert!((e.synth.params()[cutoff] as f64 - (200.0f64 * 2000.0).sqrt()).abs() < 0.5);
         assert!((e.fx_values[mix] - 0.4).abs() < 1e-6, "the effects follow: {}", e.fx_values[mix]);
-        // The knob moves both; no target gives both their own settings back.
+        // The knob moves both; no target gives both their own settings back. The rack takes the
+        // new blend before the quantum it moved in goes through it, not a callback later.
         e.set_param(amount, 1.0);
-        e.render(BLOCK);
+        e.render(QUANTUM);
         assert!((e.fx_values[mix] - 0.6).abs() < 1e-6);
+        assert!(!e.fx_dirty, "applied to the rack in render");
         e.inbox.morph(None);
         e.receive();
         e.render(BLOCK);

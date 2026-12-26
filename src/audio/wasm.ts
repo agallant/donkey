@@ -18,6 +18,8 @@ interface Exports {
   donkey_param(e: number, i: number): number;
   donkey_set_all(e: number, p: number, len: number): void;
   donkey_set_morph(e: number, p: number, len: number): void;
+  /** Missing from a module built before it: then 0 (see WasmSynth.morph). */
+  donkey_morph?(e: number): number;
   donkey_set_tempo(e: number, bpm: number): void;
   donkey_set_transport(e: number, beat: number): void;
   donkey_set_table(e: number, i: number, p: number, len: number): void;
@@ -140,6 +142,10 @@ export class WasmSynth {
   setMorph(values: ArrayLike<number> | null): void {
     this.withFloats(values, (p, n) => this.x.donkey_set_morph(this.e, p, n));
   }
+  /** How far into the morph target it plays now (0 without one), as Synth.morph. */
+  get morph(): number {
+    return this.x.donkey_morph?.(this.e) ?? 0;
+  }
   setTempo(bpm: number): void {
     this.x.donkey_set_tempo(this.e, bpm);
   }
@@ -241,7 +247,7 @@ export class WasmSynth {
 
 type Playable = Pick<
   WasmSynth,
-  'setAll' | 'setTable' | 'setSample' | 'setTuning' | 'setMorph' | 'setTransport' | 'noteOn' | 'noteOff' | 'allNotesOff' | 'process'
+  'setAll' | 'setTable' | 'setSample' | 'setTuning' | 'setMorph' | 'morph' | 'setTransport' | 'noteOn' | 'noteOff' | 'allNotesOff' | 'process'
 >;
 
 /** A synth for rendering on this thread (a WAV bounce): the Rust engine when it loads, else the TypeScript one. */

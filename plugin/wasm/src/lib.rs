@@ -128,6 +128,16 @@ pub unsafe extern "C" fn donkey_set_morph(e: *mut Engine, values: *const f32, le
     engine(e).synth.set_morph(floats(values, len));
 }
 
+/// How far into the morph target the synth plays now (0 without one): the Morph knob plus what
+/// Morph By follows.
+///
+/// # Safety
+/// See `engine`.
+#[no_mangle]
+pub unsafe extern "C" fn donkey_morph(e: *mut Engine) -> f64 {
+    engine(e).synth.morph()
+}
+
 /// # Safety
 /// See `engine`.
 #[no_mangle]
@@ -317,6 +327,7 @@ mod tests {
             let to = donkey_alloc(PARAM_COUNT);
             slice::from_raw_parts_mut(to, PARAM_COUNT).copy_from_slice(&donkey_dsp::params::default_values());
             donkey_set_morph(e, to, PARAM_COUNT);
+            assert_eq!(donkey_morph(e), 0.0, "the knob starts at zero");
             donkey_set_morph(e, std::ptr::null(), 0);
             donkey_all_notes_off(e, 1);
             for p in [l, r, dl, dr] {
