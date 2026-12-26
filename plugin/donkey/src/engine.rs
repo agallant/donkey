@@ -936,6 +936,10 @@ impl Engine {
         }
         self.garbage.clear();
         self.fx.snap();
+        // A new engine (the host reinitialized the plugin) reports itself at once: a reopened
+        // editor mustn't be told what the previous engine played, the host maybe rendering nothing.
+        self.synth.refresh_morph();
+        self.publish_stats();
     }
 
     // ---- Playing ------------------------------------------------------------------------------
@@ -1073,6 +1077,11 @@ impl Engine {
         }
         self.busy = 0.0;
         self.frames = 0;
+        self.publish_stats();
+    }
+
+    /// Tells the interface about the engine: voices, load, modulation and where the morph plays.
+    fn publish_stats(&mut self) {
         let s = &self.stats;
         s.voices.store(self.synth.active_voices() as u32, Ordering::Relaxed);
         s.load.store((self.guard.load as f32).to_bits(), Ordering::Relaxed);
@@ -1456,6 +1465,22 @@ mod tests {
         new.apply(late.run().unwrap());
         assert_eq!(new.additive_installed[0], installed);
         assert!(!new.synth.has_table(additive_index(0)));
+    }
+
+    #[test]
+    fn a_new_engine_reports_its_own_morph_before_it_renders() {
+        // The previous engine played the target on the host's mod wheel; the new one, made when
+        // the host reinitialized the plugin, sharing the interface's stats, starts with the wheel
+        // at rest and the knob at a quarter.
+        let stats: Arc<Stats> = Arc::new(Stats::default());
+        stats.morph.store(1f32.to_bits(), Ordering::Relaxed);
+        let mut e = with(&[("morph.src", 1.0), ("morph.amount", 0.25)]);
+        e.stats = stats.clone();
+        e.inbox.morph(Some(donkey_dsp::params::default_values().into_boxed_slice()));
+        let seq = stats.seq.load(Ordering::Acquire);
+        e.prepare();
+        assert_eq!(f32::from_bits(stats.morph.load(Ordering::Relaxed)), 0.25);
+        assert_ne!(stats.seq.load(Ordering::Acquire), seq, "sent on to the page");
     }
 
     #[test]
