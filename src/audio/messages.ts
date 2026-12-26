@@ -30,6 +30,8 @@ export type ToWorklet =
 
 export interface WorkletStats {
   t: 'stats';
+  /** Which engine is playing: the Rust one compiled to WebAssembly, or the TypeScript one. */
+  engine?: 'rust' | 'typescript';
   voices: number;
   /** Env 1-4 then LFO 1-4 of the most recently started voice. */
   mods: number[];

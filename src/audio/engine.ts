@@ -10,6 +10,7 @@ import { FxChain } from './fx';
 import type { FromCompute, FromWorklet, ToCompute, ToWorklet, WorkletStats } from './messages';
 import { Recorder } from './recorder';
 import workletUrl from './worklet.ts?worker&url';
+import { engineBytes } from './engine-bytes';
 
 const TABLE_PARAMS = Array.from({ length: OSC_COUNT }, (_, i) => pi(`osc${i + 1}.table`));
 const TYPE_PARAMS = Array.from({ length: OSC_COUNT }, (_, i) => pi(`osc${i + 1}.type`));
@@ -272,8 +273,17 @@ export class Engine implements SoundEngine {
    */
   static async start(ctx: AudioContext, compute: Compute, values: Float32Array, userTables: () => readonly string[]): Promise<Engine> {
     try {
+      // The Rust engine, compiled to WebAssembly; without it (an old browser, a failed download)
+      // the worklet plays the TypeScript one, which sounds the same.
+      const engine = engineBytes();
       await ctx.audioWorklet.addModule(workletUrl);
-      const node = new AudioWorkletNode(ctx, 'donkey', { numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [2, 2] });
+      const bytes = typeof WebAssembly === 'object' ? await engine : null;
+      const node = new AudioWorkletNode(ctx, 'donkey', {
+        numberOfInputs: 0,
+        numberOfOutputs: 2,
+        outputChannelCount: [2, 2],
+        processorOptions: { engine: bytes },
+      });
       return new Engine(ctx, node, compute, values, userTables);
     } catch (err) {
       // Release the audio device before the next attempt makes another context.

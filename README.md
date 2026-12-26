@@ -169,10 +169,17 @@ npm run build      # static site in dist/
 
 - **TypeScript + Vite**, no UI framework: the interface is generated from one parameter table
   (`src/dsp/params.ts`), so the engine, the UI and the preset format can't drift apart.
-- **Audio engine in an AudioWorklet** (`src/audio/worklet.ts` hosting `src/dsp/synth.ts`):
-  all voice DSP runs on the audio thread in plain TypeScript, with control-rate modulation every
-  32 samples and sample-accurate audio. The DSP modules have no Web Audio dependencies and are
-  unit-tested in Node.
+- **One sound engine for the app and the plugin.** The audio worklet (`src/audio/worklet.ts`)
+  plays the plugin's Rust engine (`plugin/dsp`), compiled to WebAssembly (`plugin/wasm`, built
+  into `src/audio/donkey.wasm` with `npm run engine:wasm`; needs Rust and
+  `rustup target add wasm32-unknown-unknown`). Control-rate modulation runs every 32 samples,
+  audio sample-accurately. The TypeScript engine in `src/dsp/` is the reference the Rust one is
+  tested against sample by sample, and what plays in a browser that can't run WebAssembly; About
+  shows which one is playing. If the engine can't be fetched within a few seconds, sound starts
+  on the TypeScript engine. After any sound change, redo the WebAssembly build:
+  `test/wasm.test.ts` compares the committed build with the TypeScript engine on every factory
+  preset, with bend, mod wheel, pressure and Aux moving, so it catches most stale builds, but
+  not a change those presets and controllers never reach.
 - **Wavetables and reverb impulse responses** are computed in a Web Worker
   (`src/audio/compute.worker.ts`) so the UI never stalls. Each table is stored at 10 mip levels
   so high notes don't alias.

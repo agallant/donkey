@@ -6,6 +6,8 @@
 import { decodeSample, isSample } from '../dsp/grains';
 import { CLASSIC_INDEX, CUSTOM_TABLE, OSC_COUNT, OSC_TYPE, additiveIndex, morphBlend, pi, syncBeats, userIndex } from '../dsp/params';
 import { Synth } from '../dsp/synth';
+import { engineBytes } from './engine-bytes';
+import { offlineSynth } from './wasm';
 import { additiveSpec } from '../dsp/wavetables';
 import type { Compute } from './engine';
 import { FxChain } from './fx';
@@ -18,7 +20,7 @@ const BLOCK = 128;
 const PREROLL_SECONDS = 0.5;
 
 /** Gives a synth every table and sound the patch needs (what the live engine sends its worklet). */
-export async function loadSynth(synth: Synth, values: ArrayLike<number>, userTables: readonly string[], compute: Compute): Promise<void> {
+export async function loadSynth(synth: Pick<Synth, 'setAll' | 'setTable' | 'setSample'>, values: ArrayLike<number>, userTables: readonly string[], compute: Compute): Promise<void> {
   synth.setAll(values);
   const jobs: Promise<void>[] = [compute.table(CLASSIC_INDEX).then((d) => synth.setTable(CLASSIC_INDEX, d))];
   for (let o = 0; o < OSC_COUNT; o++) {
@@ -71,7 +73,7 @@ export interface SynthRender {
  * Plays `keys` on a loaded synth from the top of a clock for `loop` frames, lets them go, and
  * renders `tail` frames more. Yields how far through it is (0..1), so the page can draw between slices.
  */
-export function* renderSynthSteps(synth: Synth, keys: readonly number[], loop: number, tail: number, velocity = 0.8): Generator<number, SynthRender, void> {
+export function* renderSynthSteps(synth: Pick<Synth, 'allNotesOff' | 'setTransport' | 'noteOn' | 'noteOff' | 'process'>, keys: readonly number[], loop: number, tail: number, velocity = 0.8): Generator<number, SynthRender, void> {
   const total = loop + tail;
   const out: SynthRender = { left: new Float32Array(total), right: new Float32Array(total), dryLeft: new Float32Array(total), dryRight: new Float32Array(total) };
   synth.allNotesOff(true);
@@ -148,7 +150,8 @@ export async function bounce(
   sampleRate = 48000,
   morph: ArrayLike<number> | null = null,
 ): Promise<ArrayBuffer | null> {
-  const synth = new Synth(sampleRate);
+  // The engine the app plays: the Rust one, or the TypeScript one where that can't load.
+  const synth = await offlineSynth(engineBytes(), sampleRate, () => new Synth(sampleRate));
   await loadSynth(synth, values, userTables, compute);
   if (tuning) synth.setTuning(tuning);
   // What plays: with a morph target, the blend as far in as the synth has it (the Morph knob and

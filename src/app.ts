@@ -47,6 +47,8 @@ interface UiPrefs {
   /** The first-run tour has been shown (finished or skipped). */
   toured?: boolean;
 }
+/** Which engine plays (on the About sheet's build line), once the audio has started. */
+const engineEl = h('span', {});
 const PREFS_KEY = 'donkey.v1.ui';
 
 /** Starts the app in `root`; `pluginInit` is the plugin's state when it runs inside the plugin. */
@@ -195,6 +197,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
           void e.suspend();
         }
         e.onStats = (s) => {
+          if (s.engine) engineEl.textContent = s.engine === 'rust' ? ' · Rust engine' : ' · TypeScript engine';
           // Under overload protection the count shows the limit too, in amber.
           voicesEl.textContent = s.cap > 0 ? `${s.voices} ≤ ${s.cap}` : String(s.voices);
           voicesEl.classList.toggle('limited', s.cap > 0);
@@ -844,7 +847,7 @@ function buildAbout(
       h('h3', { class: 'sheet-sub web-only' }, 'Install & offline'),
       h('p', { class: 'web-only' }, 'Add Donkey to your home screen (Share → Add to Home Screen on iPhone and iPad; Install app in Chrome). It then works offline. Your presets live on this device: use Export in the preset browser to back them up.'),
       h('p', { class: 'web-only' }, 'On iPhone, sound plays even with the silent switch on in recent iOS versions; if you hear nothing, check the volume and the switch.'),
-      h('p', { class: 'build' }, `Build ${__BUILD_LABEL__} · ${__BUILD_SHA__}`),
+      h('p', { class: 'build' }, `Build ${__BUILD_LABEL__} · ${__BUILD_SHA__}`, engineEl),
     ),
   );
   dialog.addEventListener('click', (e) => {

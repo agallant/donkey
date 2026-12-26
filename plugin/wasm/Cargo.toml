@@ -1,0 +1,13 @@
+[package]
+name = "donkey-wasm"
+description = "Donkey's sound engine for the browser: donkey-dsp compiled to WebAssembly for the web app's audio worklet."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+donkey-dsp = { path = "../dsp" }
