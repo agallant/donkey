@@ -582,6 +582,25 @@ export function morphValue(d: ParamDef, a: number, b: number, x: number): number
 export const PARAM_COUNT = PARAMS.length;
 const INDEX = new Map(PARAMS.map((d, i) => [d.id, i]));
 
+/** Every setting `at` (0..1) of the way from `a` into the morph target `b`, as the synth blends them. */
+export function morphBlend(a: ArrayLike<number>, b: ArrayLike<number>, at: number): Float32Array {
+  return Float32Array.from(a, (x, i) => (morphKeeps(PARAMS[i].id) ? x : morphValue(PARAMS[i], x, b[i], at)));
+}
+
+/** The performance controls Morph By can follow besides the macros (as the synth holds them). */
+export interface MorphControls {
+  wheel: number;
+  aux: number;
+  xy: ArrayLike<number>;
+}
+
+/** How far into its morph target a sound is: the Morph knob plus what Morph By follows (see Synth.updateMorph). */
+export function morphPosition(v: ArrayLike<number>, c: MorphControls): number {
+  const src = v[pi('morph.src')];
+  const add = src === 1 ? c.wheel : src >= 2 && src <= 5 ? v[pi(`macro${src - 1}`)] : src === 6 ? c.xy[0] : src === 7 ? c.xy[1] : src === 8 ? c.aux : 0;
+  return Math.max(0, Math.min(1, v[pi('morph.amount')] + add));
+}
+
 /** Index of a parameter in PARAMS (and in the worklet's value array). Throws on unknown ids. */
 export function pi(id: string): number {
   const i = INDEX.get(id);

@@ -521,6 +521,10 @@ impl Synth {
             self.note_off(note, channel);
             return;
         }
+        // As noteOn in synth.ts: start the note under the blend the morph has moved to.
+        if self.morph_on || self.morph_dirty {
+            self.update_morph();
+        }
         let Some(k) = Self::held_key(note, channel) else { return self.key_on(note, velocity, channel) };
         let p = &self.ctx.params;
         let mut out = [0; MAX_CHORD];
@@ -976,6 +980,23 @@ impl Synth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_starts_under_the_voice_mode_the_morph_just_moved_to() {
+        // As in test/morph.test.ts: Poly into Mono, the morph moved and a note played before the
+        // next block. The note mustn't start in Poly and be cut off when the block applies Mono.
+        let mut s = Synth::new(48_000.0, Rng::new(1));
+        let mut to = crate::params::default_values();
+        to[P.voice_mode] = 1.0;
+        s.set_morph(Some(&to));
+        let (mut l, mut r) = (vec![0f32; BLOCK], vec![0f32; BLOCK]);
+        s.process(&mut l, &mut r, BLOCK, None);
+        s.set_param(P.morph_amount, 1.0);
+        s.note_on(60, 1.0, 0);
+        s.process(&mut l, &mut r, BLOCK, None);
+        assert_eq!(s.params()[P.voice_mode], 1.0);
+        assert_eq!(s.active_voices(), 1);
+    }
 
     #[test]
     fn a_short_wavetable_leaves_the_slot_as_it_was() {

@@ -4,7 +4,7 @@
 // end are laid back over the start, as they'd sound with the loop going round.
 
 import { decodeSample, isSample } from '../dsp/grains';
-import { CLASSIC_INDEX, CUSTOM_TABLE, OSC_COUNT, OSC_TYPE, PARAMS, additiveIndex, morphKeeps, morphValue, pi, syncBeats, userIndex } from '../dsp/params';
+import { CLASSIC_INDEX, CUSTOM_TABLE, OSC_COUNT, OSC_TYPE, additiveIndex, morphBlend, pi, syncBeats, userIndex } from '../dsp/params';
 import { Synth } from '../dsp/synth';
 import { additiveSpec } from '../dsp/wavetables';
 import type { Compute } from './engine';
@@ -105,12 +105,7 @@ export function wrapLoop(ch: Float32Array, loop: number): Float32Array {
 }
 
 /** Runs a synth render through the effects rack, as the app plays it, offline. */
-export async function applyEffects(r: SynthRender, values: ArrayLike<number>, sampleRate: number, compute: Compute, morph: ArrayLike<number> | null = null): Promise<[Float32Array, Float32Array]> {
-  // With a morph target, the effects are as far into it as the Morph knob says (as the synth's are).
-  if (morph) {
-    const at = Math.max(0, Math.min(1, values[pi('morph.amount')]));
-    values = Float32Array.from(values, (a, i) => (morphKeeps(PARAMS[i].id) ? a : morphValue(PARAMS[i], a, morph[i], at)));
-  }
+export async function applyEffects(r: SynthRender, values: ArrayLike<number>, sampleRate: number, compute: Compute): Promise<[Float32Array, Float32Array]> {
   const frames = r.left.length;
   // The effects glide to their settings from wherever they start: a moment of silence first lets
   // them get there before the sound does.
@@ -156,17 +151,30 @@ export async function bounce(
   const synth = new Synth(sampleRate);
   await loadSynth(synth, values, userTables, compute);
   if (tuning) synth.setTuning(tuning);
+  // What plays: with a morph target, the blend as far in as the synth has it (the Morph knob and
+  // whatever Morph By follows), so the effects, the tail and the additive tables are the blend's.
+  let played: ArrayLike<number> = values;
   if (morph) {
-    // Its built-in wavetables too (its oscillators play from halfway).
+    synth.setMorph(morph);
+    played = morphBlend(values, morph, synth.morph);
+    // What its oscillators play from halfway: built-in wavetables, and this sound's own
+    // recordings and custom tables (a target plays those, as it does live).
     const jobs: Promise<void>[] = [];
     for (let o = 0; o < OSC_COUNT; o++) {
-      const t = morph[pi(`osc${o + 1}.table`)];
-      if (morph[pi(`osc${o + 1}.type`)] === OSC_TYPE.table && t !== CUSTOM_TABLE) jobs.push(compute.table(t).then((d) => synth.setTable(t, d)));
+      const k = `osc${o + 1}`;
+      const type = morph[pi(`${k}.type`)];
+      const t = morph[pi(`${k}.table`)];
+      const raw = userTables[o] ?? '';
+      if (type === OSC_TYPE.sample && isSample(raw)) synth.setSample(o, decodeSample(raw));
+      else if (type === OSC_TYPE.table && t === CUSTOM_TABLE) {
+        if (raw && !isSample(raw)) jobs.push(compute.user(raw).then((d) => synth.setTable(userIndex(o), d)));
+      } else if (type === OSC_TYPE.table) jobs.push(compute.table(t).then((d) => synth.setTable(t, d)));
+      // An oscillator additive in the blend plays the blended spectrum.
+      if (played[pi(`${k}.type`)] === OSC_TYPE.additive) jobs.push(compute.additive(additiveSpec(played, o)).then((d) => synth.setTable(additiveIndex(o), d)));
     }
     await Promise.all(jobs);
-    synth.setMorph(morph);
   }
-  const { loop, tail } = bounceLength(values, bars, sampleRate);
+  const { loop, tail } = bounceLength(played, bars, sampleRate);
   const run = renderSynthSteps(synth, keys, loop, tail);
   let slice = performance.now();
   let r = run.next();
@@ -179,7 +187,7 @@ export async function bounce(
     }
     r = run.next();
   }
-  const [l, rt] = await applyEffects(r.value, values, sampleRate, compute, morph);
+  const [l, rt] = await applyEffects(r.value, played, sampleRate, compute);
   if (cancelled()) return null;
   progress(1);
   return encodeWav([wrapLoop(l, loop)], [wrapLoop(rt, loop)], sampleRate);

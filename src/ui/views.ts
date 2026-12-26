@@ -477,6 +477,7 @@ export function playView(
   openPatterns: () => void = () => undefined,
   openMidi: () => void = () => undefined,
   presets: () => readonly { group: string; patches: readonly Patch[] }[] = () => [],
+  morphAt?: () => number,
 ): HTMLElement {
   const wrap = h('div', { class: 'panels' });
   const g = 'Voice';
@@ -536,7 +537,7 @@ export function playView(
       ),
     ),
   );
-  wrap.append(morphPanel(store, presets));
+  wrap.append(morphPanel(store, presets, morphAt));
   wrap.append(xyPads);
   return wrap;
 }

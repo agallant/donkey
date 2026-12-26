@@ -493,6 +493,8 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
           () => midiExport.open(),
           // The presets a sound can morph into: yours, then the factory's by category.
           () => [{ group: 'Your presets', patches: library.all }, ...CATEGORIES.map((c) => ({ group: c, patches: FACTORY.filter((p) => p.category === c) }))],
+          // Where the sound plays in its morph, Morph By's control included (with no engine yet, the knob's).
+          () => engine?.morphAt() ?? Math.max(0, Math.min(1, store.get('morph.amount'))),
         ),
     ],
   ];

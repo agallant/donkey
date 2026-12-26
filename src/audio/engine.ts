@@ -3,7 +3,7 @@
 // a user gesture (browsers, iOS Safari above all, keep audio locked until then).
 
 import { decodeSample, isSample } from '../dsp/grains';
-import { CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, additiveIndex, morphKeeps, morphValue, pi, userIndex } from '../dsp/params';
+import { CLASSIC_INDEX, CUSTOM_TABLE, HARMONICS, OSC_COUNT, OSC_TYPE, PARAMS, PARAM_COUNT, additiveIndex, morphBlend, morphKeeps, morphPosition, morphValue, pi, userIndex } from '../dsp/params';
 import { type AdditiveSpec, additiveSpec, sineTable } from '../dsp/wavetables';
 import type { TuningSetting } from '../ui/tuning';
 import { FxChain } from './fx';
@@ -66,6 +66,8 @@ export interface SoundEngine {
   clock(bpm: number | null, beat: number | null): void;
   /** The sound to morph into (every setting), or null for none: see Synth.setMorph. */
   morph(values: ArrayLike<number> | null): void;
+  /** How far into the morph target the sound is now, with what Morph By follows. */
+  morphAt(): number;
 }
 
 /** Builds wavetables and impulse responses in a worker and caches the tables. */
@@ -241,7 +243,7 @@ export class Engine implements SoundEngine {
     this.fx.update(this.read);
     this.syncTables();
     // A patch restored at startup may already use Additive oscillators: build their tables now.
-    for (let o = 0; o < OSC_COUNT; o++) this.syncAdditive(o, true);
+    for (let o = 0; o < OSC_COUNT; o++) this.syncAdditive(o, 'now');
   }
 
   /**
@@ -295,17 +297,47 @@ export class Engine implements SoundEngine {
   private controls = { wheel: 0, aux: 0, xy: [0.5, 0.5] };
 
   /** How far into the morph target the synth is: see Synth.updateMorph. */
-  private morphAt(): number {
-    const v = this.values;
-    const src = v[pi('morph.src')];
-    const c = this.controls;
-    const add = src === 1 ? c.wheel : src >= 2 && src <= 5 ? v[pi(`macro${src - 1}`)] : src === 6 ? c.xy[0] : src === 7 ? c.xy[1] : src === 8 ? c.aux : 0;
-    return Math.max(0, Math.min(1, v[pi('morph.amount')] + add));
+  morphAt(): number {
+    return morphPosition(this.values, this.controls);
   }
 
-  /** A control Morph By may follow moved: the effects follow it too. */
+  /** A control Morph By may follow moved: the effects and additive tables follow it too. */
   private morphControl(src: number): void {
-    if (this.morphTo && this.values[pi('morph.src')] === src) this.fx.update(this.read);
+    if (this.morphTo && this.values[pi('morph.src')] === src) {
+      this.fx.update(this.read);
+      this.morphMoved();
+    }
+  }
+
+  /** What the synth plays: the sound's own settings, blended into its morph target as far as it is. */
+  private played(): ArrayLike<number> {
+    return this.morphTo ? morphBlend(this.values, this.morphTo, this.morphAt()) : this.values;
+  }
+
+  /**
+   * The morph moved: an oscillator that's additive on either side rebuilds its table from the
+   * blended spectrum (at most every so often while it keeps moving).
+   */
+  private morphMoved(): void {
+    const to = this.morphTo;
+    if (!to) return;
+    for (let o = 0; o < OSC_COUNT; o++) {
+      if (this.values[TYPE_PARAMS[o]] === OSC_TYPE.additive || to[TYPE_PARAMS[o]] === OSC_TYPE.additive) this.syncAdditive(o, 'throttle');
+    }
+  }
+
+  /** Sends built-in wavetable `index` (or the classic table Basic and FM share), if not sent yet. */
+  private sendTable(index: number): void {
+    if (this.sentTables.has(index)) return;
+    this.sentTables.add(index);
+    this.compute.table(index).then(
+      (data) => this.post({ t: 'table', i: index, data }),
+      (err: unknown) => {
+        // Retry the next time the table is selected (or a patch is loaded).
+        this.sentTables.delete(index);
+        console.warn(`Wavetable ${index} could not be built`, err);
+      },
+    );
   }
 
   get sampleRate(): number {
@@ -347,17 +379,7 @@ export class Engine implements SoundEngine {
         this.syncUser(o);
         continue;
       }
-      const index = type !== OSC_TYPE.table ? CLASSIC_INDEX : this.values[TABLE_PARAMS[o]];
-      if (this.sentTables.has(index)) continue;
-      this.sentTables.add(index);
-      this.compute.table(index).then(
-        (data) => this.post({ t: 'table', i: index, data }),
-        (err: unknown) => {
-          // Retry the next time the table is selected (or a patch is loaded).
-          this.sentTables.delete(index);
-          console.warn(`Wavetable ${index} could not be built`, err);
-        },
-      );
+      this.sendTable(type !== OSC_TYPE.table ? CLASSIC_INDEX : this.values[TABLE_PARAMS[o]]);
     }
   }
 
@@ -422,23 +444,33 @@ export class Engine implements SoundEngine {
   private additiveTimers: (ReturnType<typeof setTimeout> | undefined)[] = [];
   private additiveSeq: number[] = Array.from({ length: OSC_COUNT }, () => 0);
 
-  /** Rebuilds oscillator `o`'s additive table shortly after the last edit (bars are dragged continuously). */
-  private syncAdditive(o: number, immediate = false): void {
-    // Any edit makes builds already under way out of date, even before this one's debounce timer runs.
-    const seq = ++this.additiveSeq[o];
-    if (this.values[TYPE_PARAMS[o]] !== OSC_TYPE.additive) return;
+  /**
+   * Rebuilds oscillator `o`'s additive table from the spectrum it plays (blended into the morph
+   * target, with one): shortly after the last edit (bars are dragged continuously), `now`, or
+   * with `throttle` at most every so often while something keeps moving (a morph sweep).
+   */
+  private syncAdditive(o: number, when: 'now' | 'debounce' | 'throttle' = 'debounce'): void {
+    // Any edit makes builds already under way out of date, even before this one's timer runs.
+    ++this.additiveSeq[o];
+    if (this.played()[TYPE_PARAMS[o]] !== OSC_TYPE.additive) return;
+    if (when === 'throttle' && this.additiveTimers[o] !== undefined) return;
     clearTimeout(this.additiveTimers[o]);
+    this.additiveTimers[o] = undefined;
     const run = () => {
-      const spec: AdditiveSpec = additiveSpec(this.values, o);
+      this.additiveTimers[o] = undefined;
+      const latest = this.additiveSeq[o];
+      const played = this.played();
+      if (played[TYPE_PARAMS[o]] !== OSC_TYPE.additive) return;
+      const spec: AdditiveSpec = additiveSpec(played, o);
       this.compute.additive(spec).then(
         (data) => {
           // A newer edit has happened since this build was requested: this result is out of date.
-          if (seq === this.additiveSeq[o]) this.post({ t: 'table', i: additiveIndex(o), data });
+          if (latest === this.additiveSeq[o]) this.post({ t: 'table', i: additiveIndex(o), data });
         },
         (err: unknown) => console.warn(`Additive table ${o + 1} could not be built`, err),
       );
     };
-    if (immediate) run();
+    if (when === 'now') run();
     else this.additiveTimers[o] = setTimeout(run, 60);
   }
 
@@ -452,6 +484,7 @@ export class Engine implements SoundEngine {
       const id = PARAMS[index].id;
       // The tempo, and with a morph target what moves the morph, change what the effects hear.
       if (id === 'global.tempo' || (this.morphTo && (id.startsWith('morph.') || /^macro\d$/.test(id)))) this.fx.update(this.read);
+      if (this.morphTo && (id.startsWith('morph.') || /^macro\d$/.test(id))) this.morphMoved();
     } else {
       this.fx.update(this.read);
     }
@@ -461,7 +494,7 @@ export class Engine implements SoundEngine {
   patchChanged(): void {
     this.post({ t: 'patch', values: this.values.slice(0, PARAM_COUNT) });
     this.syncTables();
-    for (let o = 0; o < OSC_COUNT; o++) this.syncAdditive(o, true);
+    for (let o = 0; o < OSC_COUNT; o++) this.syncAdditive(o, 'now');
     this.fx.update(this.read);
   }
 
@@ -512,19 +545,19 @@ export class Engine implements SoundEngine {
   morph(values: ArrayLike<number> | null): void {
     this.morphTo = values ? Float32Array.from(values) : null;
     this.post({ t: 'morph', values: this.morphTo ? this.morphTo.slice() : null });
-    // Its built-in wavetables, which its oscillators play from halfway.
+    // What its oscillators play from halfway: built-in wavetables, the classic table Basic and FM
+    // share, and this sound's own recordings and custom tables (sent even if this side doesn't use them).
     if (this.morphTo) {
       for (let o = 0; o < OSC_COUNT; o++) {
-        if (this.morphTo[TYPE_PARAMS[o]] !== OSC_TYPE.table) continue;
-        const index = this.morphTo[TABLE_PARAMS[o]];
-        if (index === CUSTOM_TABLE || this.sentTables.has(index)) continue;
-        this.sentTables.add(index);
-        this.compute.table(index).then(
-          (data) => this.post({ t: 'table', i: index, data }),
-          () => this.sentTables.delete(index),
-        );
+        const type = this.morphTo[TYPE_PARAMS[o]];
+        if (type === OSC_TYPE.additive) continue;
+        if (type === OSC_TYPE.sample) this.syncSample(o);
+        else if (type === OSC_TYPE.table && this.morphTo[TABLE_PARAMS[o]] === CUSTOM_TABLE) this.syncUser(o);
+        else this.sendTable(type === OSC_TYPE.table ? this.morphTo[TABLE_PARAMS[o]] : CLASSIC_INDEX);
       }
     }
+    // Additive tables are built from the blend (or, with no target any more, the sound's own).
+    for (let o = 0; o < OSC_COUNT; o++) this.syncAdditive(o, 'now');
     this.fx.update(this.read);
   }
   /** Starts recording what plays. */

@@ -7,7 +7,7 @@
 // Parameters are the host's: an edit here becomes a host parameter change, so it can be automated
 // and undone in the DAW, and automation played back by the host moves the knobs here.
 
-import { PARAMS, PARAM_COUNT, sanitize } from '../dsp/params';
+import { PARAMS, PARAM_COUNT, morphPosition, sanitize } from '../dsp/params';
 import { type MidiSettings, sanitizeMidiSettings } from '../ui/midi';
 import { type TuningSetting, cleanTuningSetting } from '../ui/tuning';
 import type { SoundEngine } from './engine';
@@ -413,6 +413,7 @@ export class PluginEngine implements SoundEngine {
   }
   wheel(v: number): void {
     send({ t: 'wheel', v });
+    this.controls.wheel = v;
   }
   pressure(v: number): void {
     send({ t: 'pressure', v });
@@ -425,9 +426,11 @@ export class PluginEngine implements SoundEngine {
   }
   aux(v: number): void {
     send({ t: 'aux', v });
+    this.controls.aux = v;
   }
   xy(i: number, v: number): void {
     send({ t: 'xy', i, v });
+    if (i === 0 || i === 1) this.controls.xy[i] = v;
   }
   sustain(on: boolean): void {
     send({ t: 'sustain', on });
@@ -442,6 +445,11 @@ export class PluginEngine implements SoundEngine {
   /** The DAW is the clock inside the plugin. */
   clock(): void {}
 
+  /** The controls Morph By can follow, as sent from this window (see morphAt). */
+  private controls = { wheel: 0, aux: 0, xy: [0.5, 0.5] };
+  morphAt(): number {
+    return morphPosition(this.values, this.controls);
+  }
   /** The plugin keeps the morph target with the project, and plays it with the window closed. */
   morph(values: ArrayLike<number> | null): void {
     send({ t: 'morph', values: values ? Array.from(values) : null });
