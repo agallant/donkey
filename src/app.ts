@@ -305,7 +305,7 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
     diceHeld = false;
   });
   const patterns = new PatternDialog(store);
-  const midiExport = new MidiExportSheet(store);
+  const midiExport = new MidiExportSheet(store, compute, () => tuning);
   const nameEl = h('span', { class: 'preset-name-text' });
   const catEl = h('span', { class: 'preset-cat' });
   const renderName = () => {

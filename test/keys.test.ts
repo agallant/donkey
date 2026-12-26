@@ -56,19 +56,21 @@ describe('scale and chord keys', () => {
   });
 
   it('never plays the same note twice, nor past the top key', () => {
+    const bad: string[] = [];
     for (let scale = 0; scale < SCALES.length; scale++) {
       for (let chord = 0; chord < CHORD_NAMES.length; chord++) {
         for (let root = 0; root < 12; root++) {
           for (let n = 0; n < 128; n++) {
             const out = notes(n, root, scale, chord);
-            expect(out.length).toBeGreaterThan(0);
-            expect(out.length).toBeLessThanOrEqual(MAX_CHORD);
-            expect(new Set(out).size).toBe(out.length);
-            for (const m of out) expect(m >= 0 && m <= 127).toBe(true);
+            // Collected rather than asserted one by one: a million expect() calls take seconds.
+            const ok =
+              out.length > 0 && out.length <= MAX_CHORD && new Set(out).size === out.length && Array.from(out).every((m) => m >= 0 && m <= 127);
+            if (!ok) bad.push(`scale ${scale} chord ${chord} root ${root} key ${n}: ${out.join(' ')}`);
           }
         }
       }
     }
+    expect(bad).toEqual([]);
   });
 
   it('plays a chord from one key and lets all of it go together', () => {

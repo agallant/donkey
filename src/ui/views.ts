@@ -496,7 +496,7 @@ export function playView(store: Store, xyPads: HTMLElement, openPatterns: () => 
   wrap.append(
     panel(
       'Pattern',
-      { headerExtra: [h('button', { type: 'button', class: 'btn', onclick: openMidi }, 'MIDI…'), h('button', { type: 'button', class: 'btn', onclick: openPatterns }, 'Patterns…')] },
+      { headerExtra: [h('button', { type: 'button', class: 'btn', onclick: openMidi, 'aria-label': 'Export the pattern as MIDI or a WAV loop' }, 'Export…'), h('button', { type: 'button', class: 'btn', onclick: openPatterns }, 'Patterns…')] },
       stepsEditor(store),
     ),
   );

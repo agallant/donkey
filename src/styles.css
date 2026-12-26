@@ -1601,7 +1601,7 @@ a.btn {
   line-height: 1.5;
 }
 
-/* ---- Export MIDI ---------------------------------------------------------------------------- */
+/* ---- Export pattern--------------------------------------------------------------------------- */
 .midi-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
