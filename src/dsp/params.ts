@@ -157,8 +157,13 @@ export const FT = {
 } as const;
 export const FILTER_ROUTING = ['Serial', 'Parallel'] as const;
 
-export const LFO_SHAPES = ['Sine', 'Triangle', 'Saw Up', 'Saw Down', 'Square', 'S & H', 'Smooth Rnd'] as const;
-export const LFO_MODES = ['Retrigger', 'Free'] as const;
+export const LFO_SHAPES = ['Sine', 'Triangle', 'Saw Up', 'Saw Down', 'Square', 'S & H', 'Smooth Rnd', 'Drawn'] as const;
+/** One Shot runs through the shape once from each note and holds its end: an envelope. */
+export const LFO_MODES = ['Retrigger', 'Free', 'One Shot'] as const;
+/** Steps a Drawn LFO shape can have. */
+export const DRAWN_STEPS = 16;
+/** A new Drawn shape: a ramp down over its first 8 steps (a saw, or a decay in One Shot). */
+export const drawnDefault = (step: number): number => Math.max(-1, Math.round((1 - (2 * (step - 1)) / 7) * 1000) / 1000);
 export const POLARITY = ['Bipolar', 'Unipolar'] as const;
 
 /** Tempo divisions and their length in beats (quarter notes). */
@@ -449,6 +454,11 @@ function buildParams(): ParamDef[] {
     out.push(p(`${k}.phase`, 'Phase', 'lin', 0, 1, 0));
     out.push(choice(`${k}.mode`, 'Mode', LFO_MODES, 0));
     out.push(choice(`${k}.polarity`, 'Polarity', POLARITY, 0));
+    // The Drawn shape: its steps' levels, how many of them it uses, and how smoothly it glides
+    // from one to the next (0 = stepped, 1 = a curve through them).
+    out.push(p(`${k}.steps`, 'Steps', 'int', 2, DRAWN_STEPS, 8));
+    out.push(p(`${k}.smooth`, 'Smooth', 'lin', 0, 1, 0));
+    for (let s = 1; s <= DRAWN_STEPS; s++) out.push(p(`${k}.pt${s}`, `Step ${s}`, 'lin', -1, 1, drawnDefault(s), { bipolar: true }));
   }
 
   for (let m = 1; m <= MOD_SLOTS; m++) {

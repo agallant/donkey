@@ -1,5 +1,7 @@
 // The tab pages: oscillators, filters, modulators, matrix, effects and play settings.
 
+import { LfoShape } from '../dsp/lfo';
+import { drawnEditor } from './drawn';
 import { isSample } from '../dsp/grains';
 import type { SoundKind } from './soundtable';
 import type { Compute } from '../audio/engine';
@@ -348,6 +350,9 @@ export function modView(store: Store): { el: HTMLElement; meters: ModMeters } {
     const g = `LFO ${l}`;
     const rate = knob(store, `${k}.rate`, { group: g });
     store.watch(pi(`${k}.sync`), (v) => rate.classList.toggle('is-off', v > 0));
+    // The Drawn shape's own controls, shown only for it.
+    const drawn = h('div', { class: 'drawn-section' }, drawnEditor(store, l, g), row(knob(store, `${k}.steps`, { group: g }), knob(store, `${k}.smooth`, { group: g })));
+    store.watch(pi(`${k}.shape`), (v) => (drawn.hidden = v !== LfoShape.Drawn));
     wrap.append(
       panel(
         g,
@@ -358,6 +363,7 @@ export function modView(store: Store): { el: HTMLElement; meters: ModMeters } {
           row(select(store, `${k}.shape`, { group: g }), select(store, `${k}.sync`, { group: g })),
           row(rate, knob(store, `${k}.phase`, { group: g }), knob(store, `${k}.delay`, { group: g }), knob(store, `${k}.fade`, { group: g })),
           row(select(store, `${k}.mode`, { group: g }), select(store, `${k}.polarity`, { group: g })),
+          drawn,
         ),
       ),
     );

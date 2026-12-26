@@ -59,7 +59,7 @@ export class ModMap {
       // The Rate knob is the base only for a free-running LFO: synced, the tempo sets it.
       const l = dest.index + 1;
       const v = this.store.values;
-      return v[pi(`lfo${l}.mode`)] === 0 && syncBeats(v[pi(`lfo${l}.sync`)]) === 0 ? pi(`lfo${l}.rate`) : null;
+      return v[pi(`lfo${l}.mode`)] !== 1 && syncBeats(v[pi(`lfo${l}.sync`)]) === 0 ? pi(`lfo${l}.rate`) : null;
     }
     return null;
   }

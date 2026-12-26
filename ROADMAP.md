@@ -24,9 +24,9 @@ updated as they merge.
    keyboard and a DAW's notes follow it too.
 9. **Sync to other gear (MIDI clock).** *(Done.)* The arpeggiator and sequencer follow the tempo of a drum
    machine, DAW or another app, and can send it.
-10. **Bounce a pattern to WAV.** *(This PR.)* Render a pattern or chain into a seamless loop in a second or two,
+10. **Bounce a pattern to WAV.** *(Done.)* Render a pattern or chain into a seamless loop in a second or two,
     instead of recording it live.
-11. **Drawable modulation shapes.** Draw your own LFO or envelope shape, step by step or as a
+11. **Drawable modulation shapes.** *(This PR.)* Draw your own LFO or envelope shape, step by step or as a
     curve, in both the web and plugin sound engines.
 12. **Morph between two presets.** One slider (and a mod target) blends every setting from one
     sound to another.
