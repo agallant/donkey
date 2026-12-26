@@ -1416,6 +1416,20 @@ mod tests {
     }
 
     #[test]
+    fn the_interface_hears_where_the_hosts_mod_wheel_put_the_morph() {
+        // Morph By the mod wheel, the knob at 0, the wheel moved by the DAW's MIDI (which the
+        // interface never sees): the stats tell it how far in the synth plays, for Keep.
+        let mut e = with(&[("morph.src", 1.0)]);
+        e.inbox.morph(Some(donkey_dsp::params::default_values().into_boxed_slice()));
+        e.receive();
+        crate::midi::MidiParser::default().handle(0xB0, 1, 127, &mut e);
+        for _ in 0..STATS_EVERY {
+            e.render(QUANTUM);
+        }
+        assert_eq!(f32::from_bits(e.stats.morph.load(Ordering::Relaxed)), 1.0);
+    }
+
+    #[test]
     fn additive_builds_land_while_the_morph_keeps_moving() {
         // Additive into a brighter additive target, the morph automated without pause: each
         // build is a step of the sweep and is installed, though the morph has moved on since.
