@@ -88,7 +88,7 @@ export function drawnEditor(store: Store, l: number, group: string): HTMLElement
   // Drawing: one gesture (one undo step) across as many steps as the pointer crosses.
   let pointer = -1;
   /** Where the stroke was at the last pointer event, so a fast stroke fills the steps between. */
-  let last: { s: number; v: number } | null = null;
+  let last: { s: number; v: number; n: number } | null = null;
   const paint = (e: PointerEvent) => {
     const r = track.getBoundingClientRect();
     // A hidden editor (the shape changed mid-stroke) has no size: nothing to draw on.
@@ -98,12 +98,13 @@ export function drawnEditor(store: Store, l: number, group: string): HTMLElement
     let v = 1 - (2 * (e.clientY - r.top)) / r.height;
     // Near the middle means zero, so it's easy to hit.
     if (Math.abs(v) < 0.05) v = 0;
-    if (last && Math.abs(s - last.s) > 1) {
+    // Only within the same step count: Steps changed mid-stroke means the old position is stale.
+    if (last && last.n === n && Math.abs(s - last.s) > 1) {
       const dir = Math.sign(s - last.s);
       for (let t = last.s + dir; t !== s; t += dir) set(t, last.v + ((v - last.v) * (t - last.s)) / (s - last.s));
     }
     set(s, v);
-    last = { s, v };
+    last = { s, v, n };
   };
   const end = (e: PointerEvent) => {
     if (e.pointerId !== pointer) return;
