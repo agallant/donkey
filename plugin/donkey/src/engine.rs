@@ -38,11 +38,17 @@ pub const fn user_index(osc: usize) -> usize {
     CLASSIC_INDEX + 1 + OSC_COUNT + osc
 }
 
+/// Counts the engines made in this process. The background thread outlives an engine (the host
+/// can reinitialize the plugin while a build is on its way), and a new engine starts its build
+/// counters again, so each build says which engine asked for it.
+static ENGINES: AtomicU32 = AtomicU32::new(0);
+
 /// Work for the background thread.
 pub enum Job {
     Table(usize),
-    /// `seq` is the edit it was asked for after, `step` counts the builds asked for (see `apply`).
-    Additive { osc: usize, seq: u32, step: u32, spec: Box<AdditiveSpec> },
+    /// `engine` is the engine that asked (see ENGINES), `seq` the edit it was asked for after,
+    /// `step` counts the builds asked for (see `apply`).
+    Additive { engine: u32, osc: usize, seq: u32, step: u32, spec: Box<AdditiveSpec> },
     /// An impulse response at this sample rate.
     Reverb(ReverbRequest, f64),
     /// Something the audio thread let go of, to be freed here instead.
@@ -62,7 +68,7 @@ type MorphTarget = Option<Box<[f32]>>;
 /// Messages to the audio thread: finished background work, and changes from the main thread.
 pub enum Msg {
     Table(usize, Arc<[f32]>),
-    Additive { osc: usize, seq: u32, step: u32, data: Arc<[f32]> },
+    Additive { engine: u32, osc: usize, seq: u32, step: u32, data: Arc<[f32]> },
     /// A convolver, and the sample rate its impulse response was built for.
     Reverb(ReverbRequest, f64, Box<Convolver>),
     /// Oscillator `osc`'s own sound (None for the plain sine an empty slot holds), built for the
@@ -248,7 +254,7 @@ impl Job {
     pub fn run(self) -> Option<Msg> {
         match self {
             Job::Table(index) => Some(Msg::Table(index, build_table(index).into())),
-            Job::Additive { osc, seq, step, spec } => Some(Msg::Additive { osc, seq, step, data: build_additive(&spec).into() }),
+            Job::Additive { engine, osc, seq, step, spec } => Some(Msg::Additive { engine, osc, seq, step, data: build_additive(&spec).into() }),
             Job::Reverb(req, sr) => {
                 let mut rng = Rng::from_time();
                 let (l, r) = reverb_ir::impulse_response(req.size, req.damp, sr, || rng.next());
@@ -338,6 +344,8 @@ pub struct Engine {
     /// Counts the builds asked for, and the newest one installed, so an older one never replaces it.
     additive_asked: [u32; OSC_COUNT],
     additive_installed: [u32; OSC_COUNT],
+    /// This engine's number (see ENGINES).
+    generation: u32,
     /// Frames left before an edited additive table is rebuilt (None = nothing pending).
     additive_wait: [Option<usize>; OSC_COUNT],
     reverb_pending: Option<(i64, i64)>,
@@ -430,6 +438,7 @@ impl Engine {
             additive_seq: [0; OSC_COUNT],
             additive_asked: [0; OSC_COUNT],
             additive_installed: [0; OSC_COUNT],
+            generation: ENGINES.fetch_add(1, Ordering::Relaxed).wrapping_add(1),
             additive_wait: [Some(0); OSC_COUNT],
             reverb_pending: None,
             user_gen,
@@ -687,11 +696,12 @@ impl Engine {
     pub fn apply(&mut self, m: Msg) {
         match m {
             Msg::Table(i, data) => self.install(i, data),
-            Msg::Additive { osc, seq, step, data } => {
+            Msg::Additive { engine, osc, seq, step, data } => {
                 // An edit since this build was asked for makes it out of date. The morph moving
                 // doesn't: each build during a sweep is a step of it, installed unless a later
                 // step already has been (so the table keeps following a sweep that never stops).
-                if seq == self.additive_seq[osc] && step.wrapping_sub(self.additive_installed[osc]) as i32 > 0 {
+                // A build a previous engine asked for is never this one's.
+                if engine == self.generation && seq == self.additive_seq[osc] && step.wrapping_sub(self.additive_installed[osc]) as i32 > 0 {
                     self.additive_installed[osc] = step;
                     self.install(additive_index(osc), data);
                 } else {
@@ -877,7 +887,7 @@ impl Engine {
                 self.additive_wait[o] = None;
                 if self.synth.params()[P.osc[o].kind] == OSC_TYPE_ADDITIVE {
                     self.additive_asked[o] = self.additive_asked[o].wrapping_add(1);
-                    let job = Job::Additive { osc: o, seq: self.additive_seq[o], step: self.additive_asked[o], spec: Box::new(self.additive_spec(o)) };
+                    let job = Job::Additive { engine: self.generation, osc: o, seq: self.additive_seq[o], step: self.additive_asked[o], spec: Box::new(self.additive_spec(o)) };
                     if jobs(job).is_some() {
                         self.additive_wait[o] = Some(0);
                     }
@@ -1427,6 +1437,25 @@ mod tests {
             e.render(QUANTUM);
         }
         assert_eq!(f32::from_bits(e.stats.morph.load(Ordering::Relaxed)), 1.0);
+    }
+
+    #[test]
+    fn a_previous_engines_additive_build_is_never_installed() {
+        // The host reinitializes the plugin while a build is on its way: the new engine starts
+        // its counters again, so the old build's numbers could look current.
+        let mut old = with(&[("osc1.type", OSC_TYPE_ADDITIVE)]);
+        let mut jobs = Vec::new();
+        old.request(48000, &mut |j| {
+            jobs.push(j);
+            None
+        });
+        let late = jobs.into_iter().find(|j| matches!(j, Job::Additive { osc: 0, .. })).expect("a build");
+        let mut new = with(&[("osc1.type", OSC_TYPE_ADDITIVE)]);
+        new.request(48000, &mut |_| None);
+        let installed = new.additive_installed[0];
+        new.apply(late.run().unwrap());
+        assert_eq!(new.additive_installed[0], installed);
+        assert!(!new.synth.has_table(additive_index(0)));
     }
 
     #[test]
