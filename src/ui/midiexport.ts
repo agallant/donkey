@@ -195,13 +195,14 @@ export class MidiExportSheet {
       } catch (e) {
         if (session !== this.session) return;
         this.busy = false;
-        this.saveBtn.disabled = this.shareBtn.disabled = false;
+        this.refresh();
         this.status.textContent = `The file couldn’t be made: ${e instanceof Error ? e.message : String(e)}`;
         return;
       }
       if (session !== this.session || !bytes) return;
       this.busy = false;
-      this.saveBtn.disabled = this.shareBtn.disabled = false;
+      // The format may have changed while the file was made: recheck what can be exported.
+      this.refresh();
       file = new File([bytes], name, { type: wav ? 'audio/wav' : 'audio/midi' });
       this.made = { key, file };
     }

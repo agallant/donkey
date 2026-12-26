@@ -41,7 +41,7 @@ export async function loadSynth(synth: Synth, values: ArrayLike<number>, userTab
 export function bounceLength(values: ArrayLike<number>, bars: number, sampleRate: number): { loop: number; tail: number } {
   const tempo = values[pi('global.tempo')];
   const loop = Math.round(((bars * 4 * 60) / tempo) * sampleRate);
-  // Long enough for the longest release, delay feedback and reverb to fade.
+  // Long enough for the longest release, then the delay's feedback and the reverb, to fade.
   let release = 0;
   for (let e = 1; e <= 4; e++) release = Math.max(release, values[pi(`env${e}.release`)]);
   const reverb = values[pi('fx.reverb.on')] > 0.5 ? values[pi('fx.reverb.size')] + values[pi('fx.reverb.predelay')] / 1000 : 0;
@@ -54,7 +54,8 @@ export function bounceLength(values: ArrayLike<number>, bars: number, sampleRate
     const repeats = fb > 0.001 ? Math.max(1, Math.log(0.001) / Math.log(fb)) : 1;
     delay = time * (1 + repeats);
   }
-  const tail = Math.min(MAX_TAIL_SECONDS, 0.25 + Math.max(release, reverb, delay));
+  // In series: the delay echoes the release, and the reverb (after the delay in the rack) carries on from both.
+  const tail = Math.min(MAX_TAIL_SECONDS, 0.25 + release + delay + reverb);
   return { loop, tail: Math.round(tail * sampleRate) };
 }
 

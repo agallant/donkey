@@ -52,6 +52,13 @@ describe('Bounce to WAV', () => {
     expect(bounceLength(v, 1, 1000).tail).toBeGreaterThanOrEqual(4000);
     v[pi('fx.delay.feedback')] = 0.9;
     expect(bounceLength(v, 1, 1000).tail).toBe(8000);
+    // A shorter delay whose feedback fades inside the cap: 1/4 at 120 is 0.5 s, and feedback 0.5
+    // falls 60 dB in about ten repeats.
+    v[pi('global.tempo')] = 120;
+    v[pi('fx.delay.sync')] = DIVISIONS.findIndex(([n]) => n === '1/4') + 1;
+    v[pi('fx.delay.feedback')] = 0.5;
+    const repeats = Math.log(0.001) / Math.log(0.5);
+    expect(bounceLength(v, 1, 1000).tail).toBe(Math.round((0.25 + 0.01 + 0.5 * (1 + repeats)) * 1000));
   });
 
   it('starts no new notes in the tail, even with the arp latched', () => {
