@@ -64,7 +64,7 @@ describe('scale and chord keys', () => {
             const out = notes(n, root, scale, chord);
             // Collected rather than asserted one by one: a million expect() calls take seconds.
             const ok =
-              out.length > 0 && out.length <= MAX_CHORD && new Set(out).size === out.length && out.every((m) => m >= 0 && m <= 127);
+              out.length > 0 && out.length <= MAX_CHORD && new Set(out).size === out.length && Array.from(out).every((m) => m >= 0 && m <= 127);
             if (!ok) bad.push(`scale ${scale} chord ${chord} root ${root} key ${n}: ${out.join(' ')}`);
           }
         }
