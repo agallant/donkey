@@ -2,7 +2,7 @@
 
 import { Compute, Engine, type SoundEngine } from './audio/engine';
 import { PluginEngine, type PluginInit, pluginEvents, pluginTables, projectSettings, projectUi, savedUi, sendControls } from './audio/plugin';
-import { CLASSIC_INDEX, PERFORMANCE_PARAMS, pi } from './dsp/params';
+import { CLASSIC_INDEX, PERFORMANCE_PARAMS, morphPosition, pi } from './dsp/params';
 import { Library } from './presets/library';
 import { CATEGORIES, type Patch } from './presets/patch';
 import { FACTORY, INIT } from './presets/factory';
@@ -119,7 +119,10 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
         store.setFromHost(i, v);
       }
     };
-    pluginEvents.onStats = (s) => pe.onStats?.(s);
+    pluginEvents.onStats = (s) => {
+      pe.heard(s);
+      pe.onStats?.(s);
+    };
     // The project's sound: the host's values and the plugin's custom tables, with the name, tags
     // and macro names the interface kept alongside them (a new instance has none: Init).
     const morph = Array.isArray(init.morph) ? { name: savedUi<{ morphName?: string }>(init)?.morphName ?? 'Morph', values: Float32Array.from(init.morph) } : null;
@@ -496,8 +499,8 @@ export function startApp(root: HTMLElement, pluginInit: PluginInit | null = null
           () => midiExport.open(),
           // The presets a sound can morph into: yours, then the factory's by category.
           () => [{ group: 'Your presets', patches: library.all }, ...CATEGORIES.map((c) => ({ group: c, patches: FACTORY.filter((p) => p.category === c) }))],
-          // Where the sound plays in its morph, Morph By's control included (with no engine yet, the knob's).
-          () => engine?.morphAt() ?? Math.max(0, Math.min(1, store.get('morph.amount'))),
+          // Where the sound plays in its morph, Morph By's control included (before the engine starts, from the controls as they are here).
+          () => engine?.morphAt() ?? morphPosition(store.values, perf),
         ),
     ],
   ];

@@ -762,6 +762,7 @@ impl Bridge {
                 "cap": s.cap.load(Ordering::Relaxed),
                 "mods": mods,
                 "slots": slots,
+                "morph": f(&s.morph),
             })
             .to_string());
         }

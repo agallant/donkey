@@ -446,36 +446,51 @@ export class Engine implements SoundEngine {
 
   /** Call after oscillator `o`'s custom table (or recorded sound) has changed. */
   userTableChanged(o: number): void {
-    const type = this.values[TYPE_PARAMS[o]];
+    this.syncSlot(o, this.values);
+    // The morph target plays this sound's slot too (an undo can change it with the same target).
+    if (this.morphTo) this.syncSlot(o, this.morphTo);
+  }
+
+  /** Sends oscillator `o` its recording or custom table, if `v` has it play one. */
+  private syncSlot(o: number, v: ArrayLike<number>): void {
+    const type = v[TYPE_PARAMS[o]];
     if (type === OSC_TYPE.sample) this.syncSample(o);
-    else if (type === OSC_TYPE.table && this.values[TABLE_PARAMS[o]] === CUSTOM_TABLE) this.syncUser(o);
+    else if (type === OSC_TYPE.table && v[TABLE_PARAMS[o]] === CUSTOM_TABLE) this.syncUser(o);
   }
 
   private additiveTimers: (ReturnType<typeof setTimeout> | undefined)[] = [];
+  /** Bumped by an edit, patch or target: builds asked for before it are out of date. */
   private additiveSeq: number[] = Array.from({ length: OSC_COUNT }, () => 0);
+  /** Counts builds asked for, and the newest one published, so an older one never replaces it. */
+  private additiveAsked: number[] = Array.from({ length: OSC_COUNT }, () => 0);
+  private additivePosted: number[] = Array.from({ length: OSC_COUNT }, () => 0);
 
   /**
    * Rebuilds oscillator `o`'s additive table from the spectrum it plays (blended into the morph
    * target, with one): shortly after the last edit (bars are dragged continuously), `now`, or
-   * with `throttle` at most every so often while something keeps moving (a morph sweep).
+   * with `throttle` at most every so often while the morph keeps moving.
    */
   private syncAdditive(o: number, when: 'now' | 'debounce' | 'throttle' = 'debounce'): void {
-    // Any edit makes builds already under way out of date, even before this one's timer runs.
-    ++this.additiveSeq[o];
+    // An edit makes builds already under way out of date, even before this one's timer runs. A
+    // morph moving doesn't: each build during a sweep is a step of it, and is published unless a
+    // later step already has been (so the table keeps following a sweep that never stops).
+    if (when !== 'throttle') ++this.additiveSeq[o];
     if (this.played()[TYPE_PARAMS[o]] !== OSC_TYPE.additive) return;
     if (when === 'throttle' && this.additiveTimers[o] !== undefined) return;
     clearTimeout(this.additiveTimers[o]);
     this.additiveTimers[o] = undefined;
     const run = () => {
       this.additiveTimers[o] = undefined;
-      const latest = this.additiveSeq[o];
+      const seq = this.additiveSeq[o];
+      const asked = ++this.additiveAsked[o];
       const played = this.played();
       if (played[TYPE_PARAMS[o]] !== OSC_TYPE.additive) return;
       const spec: AdditiveSpec = additiveSpec(played, o);
       this.compute.additive(spec).then(
         (data) => {
-          // A newer edit has happened since this build was requested: this result is out of date.
-          if (latest === this.additiveSeq[o]) this.post({ t: 'table', i: additiveIndex(o), data });
+          if (seq !== this.additiveSeq[o] || asked < this.additivePosted[o]) return;
+          this.additivePosted[o] = asked;
+          this.post({ t: 'table', i: additiveIndex(o), data });
         },
         (err: unknown) => console.warn(`Additive table ${o + 1} could not be built`, err),
       );
@@ -561,8 +576,7 @@ export class Engine implements SoundEngine {
       for (let o = 0; o < OSC_COUNT; o++) {
         const type = this.morphTo[TYPE_PARAMS[o]];
         if (type === OSC_TYPE.additive) continue;
-        if (type === OSC_TYPE.sample) this.syncSample(o);
-        else if (type === OSC_TYPE.table && this.morphTo[TABLE_PARAMS[o]] === CUSTOM_TABLE) this.syncUser(o);
+        if (type === OSC_TYPE.sample || (type === OSC_TYPE.table && this.morphTo[TABLE_PARAMS[o]] === CUSTOM_TABLE)) this.syncSlot(o, this.morphTo);
         else this.sendTable(type === OSC_TYPE.table ? this.morphTo[TABLE_PARAMS[o]] : CLASSIC_INDEX);
       }
     }

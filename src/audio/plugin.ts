@@ -7,7 +7,7 @@
 // Parameters are the host's: an edit here becomes a host parameter change, so it can be automated
 // and undone in the DAW, and automation played back by the host moves the knobs here.
 
-import { PARAMS, PARAM_COUNT, morphPosition, sanitize } from '../dsp/params';
+import { PARAMS, PARAM_COUNT, morphPosition, pi, sanitize } from '../dsp/params';
 import { type MidiSettings, sanitizeMidiSettings } from '../ui/midi';
 import { type TuningSetting, cleanTuningSetting } from '../ui/tuning';
 import type { SoundEngine } from './engine';
@@ -447,8 +447,17 @@ export class PluginEngine implements SoundEngine {
 
   /** The controls Morph By can follow, as sent from this window (see morphAt). */
   private controls = { wheel: 0, aux: 0, xy: [0.5, 0.5] };
+  /** Where the plugin last said its morph is (see WorkletStats.morph). */
+  private played: number | null = null;
+  /** Takes in what the plugin reports about itself. */
+  heard(s: WorkletStats): void {
+    if (typeof s.morph === 'number' && Number.isFinite(s.morph)) this.played = s.morph;
+  }
   morphAt(): number {
-    return morphPosition(this.values, this.controls);
+    // Morph By can follow the host's mod wheel or Aux, which only the plugin sees: it reports
+    // where it plays (a few times a second). The knob alone is known here at once.
+    if (this.values[pi('morph.src')] === 0 || this.played === null) return morphPosition(this.values, this.controls);
+    return this.played;
   }
   /** The plugin keeps the morph target with the project, and plays it with the window closed. */
   morph(values: ArrayLike<number> | null): void {
