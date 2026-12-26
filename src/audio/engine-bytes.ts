@@ -21,8 +21,8 @@ export function fetchEngine(url: string, ms: number, get: typeof fetch = fetch):
  * The engine's bytes, or null if they can't be had in time (offline before the first visit
  * finished, a stalled download): the callers then play the TypeScript engine, which sounds the same.
  */
-export function engineBytes(): Promise<ArrayBuffer | null> {
-  const got = (bytes ??= fetchEngine(engineUrl, ENGINE_WAIT_MS).then((b) => {
+export function engineBytes(get: typeof fetch = fetch): Promise<ArrayBuffer | null> {
+  const got = (bytes ??= fetchEngine(engineUrl, ENGINE_WAIT_MS, get).then((b) => {
     if (!b) bytes = null; // try again next time
     return b;
   }));

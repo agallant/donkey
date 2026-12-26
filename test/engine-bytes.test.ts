@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fetchEngine } from '../src/audio/engine-bytes';
+import { engineBytes, fetchEngine } from '../src/audio/engine-bytes';
 
 describe('Fetching the WebAssembly engine', () => {
   it('gives up on a stalled download so the TypeScript engine can play', async () => {
@@ -34,5 +34,24 @@ describe('Fetching the WebAssembly engine', () => {
     expect(got && new Uint8Array(got)).toEqual(new Uint8Array([0, 97, 115, 109]));
     const missing = (() => Promise.resolve(new Response(null, { status: 404 }))) as typeof fetch;
     await expect(fetchEngine('engine.wasm', 1000, missing)).resolves.toBeNull();
+  });
+
+  it('fetches once for every caller, gives each its own copy, and tries again after a failure', async () => {
+    let calls = 0;
+    let fail = true;
+    const get = (() => {
+      calls++;
+      return Promise.resolve(fail ? new Response(null, { status: 503 }) : new Response(new Uint8Array([1, 2, 3])));
+    }) as typeof fetch;
+    // A failure isn't kept: the next start asks again.
+    await expect(engineBytes(get)).resolves.toBeNull();
+    fail = false;
+    const [a, b] = await Promise.all([engineBytes(get), engineBytes(get)]);
+    expect(calls).toBe(2);
+    expect(a && new Uint8Array(a)).toEqual(new Uint8Array([1, 2, 3]));
+    expect(a).not.toBe(b); // one may be transferred to the worklet without emptying the other
+    // Once had, the bytes are kept.
+    await engineBytes(get);
+    expect(calls).toBe(2);
   });
 });
