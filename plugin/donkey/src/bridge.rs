@@ -677,6 +677,12 @@ impl Bridge {
         });
         // The custom tables as the plugin holds them: they win over any copy in `ui`.
         let tables: Vec<&str> = (0..OSC_COUNT).map(|o| extra.user_tables.get(o).map_or("", String::as_str)).collect();
+        // A new page hasn't had the latest stats (where the morph plays, say, with the host's mod
+        // wheel), and the host may not be rendering to send more: the next poll sends them again.
+        let seq = self.stats.seq.load(Ordering::Acquire);
+        if seq != 0 {
+            self.stats_seen.store(seq.wrapping_sub(1), Ordering::Release);
+        }
         json!({ "t": "init", "sampleRate": sr, "values": values, "ui": extra.ui, "tables": tables, "settings": settings, "morph": extra.morph }).to_string()
     }
 
@@ -914,6 +920,23 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Msg::Live(Live::On { note: 60, .. }))));
         // Malformed messages are ignored.
         assert!(b.handle("{nope", &rec).is_empty());
+    }
+
+    #[test]
+    fn a_reopened_editor_hears_the_latest_stats_with_the_host_stopped() {
+        let (tx, _rx) = sync_channel(16);
+        let b = Bridge::new(Arc::new(DonkeyParams::new()), tx, Arc::new(Default::default()));
+        let rec = Record::new(&b);
+        // The audio thread reported the morph where the host's mod wheel put it.
+        b.stats.morph.store(1f32.to_bits(), Ordering::Relaxed);
+        b.stats.seq.fetch_add(1, Ordering::Release);
+        b.handle(r#"{"t":"ready"}"#, &rec);
+        assert!(b.handle(r#"{"t":"poll"}"#, &rec).concat().contains("\"morph\":1.0"));
+        assert!(b.handle(r#"{"t":"poll"}"#, &rec).is_empty(), "sent once");
+        // The editor closes and opens again, the host rendering nothing meanwhile.
+        b.editor_closed();
+        b.handle(r#"{"t":"ready"}"#, &rec);
+        assert!(b.handle(r#"{"t":"poll"}"#, &rec).concat().contains("\"morph\":1.0"));
     }
 
     #[test]
