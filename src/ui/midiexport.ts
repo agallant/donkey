@@ -7,7 +7,7 @@ import type { Compute } from '../audio/engine';
 import { pluginSave, pluginSaves } from '../audio/plugin';
 import { ArpMode } from '../dsp/arp';
 import { midiFile } from '../dsp/midifile';
-import { ARP_MODES, CHAIN_PATTERNS, DIVISIONS, pi } from '../dsp/params';
+import { ARP_MODES, CHAIN_PATTERNS, DIVISIONS, PART_ARP, PART_COUNT, pi } from '../dsp/params';
 import { patternData } from '../dsp/patterns';
 import { Synth } from '../dsp/synth';
 import { h } from './dom';
@@ -126,9 +126,7 @@ export class MidiExportSheet {
     this.saveBtn.addEventListener('click', () => void this.save(false));
     this.shareBtn.addEventListener('click', () => void this.save(true));
     this.dialog.addEventListener('close', () => this.stop());
-    this.format.addEventListener('change', () => {
-      this.saveBtn.textContent = this.format.value === 'wav' ? 'Save WAV loop' : 'Save MIDI file';
-    });
+    this.format.addEventListener('change', () => this.refresh());
   }
 
   open(): void {
@@ -138,12 +136,31 @@ export class MidiExportSheet {
     this.bars.value = String(defaultBars(v));
     // The step sequencer plays one key; an arpeggio needs a chord to move through.
     this.hold.value = v[pi('arp.mode')] === ArpMode.seq ? '0' : '1';
-    const off = v[pi('arp.mode')] === ArpMode.off;
-    this.saveBtn.disabled = this.shareBtn.disabled = off;
-    this.status.textContent = off ? `The arpeggiator is off: pick a mode (${ARP_MODES.slice(1).join(', ')}) on the Play tab first.` : '';
+    this.refresh();
     const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
     this.shareBtn.hidden = pluginSaves() || !(nav.canShare && nav.canShare({ files: [new File([], 'x.mid', { type: 'audio/midi' })] }));
     this.dialog.showModal();
+  }
+
+  /**
+   * Sets the save button for the format, and whether there is anything to export: MIDI needs the
+   * shared arp on; a WAV loop also plays parts on an arp of their own.
+   */
+  private refresh(): void {
+    const wav = this.format.value === 'wav';
+    this.saveBtn.textContent = wav ? 'Save WAV loop' : 'Save MIDI file';
+    if (this.busy) return;
+    const v = this.store.values;
+    const shared = v[pi('arp.mode')] !== ArpMode.off;
+    let own = false;
+    for (let q = 1; q <= PART_COUNT; q++) if (v[pi(`part${q}.arp`)] === PART_ARP.own && v[pi(`part${q}.mute`)] < 0.5) own = true;
+    const off = !shared && !(wav && own);
+    this.saveBtn.disabled = this.shareBtn.disabled = off;
+    this.status.textContent = off
+      ? own
+        ? `Only parts on their own arp play: choose WAV loop, or pick an arp mode (${ARP_MODES.slice(1).join(', ')}) on the Play tab for MIDI.`
+        : `The arpeggiator is off: pick a mode (${ARP_MODES.slice(1).join(', ')}) on the Play tab first.`
+      : '';
   }
 
   /** Stops an export in progress and makes the buttons usable again. */
@@ -151,8 +168,7 @@ export class MidiExportSheet {
     this.session++;
     if (this.busy) {
       this.busy = false;
-      this.saveBtn.disabled = this.shareBtn.disabled = false;
-      this.status.textContent = '';
+      this.refresh();
     }
   }
 
@@ -179,13 +195,14 @@ export class MidiExportSheet {
       } catch (e) {
         if (session !== this.session) return;
         this.busy = false;
-        this.saveBtn.disabled = this.shareBtn.disabled = false;
+        this.refresh();
         this.status.textContent = `The file couldn’t be made: ${e instanceof Error ? e.message : String(e)}`;
         return;
       }
       if (session !== this.session || !bytes) return;
       this.busy = false;
-      this.saveBtn.disabled = this.shareBtn.disabled = false;
+      // The format may have changed while the file was made: recheck what can be exported.
+      this.refresh();
       file = new File([bytes], name, { type: wav ? 'audio/wav' : 'audio/midi' });
       this.made = { key, file };
     }
@@ -201,11 +218,12 @@ export class MidiExportSheet {
     }
     if (pluginSaves()) {
       // The plugin's window has no downloads: the plugin writes the file itself.
+      const session = this.session;
       try {
         const path = await pluginSave(name, { kind: wav ? 'wav' : 'mid', bytes: new Uint8Array(await file.arrayBuffer()) });
-        this.status.textContent = `Saved to ${path}.`;
+        if (session === this.session) this.status.textContent = `Saved to ${path}.`;
       } catch (e) {
-        this.status.textContent = e instanceof Error ? e.message : String(e);
+        if (session === this.session) this.status.textContent = e instanceof Error ? e.message : String(e);
       }
       return;
     }
