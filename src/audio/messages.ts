@@ -42,6 +42,11 @@ export interface WorkletStats {
   load: number;
   /** The voice limit overload protection imposes, or 0 for none. */
   cap: number;
+  /**
+   * From the plugin: how far into the morph target it plays, with the host's mod wheel and Aux
+   * that Morph By can follow. Absent from older plugins and the app's own engine.
+   */
+  morph?: number;
 }
 
 export type FromWorklet = WorkletStats;

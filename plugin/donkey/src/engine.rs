@@ -41,7 +41,8 @@ pub const fn user_index(osc: usize) -> usize {
 /// Work for the background thread.
 pub enum Job {
     Table(usize),
-    Additive { osc: usize, seq: u32, spec: Box<AdditiveSpec> },
+    /// `seq` is the edit it was asked for after, `step` counts the builds asked for (see `apply`).
+    Additive { osc: usize, seq: u32, step: u32, spec: Box<AdditiveSpec> },
     /// An impulse response at this sample rate.
     Reverb(ReverbRequest, f64),
     /// Something the audio thread let go of, to be freed here instead.
@@ -61,7 +62,7 @@ type MorphTarget = Option<Box<[f32]>>;
 /// Messages to the audio thread: finished background work, and changes from the main thread.
 pub enum Msg {
     Table(usize, Arc<[f32]>),
-    Additive { osc: usize, seq: u32, data: Arc<[f32]> },
+    Additive { osc: usize, seq: u32, step: u32, data: Arc<[f32]> },
     /// A convolver, and the sample rate its impulse response was built for.
     Reverb(ReverbRequest, f64, Box<Convolver>),
     /// Oscillator `osc`'s own sound (None for the plain sine an empty slot holds), built for the
@@ -247,7 +248,7 @@ impl Job {
     pub fn run(self) -> Option<Msg> {
         match self {
             Job::Table(index) => Some(Msg::Table(index, build_table(index).into())),
-            Job::Additive { osc, seq, spec } => Some(Msg::Additive { osc, seq, data: build_additive(&spec).into() }),
+            Job::Additive { osc, seq, step, spec } => Some(Msg::Additive { osc, seq, step, data: build_additive(&spec).into() }),
             Job::Reverb(req, sr) => {
                 let mut rng = Rng::from_time();
                 let (l, r) = reverb_ir::impulse_response(req.size, req.damp, sr, || rng.next());
@@ -288,6 +289,9 @@ pub struct Stats {
     pub mods: [AtomicU32; 8],
     /// f32 bits: what each mod-matrix slot adds right now, for the most recently started voice.
     pub slots: [AtomicU32; MOD_SLOTS],
+    /// f32 bits: how far into the morph target the synth plays (0 without one), with what Morph
+    /// By follows from the host (its mod wheel and Aux), which the interface doesn't see.
+    pub morph: AtomicU32,
     /// Bumped on every update.
     pub seq: AtomicU32,
 }
@@ -329,7 +333,11 @@ pub struct Engine {
     fx_dirty: bool,
     tables_dirty: bool,
     requested: [bool; TABLE_SLOTS],
+    /// Bumped by an edit, patch or morph target: builds asked for before it are out of date.
     additive_seq: [u32; OSC_COUNT],
+    /// Counts the builds asked for, and the newest one installed, so an older one never replaces it.
+    additive_asked: [u32; OSC_COUNT],
+    additive_installed: [u32; OSC_COUNT],
     /// Frames left before an edited additive table is rebuilt (None = nothing pending).
     additive_wait: [Option<usize>; OSC_COUNT],
     reverb_pending: Option<(i64, i64)>,
@@ -420,6 +428,8 @@ impl Engine {
             tables_dirty: true,
             requested: [false; TABLE_SLOTS],
             additive_seq: [0; OSC_COUNT],
+            additive_asked: [0; OSC_COUNT],
+            additive_installed: [0; OSC_COUNT],
             additive_wait: [Some(0); OSC_COUNT],
             reverb_pending: None,
             user_gen,
@@ -583,7 +593,6 @@ impl Engine {
         for o in 0..OSC_COUNT {
             let k = P.osc[o].kind;
             if self.values[k] == OSC_TYPE_ADDITIVE || self.morph_to[k] == OSC_TYPE_ADDITIVE {
-                self.additive_seq[o] = self.additive_seq[o].wrapping_add(1);
                 if self.additive_wait[o].is_none() {
                     self.additive_wait[o] = Some((ADDITIVE_DEBOUNCE * self.sr) as usize);
                 }
@@ -678,9 +687,12 @@ impl Engine {
     pub fn apply(&mut self, m: Msg) {
         match m {
             Msg::Table(i, data) => self.install(i, data),
-            Msg::Additive { osc, seq, data } => {
-                // A newer edit has happened since this build was asked for: this one is out of date.
-                if seq == self.additive_seq[osc] {
+            Msg::Additive { osc, seq, step, data } => {
+                // An edit since this build was asked for makes it out of date. The morph moving
+                // doesn't: each build during a sweep is a step of it, installed unless a later
+                // step already has been (so the table keeps following a sweep that never stops).
+                if seq == self.additive_seq[osc] && step.wrapping_sub(self.additive_installed[osc]) as i32 > 0 {
+                    self.additive_installed[osc] = step;
                     self.install(additive_index(osc), data);
                 } else {
                     self.discard(Garbage::Table(data));
@@ -864,7 +876,8 @@ impl Engine {
                 }
                 self.additive_wait[o] = None;
                 if self.synth.params()[P.osc[o].kind] == OSC_TYPE_ADDITIVE {
-                    let job = Job::Additive { osc: o, seq: self.additive_seq[o], spec: Box::new(self.additive_spec(o)) };
+                    self.additive_asked[o] = self.additive_asked[o].wrapping_add(1);
+                    let job = Job::Additive { osc: o, seq: self.additive_seq[o], step: self.additive_asked[o], spec: Box::new(self.additive_spec(o)) };
                     if jobs(job).is_some() {
                         self.additive_wait[o] = Some(0);
                     }
@@ -1066,6 +1079,7 @@ impl Engine {
         for (a, v) in s.slots.iter().zip(slots) {
             a.store(v.to_bits(), Ordering::Relaxed);
         }
+        s.morph.store((self.synth.morph() as f32).to_bits(), Ordering::Relaxed);
         s.seq.fetch_add(1, Ordering::Release);
     }
 
@@ -1399,6 +1413,43 @@ mod tests {
         e.set_param(e.additive_ids[0].a[3], 0.5);
         e.apply(job.run().unwrap());
         assert!(!e.synth.has_table(additive_index(0)));
+    }
+
+    #[test]
+    fn additive_builds_land_while_the_morph_keeps_moving() {
+        // Additive into a brighter additive target, the morph automated without pause: each
+        // build is a step of the sweep and is installed, though the morph has moved on since.
+        let mut e = with(&[("osc1.type", OSC_TYPE_ADDITIVE)]);
+        let amount = index_of("morph.amount").unwrap();
+        let mut to = donkey_dsp::params::default_values();
+        to[P.osc[0].kind] = OSC_TYPE_ADDITIVE;
+        to[e.additive_ids[0].a[3]] = 1.0;
+        e.inbox.morph(Some(to.into_boxed_slice()));
+        e.receive();
+        let mut build = |e: &mut Engine, x: f64| {
+            let mut jobs = Vec::new();
+            e.request(48000, &mut |j| {
+                jobs.push(j);
+                None
+            });
+            let job = jobs.into_iter().find(|j| matches!(j, Job::Additive { osc: 0, .. })).expect("a build for the sweep");
+            e.set_param(amount, x);
+            e.render(QUANTUM);
+            job.run().unwrap()
+        };
+        let first = build(&mut e, 0.3);
+        let second = build(&mut e, 0.6);
+        e.apply(second);
+        assert!(e.synth.has_table(additive_index(0)), "installed though the morph moved on");
+        // The older step, landing late, doesn't replace the newer one.
+        let installed = e.additive_installed[0];
+        e.apply(first);
+        assert_eq!(e.additive_installed[0], installed);
+        // An edit still makes a build under way out of date.
+        let third = build(&mut e, 0.9);
+        e.set_param(e.additive_ids[0].a[3], 0.5);
+        e.apply(third);
+        assert_eq!(e.additive_installed[0], installed);
     }
 
     fn with(ids: &[(&str, f32)]) -> Engine {

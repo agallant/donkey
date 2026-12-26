@@ -157,6 +157,25 @@ describe('plugin bridge (page side)', () => {
     expect(ui).toEqual({ name: 'Mine', category: 'Bass', tags: ['warm'], macros: ['Cut'], dirty: true });
   });
 
+  it('keeps the blend the plugin plays, with the host controls Morph By follows', async () => {
+    const { PluginEngine } = await import('../src/audio/plugin');
+    const v = defaultValues();
+    v[pi('morph.amount')] = 0.25;
+    const e = new PluginEngine(48000, v, v, () => []);
+    const stats = { t: 'stats' as const, voices: 0, mods: [], load: 0, cap: 0 };
+    // Knob only: known here at once, whatever the last report said.
+    e.heard({ ...stats, morph: 0.9 });
+    expect(e.morphAt()).toBe(0.25);
+    // By the mod wheel, moved on the host's controller: only the plugin knows where it is.
+    v[pi('morph.src')] = 1;
+    expect(e.morphAt()).toBe(0.9);
+    // An older plugin that doesn't report it: the controls as played here.
+    const old = new PluginEngine(48000, v, v, () => []);
+    old.heard(stats);
+    old.wheel(0.5);
+    expect(old.morphAt()).toBe(0.75);
+  });
+
   it('keeps MIDI and tuning settings with the project', async () => {
     const { PluginEngine } = await import('../src/audio/plugin');
     const e = new PluginEngine(48000, defaultValues(), defaultValues(), () => []);
